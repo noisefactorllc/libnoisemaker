@@ -825,8 +825,8 @@ Value Pipeline::getResourcePlan() const {
     return Value(std::move(plan));
 }
 
-double Pipeline::resolveDimension(const Value& spec, double screenSize, const Value& uniforms) {
-    if (spec.is_number()) return js::max(1, std::floor(spec.as_number()));
+double Pipeline::resolveDimension(const Value& spec, double screenSize, const Value& uniforms, double min) {
+    if (spec.is_number()) return js::max(min, std::floor(spec.as_number()));
 
     // 'input' and 'resolution' are recognized keywords whose resolution is the
     // screen dimension; they add no diagnostic.
@@ -835,7 +835,7 @@ double Pipeline::resolveDimension(const Value& spec, double screenSize, const Va
         if (text == u"screen" || text == u"auto" || text == u"input" || text == u"resolution") return screenSize;
         if (!text.empty() && text.back() == u'%') {
             const double percent = js::parseFloat(text);
-            return js::max(1, std::floor(screenSize * percent / 100));
+            return js::max(min, std::floor(screenSize * percent / 100));
         }
     }
 
@@ -874,7 +874,7 @@ double Pipeline::resolveDimension(const Value& spec, double screenSize, const Va
                     transform();
                 }
             }
-            return js::max(1, std::floor(jsv::to_number(value)));
+            return js::max(min, std::floor(jsv::to_number(value)));
         }
 
         // { screenDivide }: screenSize / uniforms[param], for per-effect zoom.
@@ -882,7 +882,7 @@ double Pipeline::resolveDimension(const Value& spec, double screenSize, const Va
             const Value fallback = jsv::get(spec, u"default");
             Value divisor = orElse(orElse(jsv::get_v(uniforms, jsv::get(spec, u"screenDivide")), fallback), Value(1.0));
             if (!std::isfinite(jsv::to_number(divisor))) divisor = orElse(fallback, Value(1.0));
-            return js::max(1, js::round(screenSize / jsv::to_number(divisor)));
+            return js::max(min, js::round(screenSize / jsv::to_number(divisor)));
         }
 
         // { scale, clamp: { min, max } }
@@ -893,7 +893,7 @@ double Pipeline::resolveDimension(const Value& spec, double screenSize, const Va
                 if (!jsv::get(clamp, u"min").is_undefined()) computed = js::max(jsv::to_number(jsv::get(clamp, u"min")), computed);
                 if (!jsv::get(clamp, u"max").is_undefined()) computed = js::min(jsv::to_number(jsv::get(clamp, u"max")), computed);
             }
-            return js::max(1, computed);
+            return js::max(min, computed);
         }
     }
 
@@ -1216,8 +1216,8 @@ void Pipeline::resolvePassViewport(Value& pass, Value& cacheHolder) {
     // four members after resolving them leaves the same state.
     const Value passUniforms = jsv::get(pass, u"uniforms");
     const Value uniforms = jsv::truthy(passUniforms) ? passUniforms : Value(Object{});
-    const double x = resolveDimension(orElse(jsv::get(spec, u"x"), Value(0.0)), width_, uniforms);
-    const double y = resolveDimension(orElse(jsv::get(spec, u"y"), Value(0.0)), height_, uniforms);
+    const double x = resolveDimension(orElse(jsv::get(spec, u"x"), Value(0.0)), width_, uniforms, 0.0);
+    const double y = resolveDimension(orElse(jsv::get(spec, u"y"), Value(0.0)), height_, uniforms, 0.0);
     const Value widthSpec = orElse(jsv::get(spec, u"w"), jsv::get(spec, u"width"));
     const Value heightSpec = orElse(jsv::get(spec, u"h"), jsv::get(spec, u"height"));
     const double w = widthSpec.is_undefined() ? width_ : resolveDimension(widthSpec, width_, uniforms);

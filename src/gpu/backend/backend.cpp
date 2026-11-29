@@ -1222,12 +1222,15 @@ void WebGPUBackend::executePass(const Value& pass, const FrameState& state) {
 }
 
 std::optional<WebGPUBackend::Viewport> WebGPUBackend::resolveViewport(const Value& pass, const TextureRecord* tex) const {
-    if (tex && jsv::truthy(tex->width) && jsv::truthy(tex->height)) return Viewport{Value(0.0), Value(0.0), tex->width, tex->height};
+    // Authored viewport resolution: the pipeline-resolved numbers take
+    // precedence over a raw spec; a manually supplied numeric viewport keeps
+    // its legacy direct read. Applies to texture targets and screen alike.
     Value viewport = jsv::member(pass, u"viewportResolved");
     if (!jsv::truthy(viewport)) viewport = jsv::member(pass, u"viewport");
     if (jsv::truthy(viewport)) {
         return Viewport{jsv::member(viewport, u"x"), jsv::member(viewport, u"y"), jsv::member(viewport, u"w"), jsv::member(viewport, u"h")};
     }
+    if (tex && jsv::truthy(tex->width) && jsv::truthy(tex->height)) return Viewport{Value(0.0), Value(0.0), tex->width, tex->height};
     return std::nullopt;  // no canvas context
 }
 
@@ -1495,10 +1498,11 @@ void WebGPUBackend::executeMRTRenderPass(const Value& pass, ProgramInfo& program
     const JsString topology = jsv::strict_equals(drawMode, Value(u"points")) ? u"point-list" : u"triangle-list";
     const Handle pipeline = resolveMRTRenderPipeline(program, jsv::member(pass, u"blend"), topology, formats);
     const Handle passEncoder = device_.beginRenderPass(encoder(), descriptor);
-    if (viewportTex) {
-        const double w = jsv::to_number(viewportTex->width);
-        const double h = jsv::to_number(viewportTex->height);
-        device_.setViewport(passEncoder, 0, 0, w, h, 0, 1);
+    // Authored pass viewport honored on MRT passes too, else the first output texture.
+    const std::optional<Viewport> viewport = resolveViewport(pass, viewportTex);
+    if (viewport) {
+        device_.setViewport(passEncoder, jsv::to_number(viewport->x), jsv::to_number(viewport->y),
+                            jsv::to_number(viewport->w), jsv::to_number(viewport->h), 0, 1);
     }
     const Handle bindGroup = createBindGroup(pass, program, state, pipeline);
     device_.setPipeline(passEncoder, pipeline);

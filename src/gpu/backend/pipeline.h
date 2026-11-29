@@ -102,7 +102,7 @@ public:
     void updateParameterTextures(const Value& uniforms);
     void refreshMipTargets();
     Value collectDefaultUniforms() const;
-    double resolveDimension(const Value& spec, double screenSize, const Value& uniforms);
+    double resolveDimension(const Value& spec, double screenSize, const Value& uniforms, double min = 1.0);
     void initAsyncEffects();
     void initLifecycleEffects();
     // { pooling, allocations, sharedTextures, textures }

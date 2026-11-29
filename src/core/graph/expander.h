@@ -88,8 +88,9 @@ struct ExpandedPass {
     // per-pass execution controls copied verbatim. `name`/`type` stay
     // queryable metadata (backend shader-kind dispatch remains
     // source-derived); `viewport` is the authored spec, resolved to backend
-    // x/y/w/h numbers by the runtime; `clear` drives the render-pass
-    // loadOp; `samplerTypes` selects per-binding samplers. No catalog
+    // x/y/w/h numbers by the runtime; `clear` clears the render-pass colour
+    // output attachments to transparent black; `samplerTypes` selects
+    // per-binding samplers. No catalog
     // definition declares them at the pinned reference, so they stay
     // Undefined (and unserialized) for every real program today.
     JsValue passName = JsValue(JsValue::Undefined);
