@@ -1,7 +1,7 @@
 {
   "repository": "https://github.com/noisefactorllc/noisemaker",
-  "commit": "96f336c69a6a2f1e2b0cf47528068919318c9033",
-  "version": "1.5.30",
+  "commit": "3d79815078ffa15d72d775cf403617df68c83cac",
+  "version": "1.5.31",
   "cdn": "https://shaders.noisedeck.app",
   "files": {
     "effects/classicNoisedeck/bitEffects.js": "ff7cb4aa0b8f2516159ea2b85e18c318b112c3c591beee51eb77aba1fa15f4d9",
@@ -176,7 +176,7 @@
     "effects/render/render3d.js": "e272f8b1cc15405f0980549a6dae69906e842eda51a68af1856de01ec0fb0a34",
     "effects/render/renderCubemap3d.js": "3f1d247d72ce62c470ea9e47ea7daedc7017d2b116aa60f7b1367624ed2f923c",
     "effects/render/renderCubemapSurface.js": "b06aa6a817931045b73f6157f73a19ab000ea706150bb1c3958c50099f064d81",
-    "effects/render/renderLandscape3d.js": "40dba38ac0cc6d1d89cc9353b88e939e98cc3a79e67dd65b99fa153ea03d5e50",
+    "effects/render/renderLandscape3d.js": "84b2023d5d7ebfe65830a1069ff947a08f5d96a8ac56152579411b69b48d6b56",
     "effects/render/renderLit3d.js": "d3821444cc544e032c0d9899971e482b0df1627d7e336a914f5db207f01cf0b8",
     "effects/synth/bitwise.js": "0c91a855333c1d783d62851b0937fb14114d347f6942e6a4cc65dc81884b412d",
     "effects/synth/cell.js": "8cab3b44e604696d02315fe9990267ea8da0db61fe66717fdd00ade40e0e8941",
