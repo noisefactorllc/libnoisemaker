@@ -408,9 +408,6 @@ const ProgramInfo* WebGPUBackend::program(const JsString& id) const {
 }
 
 namespace {
-// Every device handle a ProgramInfo holds, in a fixed order. Equal vectors
-// stand in for the reference's program object identity: two compiled programs
-// never share a handle set.
 std::vector<Handle> programHandles(const ProgramInfo& program) {
     std::vector<Handle> out{program.module, program.pipeline, program.vertexModule, program.fragmentModule};
     for (const auto& [entryPoint, handle] : program.pipelines) out.push_back(handle);
