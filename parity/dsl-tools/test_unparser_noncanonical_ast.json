@@ -1,0 +1,401 @@
+{
+  "profile": "host",
+  "setup": [],
+  "cases": [
+    {
+      "id": "num_null",
+      "op": "unparse",
+      "compiled": {
+        "searchNamespaces": [
+          "synth"
+        ],
+        "plans": [],
+        "vars": [
+          {
+            "name": "x",
+            "expr": {
+              "type": "Number",
+              "value": null
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "num_string",
+      "op": "unparse",
+      "compiled": {
+        "searchNamespaces": [
+          "synth"
+        ],
+        "plans": [],
+        "vars": [
+          {
+            "name": "x",
+            "expr": {
+              "type": "Number",
+              "value": "3"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "num_missing",
+      "op": "unparse",
+      "compiled": {
+        "searchNamespaces": [
+          "synth"
+        ],
+        "plans": [],
+        "vars": [
+          {
+            "name": "x",
+            "expr": {
+              "type": "Number"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "num_exponent_string",
+      "op": "unparse",
+      "compiled": {
+        "searchNamespaces": [
+          "synth"
+        ],
+        "plans": [],
+        "vars": [
+          {
+            "name": "x",
+            "expr": {
+              "type": "Number",
+              "value": "3e2"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "array_member_string",
+      "op": "unparse",
+      "compiled": {
+        "searchNamespaces": [
+          "synth"
+        ],
+        "plans": [],
+        "vars": [
+          {
+            "name": "x",
+            "expr": {
+              "type": "ArrayLiteral",
+              "elements": [
+                {
+                  "type": "Member",
+                  "path": "a.b"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "array_member_null",
+      "op": "unparse",
+      "compiled": {
+        "searchNamespaces": [
+          "synth"
+        ],
+        "plans": [],
+        "vars": [
+          {
+            "name": "x",
+            "expr": {
+              "type": "ArrayLiteral",
+              "elements": [
+                {
+                  "type": "Member",
+                  "path": null
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "array_color_null",
+      "op": "unparse",
+      "compiled": {
+        "searchNamespaces": [
+          "synth"
+        ],
+        "plans": [],
+        "vars": [
+          {
+            "name": "x",
+            "expr": {
+              "type": "ArrayLiteral",
+              "elements": [
+                {
+                  "type": "Color",
+                  "value": null
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "array_color_string",
+      "op": "unparse",
+      "compiled": {
+        "searchNamespaces": [
+          "synth"
+        ],
+        "plans": [],
+        "vars": [
+          {
+            "name": "x",
+            "expr": {
+              "type": "ArrayLiteral",
+              "elements": [
+                {
+                  "type": "Color",
+                  "value": "red"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "multiple_exponents",
+      "op": "unparse",
+      "compiled": {
+        "searchNamespaces": [
+          "synth"
+        ],
+        "plans": [],
+        "vars": [
+          {
+            "name": "x",
+            "expr": {
+              "type": "Number",
+              "value": "1e2e3"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "two_exponents_empty",
+      "op": "unparse",
+      "compiled": {
+        "searchNamespaces": [
+          "synth"
+        ],
+        "plans": [],
+        "vars": [
+          {
+            "name": "x",
+            "expr": {
+              "type": "Number",
+              "value": "ee"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "uppercase_coefficient",
+      "op": "unparse",
+      "compiled": {
+        "searchNamespaces": [
+          "synth"
+        ],
+        "plans": [],
+        "vars": [
+          {
+            "name": "x",
+            "expr": {
+              "type": "Number",
+              "value": "1A.2E2"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "uppercase_implicit_exponent",
+      "op": "unparse",
+      "compiled": {
+        "searchNamespaces": [
+          "synth"
+        ],
+        "plans": [],
+        "vars": [
+          {
+            "name": "x",
+            "expr": {
+              "type": "Number",
+              "value": "ABCDE1"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "word_exponent",
+      "op": "unparse",
+      "compiled": {
+        "searchNamespaces": [
+          "synth"
+        ],
+        "plans": [],
+        "vars": [
+          {
+            "name": "x",
+            "expr": {
+              "type": "Number",
+              "value": "1eInfinity"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "multi_dot_positive",
+      "op": "unparse",
+      "compiled": {
+        "searchNamespaces": [
+          "synth"
+        ],
+        "plans": [],
+        "vars": [
+          {
+            "name": "x",
+            "expr": {
+              "type": "Number",
+              "value": "1.2.3e1"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "multi_dot_negative",
+      "op": "unparse",
+      "compiled": {
+        "searchNamespaces": [
+          "synth"
+        ],
+        "plans": [],
+        "vars": [
+          {
+            "name": "x",
+            "expr": {
+              "type": "Number",
+              "value": "1.2.3e-1"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "alpha_nan_string",
+      "op": "unparse",
+      "compiled": {
+        "searchNamespaces": [
+          "synth"
+        ],
+        "plans": [],
+        "vars": [
+          {
+            "name": "x",
+            "expr": {
+              "type": "ArrayLiteral",
+              "elements": [
+                {
+                  "type": "Color",
+                  "value": "rgba"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "alpha_nan_array",
+      "op": "unparse",
+      "compiled": {
+        "searchNamespaces": [
+          "synth"
+        ],
+        "plans": [],
+        "vars": [
+          {
+            "name": "x",
+            "expr": {
+              "type": "ArrayLiteral",
+              "elements": [
+                {
+                  "type": "Color",
+                  "value": [
+                    1,
+                    0,
+                    0,
+                    "x"
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "overflow_exponent",
+      "op": "unparse",
+      "compiled": {
+        "searchNamespaces": [
+          "synth"
+        ],
+        "plans": [],
+        "vars": [
+          {
+            "name": "x",
+            "expr": {
+              "type": "Number",
+              "value": "1e9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "oversized_finite_exponent",
+      "op": "unparse",
+      "compiled": {
+        "searchNamespaces": [
+          "synth"
+        ],
+        "plans": [],
+        "vars": [
+          {
+            "name": "x",
+            "expr": {
+              "type": "Number",
+              "value": "1e1000000000000"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

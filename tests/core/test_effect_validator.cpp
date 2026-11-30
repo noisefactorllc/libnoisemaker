@@ -681,6 +681,38 @@ int main() {
         def.insert("uniformLayout", l);
         checkAnyError(def, "duplicate layout entries diagnosed");
     }
+    {
+        libnoisemaker::JsObject def = validDefinition();
+        libnoisemaker::JsArray layout;
+        layout.append(libnoisemaker::JsObject{{"name", "a"}, {"slot", 2147483647.0}, {"components", "x"}});
+        layout.append(libnoisemaker::JsObject{{"name", "b"}, {"slot", 2147483648.0}, {"components", "x"}});
+        def.insert("uniformLayout", layout);
+        checkValid(def, "distinct large slots in array layout");
+    }
+    {
+        libnoisemaker::JsObject def = validDefinition();
+        libnoisemaker::JsObject layout;
+        layout.insert("a", libnoisemaker::JsObject{{"slot", 4294967296.0}, {"components", "x"}});
+        layout.insert("b", libnoisemaker::JsObject{{"slot", 4294967297.0}, {"components", "x"}});
+        def.insert("uniformLayout", layout);
+        checkValid(def, "distinct large slots in object layout");
+    }
+    {
+        libnoisemaker::JsObject def = validDefinition();
+        libnoisemaker::JsArray layout;
+        layout.append(libnoisemaker::JsObject{{"name", "a"}, {"slot", 3000000000.0}, {"components", "x"}});
+        layout.append(libnoisemaker::JsObject{{"name", "b"}, {"slot", 3000000000.0}, {"components", "x"}});
+        def.insert("uniformLayout", layout);
+        checkMessage(def, "claim slot 3000000000 components 'x'", "large duplicate slot is printed exactly");
+    }
+    {
+        libnoisemaker::JsObject def = validDefinition();
+        libnoisemaker::JsObject layout;
+        layout.insert("a", libnoisemaker::JsObject{{"slot", 2147483648.0}, {"components", "x"}});
+        layout.insert("b", libnoisemaker::JsObject{{"slot", 2147483648.0}, {"components", "xy"}});
+        def.insert("uniformLayout", layout);
+        checkMessage(def, "layout conflict at slot 2147483648", "large overlapping slot is printed exactly");
+    }
 
     // --- unsupported binding references are diagnosed ---
     {
@@ -888,6 +920,37 @@ int main() {
         }
         std::printf("[definition corpus] expected=%d pass=%d\n", expected, passed);
         if (expected != 210 || passed != expected) ++g_failures;
+    }
+
+    // Overflowing and underflowing percentage dimensions match JS parseFloat semantics.
+    {
+        auto checkPct = [&](const std::string& pct, bool expectValid, const char* label) {
+            libnoisemaker::JsObject def = validDefinition();
+            libnoisemaker::JsObject textures = def.value(u"textures").toObject();
+            libnoisemaker::JsObject scratch = textures.value(u"scratch").toObject();
+            scratch.insert(libnoisemaker::JsText(u"width"), libnoisemaker::JsText::fromUtf8(pct));
+            textures.insert(libnoisemaker::JsText(u"scratch"), scratch);
+            def.insert(libnoisemaker::JsText(u"textures"), textures);
+            const auto errors = validate(def);
+            if (expectValid) {
+                if (!errors.empty()) {
+                    std::printf("FAIL: %s: expected valid, got %s\n", label, errors[0].c_str());
+                    ++g_failures;
+                }
+            } else {
+                const std::string expected = "Texture 'scratch'.width: invalid percentage '" + pct + "'";
+                if (errors.size() != 1 || errors[0] != expected) {
+                    std::printf("FAIL: %s: expected [%s], got count=%zu (%s)\n", label, expected.c_str(),
+                                errors.size(), errors.empty() ? "" : errors[0].c_str());
+                    ++g_failures;
+                }
+            }
+        };
+        checkPct("1" + std::string(309, '0') + "%", false, "310-digit overflowing percentage rejected");
+        checkPct("0." + std::string(350, '0') + "1%", false, "underflowing positive percentage rejected");
+        checkPct(".%", false, "bare dot percentage rejected");
+        checkPct("1" + std::string(308, '0') + "%", true, "309-digit finite percentage accepted");
+        checkPct("0.5.3%", true, "multi-dot percentage uses parseFloat prefix 0.5");
     }
 
     std::printf("\n%s (%d failure%s)\n", g_failures == 0 ? "ALL PASS" : "FAILURES", g_failures,

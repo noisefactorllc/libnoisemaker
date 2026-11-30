@@ -1208,10 +1208,12 @@ private:
             const JsText uName = uniformVal.isString() ? uniformVal.toString() : gk;
             const JsValue indexVal = pass.uniforms.value(uName);
             if (!indexVal.isDouble()) continue;
-            if (!std::isfinite(indexVal.toDouble()) || std::trunc(indexVal.toDouble()) != indexVal.toDouble()) {
+            const double index = indexVal.toDouble();
+            if (index <= 0.0 || index > 55.0) continue;
+            if (!std::isfinite(index) || std::trunc(index) != index) {
                 throw std::runtime_error("Cannot read properties of undefined (reading 'offset')");
             }
-            const JsObject expanded = expandPaletteVectors(static_cast<int>(indexVal.toDouble()));
+            const JsObject expanded = expandPaletteVectors(static_cast<int>(index));
             if (expanded.isEmpty()) continue;
             for (auto it = expanded.constBegin(); it != expanded.constEnd(); ++it) {
                 if (pass.uniforms.contains(it.key())) {

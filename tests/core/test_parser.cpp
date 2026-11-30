@@ -1264,6 +1264,36 @@ int main() {
         }
         check(matched, "inherited constructor token preserves JS SyntaxError text");
     }
+    {
+        const std::u16string big = u"1" + std::u16string(309, u'0');
+        const double posInf = LangString(big).toDouble();
+        const double negInf = LangString(u"-" + big).toDouble();
+        const double underPos = LangString(u"0." + std::u16string(350, u'0') + u"1").toDouble();
+        const double underNeg = LangString(u"-0." + std::u16string(350, u'0') + u"1").toDouble();
+        check(std::isinf(posInf) && posInf > 0.0, "LangString::toDouble overflows to +Infinity");
+        check(std::isinf(negInf) && negInf < 0.0, "LangString::toDouble negative overflow produces -Infinity");
+        check(underPos == 0.0 && !std::signbit(underPos), "LangString::toDouble positive underflow produces +0.0");
+        check(underNeg == 0.0 && std::signbit(underNeg), "LangString::toDouble negative underflow produces -0.0");
+
+        const LangString src = LangString(u"search synth\nlet big = ") + LangString(big) + LangString(u"\nlet neg = -") + LangString(big)
+                             + LangString(u"\nlet div = 1 / ") + LangString(big) + LangString(u"\nlet mul = ") + LangString(big)
+                             + LangString(u" * 2\nnoise(speed: ") + LangString(big) + LangString(u").write(o0)\nrender(o0)\n");
+        const JsonObject prog = parseJson(lexJson(src));
+        const JsonArray vars = prog.value(LangString(u"vars")).toArray();
+        const double vBig = vars.at(0).toObject().value(LangString(u"expr")).toObject().value(LangString(u"value")).toDouble();
+        const double vNeg = vars.at(1).toObject().value(LangString(u"expr")).toObject().value(LangString(u"value")).toDouble();
+        const double vDiv = vars.at(2).toObject().value(LangString(u"expr")).toObject().value(LangString(u"value")).toDouble();
+        const double vMul = vars.at(3).toObject().value(LangString(u"expr")).toObject().value(LangString(u"value")).toDouble();
+        const double vArg = prog.value(LangString(u"plans")).toArray().at(0).toObject()
+            .value(LangString(u"chain")).toArray().at(0).toObject()
+            .value(LangString(u"kwargs")).toObject().value(LangString(u"speed")).toObject()
+            .value(LangString(u"value")).toDouble();
+        check(std::isinf(vBig) && vBig > 0.0, "overflowing numeric literal parses as +Infinity in AST");
+        check(std::isinf(vNeg) && vNeg < 0.0, "negated overflowing numeric literal parses as -Infinity in AST");
+        check(vDiv == 0.0 && !std::signbit(vDiv), "1 / overflowing literal folds to 0 instead of Infinity");
+        check(std::isinf(vMul) && vMul > 0.0, "overflowing literal * 2 folds to +Infinity");
+        check(std::isinf(vArg) && vArg > 0.0, "overflowing kwarg literal parses as +Infinity");
+    }
     if (g_failures == 0) {
         std::printf("ALL PASS (test_parser)\n");
         return 0;

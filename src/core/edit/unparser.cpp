@@ -425,6 +425,36 @@ JsString format_lossless_number(double number) {
         out += coefficient.substr(0, index) + "." + coefficient.substr(index);
     return utf8_to_js(out);
 }
+JsString format_lossless_value(const Value& value) {
+    if (value.is_number()) return format_lossless_number(value.as_number());
+    JsString source = jsv::to_string(value);
+    if (source.find_first_of(u"eE") == JsString::npos) return source;
+    // The reference lowercases the whole string before splitting on 'e'.
+    for (char16_t& c : source) if (c >= u'A' && c <= u'Z') c = char16_t(c + 32);
+    const size_t e = source.find(u'e');
+    JsString coefficient = source.substr(0, e);
+    // JavaScript split('e') uses only the first exponent field.
+    const size_t next_e = source.find(u'e', e + 1);
+    const JsString exponent_text = source.substr(e + 1, next_e == JsString::npos ? JsString::npos : next_e - e - 1);
+    const double exponent = jsv::to_number(Value(exponent_text));
+    const bool negative = !coefficient.empty() && coefficient[0] == u'-';
+    if (negative) coefficient.erase(0, 1);
+    const size_t dot = coefficient.find(u'.');
+    const size_t integer_size = dot == JsString::npos ? coefficient.size() : dot;
+    if (dot != JsString::npos) {
+        const size_t next_dot = coefficient.find(u'.', dot + 1);
+        coefficient = coefficient.substr(0, dot) + coefficient.substr(dot + 1, next_dot - dot - 1);
+    }
+    const double decimal_index = static_cast<double>(integer_size) + exponent;
+    const JsString sign = negative ? u"-" : u"";
+    if (decimal_index <= 0)
+        return sign + u"0." + jsv::repeat(u"0", -decimal_index) + coefficient;
+    if (decimal_index >= static_cast<double>(coefficient.size()))
+        return sign + coefficient + jsv::repeat(u"0", decimal_index - coefficient.size());
+    // JavaScript slice treats NaN as index zero.
+    const size_t index = std::isnan(decimal_index) ? 0 : static_cast<size_t>(decimal_index);
+    return sign + coefficient.substr(0, index) + u"." + coefficient.substr(index);
+}
 Value format_value(const Value& value, const Value& spec, const UnparseOptions& options, const Value& source_form) {
     DepthGuard guard;
     if (jsv::strict_equals(field(value, u"kind"), u"temp") && options.format_temp)
@@ -804,7 +834,12 @@ JsString format_array_expression(const Value& node) {
         for (const auto key : {u"band", u"min", u"max", u"channel", u"name", u"id"}) add(key, key);
         return u"audio(" + join_text(parts, u", ") + u")";
     }
-    if (type == u"Member") return jsv::join(field(node, u"path").as_array(), u".");
+    if (type == u"Member") {
+        const Value path = field(node, u"path");
+        if (path.is_null() || path.is_undefined()) return u"";
+        if (!path.is_array()) throw jsv::not_a_function(u"(node.path ?? []).join");
+        return jsv::join(path.as_array(), u".");
+    }
     if (type == u"Ident" || type == u"OutputRef" || type == u"VolRef" || type == u"GeoRef" || type == u"SourceRef"
         || type == u"MeshRef" || type == u"RgbaRef" || type == u"VelRef" || type == u"XyzRef") {
         return text(field(node, u"name"));
@@ -812,8 +847,9 @@ JsString format_array_expression(const Value& node) {
     if (type == u"String") return u"\"" + text(value) + u"\"";
     if (type == u"Boolean") return jsv::truthy(value) ? u"true" : u"false";
     if (type == u"Color") {
-        const auto& channels = value.as_array();
-        return text(hex_color(channels, channels.size() > 3 && jsv::to_number(channels[3]) < 1 ? 4 : 3, true));
+        const Array channels = jsv::iterate(value, u"components");
+        const bool alpha = channels.size() > 3 && !channels[3].is_undefined() && !(jsv::to_number(channels[3]) >= 1);
+        return text(hex_color(channels, alpha ? 4 : 3, true));
     }
     if (type == u"Number") {
         double number = jsv::to_number(value);
@@ -850,7 +886,7 @@ Value format_let_expr(const Value& expr, const UnparseOptions& options) {
     if (!type.is_string()) return format_value(expr, Value::null(), options);
     const auto& t = type.as_string();
     if (t == u"ArrayLiteral") return Value(format_array_expression(expr));
-    if (t == u"Number") return Value(format_lossless_number(field(expr, u"value").as_number()));
+    if (t == u"Number") return Value(format_lossless_value(field(expr, u"value")));
     if (t == u"String") {
         Value raw = field(expr, u"value");
         if (raw.is_null() || raw.is_undefined()) throw jsv::cannot_read(raw, u"includes");
