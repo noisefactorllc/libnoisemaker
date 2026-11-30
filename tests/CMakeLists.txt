@@ -123,6 +123,14 @@ if(NM_BUILD_SHARED AND MSVC)
     "$<TARGET_FILE:noisemaker_core>" "${PROJECT_SOURCE_DIR}/include/noisemaker")
 endif()
 
+# The shared ELF library exports only the API its installed headers declare
+# with NM_API and NM_CXX_API, plus the weak metadata the compiler emits for
+# the std:: entities those headers instantiate.
+if(NM_BUILD_SHARED AND NOT MSVC AND NOT APPLE)
+  add_test(NAME elf_exports COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/abi/elf_exports.py"
+    "$<TARGET_FILE:noisemaker_core>" "${PROJECT_SOURCE_DIR}/include/noisemaker")
+endif()
+
 # Install this build and use it from a separate project, as qt and the kit will.
 string(REPLACE ";" "," _nm_consumer_archs "${CMAKE_OSX_ARCHITECTURES}")
 add_test(NAME consumer COMMAND "${CMAKE_COMMAND}"
