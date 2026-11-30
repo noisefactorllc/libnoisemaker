@@ -368,11 +368,11 @@ void Pipeline::applyMrtFormatBudget() {
 void Pipeline::recreateTexturePreserving(const std::optional<JsString>& texId, const Value& spec) {
     if (!texId) throw JsError(u"Error", u"an undefined surface texture id is outside the port");
     const std::shared_ptr<TextureRecord> existing = backend_.textureRecord(*texId);
-    std::optional<JsString> preserveId;
     struct PreserveGuard {
         WebGPUBackend& backend;
         JsString id;
         bool active = false;
+        void arm() noexcept { active = true; }
         void disarm() noexcept { active = false; }
         ~PreserveGuard() {
             if (!active) return;
@@ -384,24 +384,22 @@ void Pipeline::recreateTexturePreserving(const std::optional<JsString>& texId, c
         }
     } preserveGuard{backend_, {}, false};
     if (existing && !existing->is3D && existing->persistent) {
-        const JsString tmpId = *texId + u"__preserve_tmp";
+        preserveGuard.id = *texId + u"__preserve_tmp";
         Object temporary;
         temporary.set(u"width", existing->width);
         temporary.set(u"height", existing->height);
         temporary.set(u"format", existing->format);
         temporary.set(u"usage", strings({u"render", u"sample", u"copySrc", u"copyDst"}));
-        backend_.createTexture(tmpId, Value(std::move(temporary)));
-        preserveId = tmpId;
-        preserveGuard.id = tmpId;
-        preserveGuard.active = true;
-        backend_.copyTexture(*texId, *preserveId);
+        backend_.createTexture(preserveGuard.id, Value(std::move(temporary)));
+        preserveGuard.arm();
+        backend_.copyTexture(*texId, preserveGuard.id);
     }
     backend_.destroyTexture(*texId);
     backend_.createTexture(*texId, spec);
-    if (preserveId) {
-        backend_.copyTexture(*preserveId, *texId);
+    if (preserveGuard.active) {
+        backend_.copyTexture(preserveGuard.id, *texId);
         preserveGuard.disarm();
-        backend_.destroyTexture(*preserveId);
+        backend_.destroyTexture(preserveGuard.id);
     }
 }
 

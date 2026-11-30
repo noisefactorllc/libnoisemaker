@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <new>
 #include <unordered_map>
 #include <vector>
 
@@ -24,6 +25,47 @@ using libnoisemaker::backend::TexelCopyTextureInfo;
 using libnoisemaker::backend::TextureDescriptor;
 using libnoisemaker::backend::TextureViewDescriptor;
 using libnoisemaker::backend::WebGPUBackend;
+
+struct AllocFaultState {
+    WebGPUBackend* backend = nullptr;
+    const JsString* tmpId = nullptr;
+    bool armed = false;
+    bool inCheck = false;
+    bool fired = false;
+};
+
+AllocFaultState gAllocFault;
+
+}  // namespace
+
+void* operator new(std::size_t size) {
+    if (gAllocFault.armed && !gAllocFault.inCheck && !gAllocFault.fired &&
+        gAllocFault.backend != nullptr && gAllocFault.tmpId != nullptr) {
+        gAllocFault.inCheck = true;
+        const auto& ids = gAllocFault.backend->textureIds();
+        const bool registered = std::find(ids.begin(), ids.end(), *gAllocFault.tmpId) != ids.end();
+        gAllocFault.inCheck = false;
+        if (registered) {
+            gAllocFault.fired = true;
+            gAllocFault.armed = false;
+            throw std::bad_alloc();
+        }
+    }
+    if (size == 0) size = 1;
+    void* ptr = std::malloc(size);
+    if (!ptr) throw std::bad_alloc();
+    return ptr;
+}
+
+void operator delete(void* ptr) noexcept {
+    std::free(ptr);
+}
+
+void operator delete(void* ptr, std::size_t) noexcept {
+    std::free(ptr);
+}
+
+namespace {
 
 #define NM_CHECK(cond)                                                                      \
     do {                                                                                    \
@@ -237,6 +279,43 @@ void test_recreate_texture_preserving_cleans_up_temp_texture_on_failure() {
         NM_CHECK(threwOriginal);
         const Handle tmpTex = device.textures[texturesBefore];
         NM_CHECK(device.destroyTextureCount(tmpTex) == 1);
+    }
+
+    // Allocation failure on the first heap allocation after buf__preserve_tmp is registered
+    // must still destroy and release the temporary texture (guard armed with no allocating
+    // window after createTexture succeeds).
+    {
+        PreserveTrackingDevice device;
+        WebGPUBackend backend(device);
+        Pipeline pipeline(makePersistentTextureGraph(), backend, Pipeline::Options{});
+        pipeline.init(16.0, 16.0);
+        const size_t texturesBefore = device.textures.size();
+        const size_t viewsBefore = device.views.size();
+        device.resetCounters();
+
+        const JsString tmpId = u"buf__preserve_tmp";
+        const Value uniforms = makeSizeUniforms(32.0);
+        gAllocFault = AllocFaultState{&backend, &tmpId, true, false, false};
+
+        bool threwBadAlloc = false;
+        try {
+            pipeline.recreateTextures(uniforms);
+        } catch (const std::bad_alloc&) {
+            threwBadAlloc = true;
+        }
+        const bool faultFired = gAllocFault.fired;
+        gAllocFault = AllocFaultState{};
+
+        NM_CHECK(faultFired);
+        NM_CHECK(threwBadAlloc);
+        NM_CHECK(backend.texture(tmpId) == nullptr);
+        NM_CHECK(device.textures.size() > texturesBefore);
+        NM_CHECK(device.views.size() > viewsBefore);
+        const Handle tmpTex = device.textures[texturesBefore];
+        const Handle tmpView = device.views[viewsBefore];
+        NM_CHECK(device.destroyTextureCount(tmpTex) == 1);
+        NM_CHECK(device.releaseCount(tmpTex) == 1);
+        NM_CHECK(device.releaseCount(tmpView) == 1);
     }
 }
 
