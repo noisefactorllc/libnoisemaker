@@ -162,6 +162,11 @@ WebGPUBackend::~WebGPUBackend() {
     storageBuffers_.clear();
     for (const Buffer& buffer : retiredStorageBuffers_) if (buffer.handle) device_.release(buffer.handle);
     retiredStorageBuffers_.clear();
+    for (const auto& batch : pendingRetiredStorageBuffers_) {
+        for (const Buffer& buffer : *batch) if (buffer.handle) device_.release(buffer.handle);
+        batch->clear();
+    }
+    pendingRetiredStorageBuffers_.clear();
     for (const auto& [key, view] : fallbackStorageViews_) {
         (void)key;
         if (view) device_.release(view);
@@ -700,18 +705,25 @@ void WebGPUBackend::endFrame() {
             retired.clear();
         });
     }
+    pendingRetiredStorageBuffers_.erase(
+        std::remove_if(pendingRetiredStorageBuffers_.begin(), pendingRetiredStorageBuffers_.end(),
+                       [](const auto& batch) { return batch->empty(); }),
+        pendingRetiredStorageBuffers_.end());
     if (!retiredStorageBuffers_.empty()) {
-        std::vector<Buffer> retired = std::move(retiredStorageBuffers_);
+        auto pending = std::make_shared<std::vector<Buffer>>(retiredStorageBuffers_);
+        pendingRetiredStorageBuffers_.push_back(pending);
         retiredStorageBuffers_.clear();
         std::weak_ptr<Device*> releaser = releaser_;
         // Guard against firing after the backend has torn down, matching
-        // retiredDepthTextures_ above.
-        device_.onSubmittedWorkDone([releaser, retired = std::move(retired)] {
+        // retiredDepthTextures_ above; ~WebGPUBackend() releases any still-pending
+        // handles without destroying them early while GPU work may be in flight.
+        device_.onSubmittedWorkDone([releaser, pending = std::move(pending)] {
             if (const auto device = releaser.lock()) {
-                for (const Buffer& buffer : retired) {
+                for (const Buffer& buffer : *pending) {
                     (*device)->destroyBuffer(buffer.handle);
                     (*device)->release(buffer.handle);
                 }
+                pending->clear();
             }
         });
     }

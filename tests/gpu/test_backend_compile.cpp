@@ -736,9 +736,21 @@ void test_backend_destructor_releases_cached_device_resources_and_guards_retired
             backend.executePass(Value(std::move(pass)), state);
             backend.endFrame();
         };
+        const size_t bufsBeforeCompute = device.buffers.size();
         runCompute(4.0, 4.0);
+        // buffers created in runCompute(4, 4): [0]=storage buffer, [1]=copyBufferToTexture params buffer
+        NM_CHECK(device.buffers.size() == bufsBeforeCompute + 2);
+        const Handle retiredStorageBuf = device.buffers[bufsBeforeCompute];
+        const Handle paramsBuf1 = device.buffers[bufsBeforeCompute + 1];
+
         runCompute(32.0, 32.0); // grows output_buffer and retires the first one into onSubmittedWorkDone
+        // buffers created in runCompute(32, 32): [2]=grown storage buffer, [3]=params buffer
+        NM_CHECK(device.buffers.size() == bufsBeforeCompute + 4);
+        const Handle liveStorageBuf = device.buffers[bufsBeforeCompute + 2];
+        const Handle paramsBuf2 = device.buffers[bufsBeforeCompute + 3];
         NM_CHECK(device.deferredCallbacks.size() == 1);
+        NM_CHECK(device.releaseCount(retiredStorageBuf) == 0);
+        NM_CHECK(device.releaseCount(liveStorageBuf) == 0);
         NM_CHECK(device.textures.size() == texBeforeFallback + 2);
         NM_CHECK(device.views.size() == viewsBeforeFallback + 2);
         NM_CHECK(device.shaderModules.size() == modsBeforeB2T + 1);
@@ -749,8 +761,7 @@ void test_backend_destructor_releases_cached_device_resources_and_guards_retired
         const Handle fallbackView2 = device.views[viewsBeforeFallback + 1];
         const Handle b2tMod = device.shaderModules[modsBeforeB2T];
         const Handle b2tPipe = device.renderPipelines[pipesBeforeB2T];
-        const Handle liveStorageBuf = device.buffers.back();
-        uniformAndStorageBuffers = {liveStorageBuf};
+        uniformAndStorageBuffers = {retiredStorageBuf, liveStorageBuf, paramsBuf1, paramsBuf2};
         fallbackHandles = {fallbackTex1, fallbackTex2, fallbackView1, fallbackView2, b2tMod, b2tPipe};
 
         // Leave a command encoder open across destruction.
@@ -767,14 +778,58 @@ void test_backend_destructor_releases_cached_device_resources_and_guards_retired
     NM_CHECK(device.releaseCount(openEncoder) == 1);
     for (Handle h : fallbackHandles) NM_CHECK(device.releaseCount(h) == 1);
     for (Handle b : uniformAndStorageBuffers) NM_CHECK(device.releaseCount(b) == 1);
+    // The pending retired storage buffer was released by ~WebGPUBackend() without
+    // calling destroyBuffer() early while submitted GPU work may still reference it.
+    NM_CHECK(std::count(device.destroyedBuffers.begin(), device.destroyedBuffers.end(), uniformAndStorageBuffers[0]) == 0);
 
     // Firing the deferred retired-storage-buffer callback AFTER backend destruction
-    // must be a safe no-op (not double-destroy or dereference a dead backend).
+    // must be a safe no-op (not double-release, destroy, or dereference a dead backend).
     const size_t destroyedBefore = device.destroyedBuffers.size();
     const size_t releasedBefore = device.released.size();
     for (auto& cb : device.deferredCallbacks) cb();
     NM_CHECK(device.destroyedBuffers.size() == destroyedBefore);
     NM_CHECK(device.released.size() == releasedBefore);
+    NM_CHECK(device.releaseCount(uniformAndStorageBuffers[0]) == 1);
+
+    // When the deferred callback fires BEFORE backend destruction, it destroys and
+    // releases the retired storage buffer once, and ~WebGPUBackend() does not double-release it.
+    {
+        FullTrackingDevice liveDevice;
+        liveDevice.deferWorkDone = true;
+        Handle retiredHandle = 0;
+        Handle liveHandle = 0;
+        {
+            WebGPUBackend backend(liveDevice);
+            backend.init();
+            Object computeSpec;
+            computeSpec.set(u"wgsl", Value(u"@group(0) @binding(0) var<storage, read_write> output_buffer: array<vec4<f32>>;\n"
+                                           u"@compute @workgroup_size(1) fn main() {}"));
+            backend.compileProgram(u"c", Value(std::move(computeSpec)));
+            auto run = [&](double w, double h) {
+                backend.beginFrame();
+                Object pass;
+                pass.set(u"program", Value(u"c"));
+                pass.set(u"type", Value(u"compute"));
+                FrameState state;
+                state.screenWidth = Value(w);
+                state.screenHeight = Value(h);
+                backend.executePass(Value(std::move(pass)), state);
+                backend.endFrame();
+            };
+            run(4.0, 4.0);
+            run(32.0, 32.0);
+            NM_CHECK(liveDevice.buffers.size() == 2);
+            retiredHandle = liveDevice.buffers[0];
+            liveHandle = liveDevice.buffers[1];
+            NM_CHECK(liveDevice.deferredCallbacks.size() == 1);
+            liveDevice.deferredCallbacks[0]();
+            NM_CHECK(std::count(liveDevice.destroyedBuffers.begin(), liveDevice.destroyedBuffers.end(), retiredHandle) == 1);
+            NM_CHECK(liveDevice.releaseCount(retiredHandle) == 1);
+            NM_CHECK(liveDevice.releaseCount(liveHandle) == 0);
+        }
+        NM_CHECK(liveDevice.releaseCount(retiredHandle) == 1);
+        NM_CHECK(liveDevice.releaseCount(liveHandle) == 1);
+    }
 }
 
 }  // namespace

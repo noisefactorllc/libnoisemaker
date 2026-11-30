@@ -244,6 +244,7 @@ private:
     std::vector<Buffer> activeUniformBuffers_;
     std::unordered_map<JsString, Buffer> storageBuffers_;
     std::vector<Buffer> retiredStorageBuffers_;
+    std::vector<std::shared_ptr<std::vector<Buffer>>> pendingRetiredStorageBuffers_;
     std::unordered_map<JsString, Handle> fallbackStorageViews_;
     std::vector<Handle> fallbackStorageTextures_;
     std::vector<std::shared_ptr<TextureRecord>> depthTextures_;
