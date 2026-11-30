@@ -82,6 +82,9 @@ struct ProgramInfo {
     wgsl::OrderedMap<JsString, std::optional<JsString>> samplerTextureNames;
     bool sourceHasBindings = false;
     ProgramUniforms uniforms;
+    // Device handles owned by this program, released when the last copy (in
+    // programs_ or a snapshot) is dropped while the backend lives.
+    std::shared_ptr<std::vector<Handle>> ownedHandles;
 };
 
 // The pipeline's frame state (getFrameState). A surface names the texture id
@@ -190,6 +193,8 @@ private:
     Handle legacyBindGroup(const Value& pass, const ProgramInfo& program, const FrameState& state);
     Handle createBindGroupFromEntries(Handle layout, const std::vector<BindGroupEntry>& entries);
     std::shared_ptr<TextureRecord> ownRecord(TextureRecord record);
+    std::shared_ptr<std::vector<Handle>> ownProgram();
+    void trackProgramHandle(ProgramInfo& program, Handle handle);
 
     struct Viewport {
         Value x, y, w, h;

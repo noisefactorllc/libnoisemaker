@@ -408,32 +408,35 @@ const ProgramInfo* WebGPUBackend::program(const JsString& id) const {
 }
 
 // The pipeline's restorePrograms: the backend gets back the programs it held
-// before a compile that failed, and every entry the restore drops or
-// replaces releases its device objects, the work the reference's
-// releaseProgram does on the WebGL2 backend. A replaced entry holds new
-// handles, so equal handles identify the entry the snapshot kept.
-void WebGPUBackend::restorePrograms(std::unordered_map<JsString, ProgramInfo> accepted) {
-    const auto handles = [](const ProgramInfo& program) {
-        std::vector<Handle> out{program.module, program.pipeline, program.vertexModule, program.fragmentModule};
-        for (const auto& [entryPoint, handle] : program.pipelines) out.push_back(handle);
-        for (const auto& [key, handle] : program.pipelineCache) out.push_back(handle);
-        return out;
-    };
-    for (const auto& [id, program] : programs_) {
-        const auto kept = accepted.find(id);
-        if (kept != accepted.end() && handles(kept->second) == handles(program)) continue;
-        // Each owned handle once: a render program's module and fragment
-        // module are one object, and the default vertex module belongs to the
-        // backend's cache, not to the program that rendered with it.
-        std::vector<Handle> owned;
-        for (const Handle handle : handles(program)) {
-            if (handle && handle != defaultVertexModule_ &&
-                std::find(owned.begin(), owned.end(), handle) == owned.end()) {
-                owned.push_back(handle);
+// before a compile that failed. Replacing programs_ drops every entry not
+// shared with accepted, and each dropped entry's ownedHandles deleter releases
+// its device objects once its last owner is gone.
+std::shared_ptr<std::vector<Handle>> WebGPUBackend::ownProgram() {
+    std::weak_ptr<Device*> releaser = releaser_;
+    return std::shared_ptr<std::vector<Handle>>(new std::vector<Handle>(), [releaser](std::vector<Handle>* owned) {
+        if (const std::shared_ptr<Device*> device = releaser.lock()) {
+            for (const Handle handle : *owned) {
+                if (handle) (*device)->release(handle);
             }
         }
-        for (const Handle handle : owned) device_.release(handle);
+        delete owned;
+    });
+}
+
+void WebGPUBackend::trackProgramHandle(ProgramInfo& program, Handle handle) {
+    if (!handle || handle == defaultVertexModule_ || !program.ownedHandles) return;
+    if (std::find(program.ownedHandles->begin(), program.ownedHandles->end(), handle) != program.ownedHandles->end()) {
+        return;
     }
+    try {
+        program.ownedHandles->push_back(handle);
+    } catch (...) {
+        device_.release(handle);
+        throw;
+    }
+}
+
+void WebGPUBackend::restorePrograms(std::unordered_map<JsString, ProgramInfo> accepted) {
     programs_ = std::move(accepted);
 }
 
@@ -516,10 +519,11 @@ const ProgramInfo& WebGPUBackend::compileProgram(const JsString& id, const Value
 
 const ProgramInfo& WebGPUBackend::compileComputeProgram(const JsString& id, const JsString& source, const Value& spec) {
     ProgramInfo info;
+    info.ownedHandles = ownProgram();
     info.isCompute = true;
     info.module = device_.createShaderModule(source);
+    trackProgramHandle(info, info.module);
     if (const auto errors = device_.compilationErrors(info.module); !errors.empty()) {
-        device_.release(info.module);
         throw JsError(u"ShaderDiagnostic", errors.front());
     }
     info.bindings = wgsl::parseShaderBindings(source);
@@ -531,6 +535,7 @@ const ProgramInfo& WebGPUBackend::compileComputeProgram(const JsString& id, cons
     }
     info.entryPoint = entryPointName(defaultEntryPoint);
     info.pipeline = device_.createComputePipeline(ComputePipelineDescriptor{info.module, info.entryPoint});
+    trackProgramHandle(info, info.pipeline);
     info.pipelines.emplace_back(info.entryPoint, info.pipeline);
     info.samplerTextureNames = wgsl::parseSamplerTextureUses(source);
     info.sourceHasBindings = wgsl::hasShaderBindings(source);
@@ -541,12 +546,13 @@ const ProgramInfo& WebGPUBackend::compileComputeProgram(const JsString& id, cons
 
 const ProgramInfo& WebGPUBackend::compileRenderProgram(const JsString& id, const JsString& source, const Value& spec) {
     ProgramInfo info;
+    info.ownedHandles = ownProgram();
     info.bindings = wgsl::parseShaderBindings(source);
     info.sourceHasBindings = wgsl::hasShaderBindings(source);
     const bool hasVertex = wgsl::hasVertexEntry(source);
     const Handle mainModule = device_.createShaderModule(source);
+    trackProgramHandle(info, mainModule);
     if (const auto errors = device_.compilationErrors(mainModule); !errors.empty()) {
-        device_.release(mainModule);
         throw JsError(u"ShaderDiagnostic", errors.front());
     }
     const JsString defaultVertexEntry = runtimeShader(u"defaultVertexEntryPoint");
@@ -558,9 +564,8 @@ const ProgramInfo& WebGPUBackend::compileRenderProgram(const JsString& id, const
     if (jsv::truthy(vertexWgsl)) {
         vertexSource = jsv::to_string(vertexWgsl);
         info.vertexModule = device_.createShaderModule(vertexSource);
+        trackProgramHandle(info, info.vertexModule);
         if (const auto errors = device_.compilationErrors(info.vertexModule); !errors.empty()) {
-            device_.release(info.vertexModule);
-            device_.release(mainModule);
             throw JsError(u"ShaderDiagnostic", errors.front());
         }
         info.vertexEntryPoint = jsv::truthy(vertexEntry) ? entryPointName(vertexEntry) : defaultVertexEntry;
@@ -607,6 +612,7 @@ const ProgramInfo& WebGPUBackend::compileRenderProgram(const JsString& id, const
         const JsString topoKey = jsv::truthy(topology) ? jsv::to_string(topology) : JsString(u"triangle-list");
         descriptor.topology = topoKey;
         info.pipeline = device_.createRenderPipeline(descriptor);
+        trackProgramHandle(info, info.pipeline);
 
         const JsString blendKey = jsv::truthy(blend) ? utf8_to_js(json::stringify(blend)) : JsString(u"noblend");
         const JsString formatKey = jsv::truthy(info.outputFormat) ? jsv::to_string(info.outputFormat) : JsString(u"rgba16float");
@@ -1294,6 +1300,7 @@ Value WebGPUBackend::resolveMeshVertexCount(const Value& pass, const FrameState&
 Handle WebGPUBackend::renderPipeline(ProgramInfo& program, const JsString& key, RenderPipelineDescriptor descriptor) {
     for (const auto& [cached, pipeline] : program.pipelineCache) if (cached == key) return pipeline;
     const Handle pipeline = device_.createRenderPipeline(descriptor);
+    trackProgramHandle(program, pipeline);
     program.pipelineCache.emplace_back(key, pipeline);
     return pipeline;
 }
@@ -1507,6 +1514,7 @@ Handle WebGPUBackend::getComputePipeline(ProgramInfo& program, const Value& entr
         : !program.entryPoint.empty() ? program.entryPoint : JsString(u"main");
     for (const auto& [name, pipeline] : program.pipelines) if (name == target) return pipeline;
     const Handle pipeline = device_.createComputePipeline(ComputePipelineDescriptor{program.module, target});
+    trackProgramHandle(program, pipeline);
     program.pipelines.emplace_back(target, pipeline);
     return pipeline;
 }
