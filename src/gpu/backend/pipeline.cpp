@@ -369,20 +369,38 @@ void Pipeline::recreateTexturePreserving(const std::optional<JsString>& texId, c
     if (!texId) throw JsError(u"Error", u"an undefined surface texture id is outside the port");
     const std::shared_ptr<TextureRecord> existing = backend_.textureRecord(*texId);
     std::optional<JsString> preserveId;
+    struct PreserveGuard {
+        WebGPUBackend& backend;
+        JsString id;
+        bool active = false;
+        void disarm() noexcept { active = false; }
+        ~PreserveGuard() {
+            if (!active) return;
+            try {
+                backend.destroyTexture(id);
+            } catch (...) {
+                // Never terminate if cleanup fails during stack unwinding.
+            }
+        }
+    } preserveGuard{backend_, {}, false};
     if (existing && !existing->is3D && existing->persistent) {
-        preserveId = *texId + u"__preserve_tmp";
+        const JsString tmpId = *texId + u"__preserve_tmp";
         Object temporary;
         temporary.set(u"width", existing->width);
         temporary.set(u"height", existing->height);
         temporary.set(u"format", existing->format);
         temporary.set(u"usage", strings({u"render", u"sample", u"copySrc", u"copyDst"}));
-        backend_.createTexture(*preserveId, Value(std::move(temporary)));
+        backend_.createTexture(tmpId, Value(std::move(temporary)));
+        preserveId = tmpId;
+        preserveGuard.id = tmpId;
+        preserveGuard.active = true;
         backend_.copyTexture(*texId, *preserveId);
     }
     backend_.destroyTexture(*texId);
     backend_.createTexture(*texId, spec);
     if (preserveId) {
         backend_.copyTexture(*preserveId, *texId);
+        preserveGuard.disarm();
         backend_.destroyTexture(*preserveId);
     }
 }

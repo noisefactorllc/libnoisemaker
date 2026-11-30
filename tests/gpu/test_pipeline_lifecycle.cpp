@@ -1,0 +1,249 @@
+// Pipeline texture recreation lifecycle regression tests (no GPU needed).
+
+#include "gpu/backend/pipeline.h"
+#include "gpu/backend/recording_device.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <unordered_map>
+#include <vector>
+
+namespace {
+
+using libnoisemaker::Array;
+using libnoisemaker::JsString;
+using libnoisemaker::Object;
+using libnoisemaker::Value;
+using libnoisemaker::backend::DeviceError;
+using libnoisemaker::backend::Extent3D;
+using libnoisemaker::backend::Handle;
+using libnoisemaker::backend::Pipeline;
+using libnoisemaker::backend::RecordingDevice;
+using libnoisemaker::backend::TexelCopyTextureInfo;
+using libnoisemaker::backend::TextureDescriptor;
+using libnoisemaker::backend::TextureViewDescriptor;
+using libnoisemaker::backend::WebGPUBackend;
+
+#define NM_CHECK(cond)                                                                      \
+    do {                                                                                    \
+        if (!(cond)) {                                                                      \
+            std::fprintf(stderr, "CHECK failed at %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+            std::exit(1);                                                                   \
+        }                                                                                   \
+    } while (0)
+
+class PreserveTrackingDevice : public RecordingDevice {
+public:
+    size_t createTextureCalls = 0;
+    size_t copyTextureCalls = 0;
+    size_t submitCalls = 0;
+    size_t failCreateTextureAt = 0;
+    size_t failCopyTextureAt = 0;
+    size_t failSubmitAt = 0;
+    bool failDestroyTexture = false;
+
+    std::vector<Handle> textures;
+    std::vector<Handle> views;
+    std::vector<Handle> destroyedTextures;
+    std::unordered_map<Handle, size_t> releases;
+
+    void resetCounters() {
+        createTextureCalls = 0;
+        copyTextureCalls = 0;
+        submitCalls = 0;
+        failCreateTextureAt = 0;
+        failCopyTextureAt = 0;
+        failSubmitAt = 0;
+        failDestroyTexture = false;
+    }
+
+    Handle createTexture(const TextureDescriptor& descriptor) override {
+        ++createTextureCalls;
+        if (failCreateTextureAt > 0 && createTextureCalls == failCreateTextureAt) {
+            throw DeviceError(u"createTexture failed");
+        }
+        const Handle h = RecordingDevice::createTexture(descriptor);
+        textures.push_back(h);
+        return h;
+    }
+
+    Handle createView(Handle texture, const TextureViewDescriptor& descriptor) override {
+        const Handle h = RecordingDevice::createView(texture, descriptor);
+        views.push_back(h);
+        return h;
+    }
+
+    void copyTextureToTexture(Handle encoder, const TexelCopyTextureInfo& source,
+                              const TexelCopyTextureInfo& destination,
+                              const Extent3D& size) override {
+        ++copyTextureCalls;
+        if (failCopyTextureAt > 0 && copyTextureCalls == failCopyTextureAt) {
+            throw DeviceError(u"copyTextureToTexture failed");
+        }
+        RecordingDevice::copyTextureToTexture(encoder, source, destination, size);
+    }
+
+    void submit(const std::vector<Handle>& buffers) override {
+        ++submitCalls;
+        if (failSubmitAt > 0 && submitCalls == failSubmitAt) {
+            throw DeviceError(u"submit failed");
+        }
+        RecordingDevice::submit(buffers);
+    }
+
+    void destroyTexture(Handle texture) override {
+        destroyedTextures.push_back(texture);
+        if (failDestroyTexture) {
+            throw DeviceError(u"destroyTexture failed");
+        }
+        RecordingDevice::destroyTexture(texture);
+    }
+
+    void release(Handle handle) noexcept override {
+        releases[handle]++;
+        RecordingDevice::release(handle);
+    }
+
+    size_t releaseCount(Handle handle) const {
+        const auto it = releases.find(handle);
+        return it == releases.end() ? 0 : it->second;
+    }
+
+    size_t destroyTextureCount(Handle handle) const {
+        return size_t(std::count(destroyedTextures.begin(), destroyedTextures.end(), handle));
+    }
+};
+
+Value makePersistentTextureGraph() {
+    Object dimSpec;
+    dimSpec.set(u"param", Value(u"sz"));
+    dimSpec.set(u"default", Value(16.0));
+
+    Object texSpec;
+    texSpec.set(u"width", dimSpec);
+    texSpec.set(u"height", std::move(dimSpec));
+    texSpec.set(u"format", Value(u"rgba16f"));
+    texSpec.set(u"persistent", Value(true));
+
+    Object textures;
+    textures.set(u"buf", Value(std::move(texSpec)));
+
+    Object graph;
+    graph.set(u"passes", Value(Array{}));
+    graph.set(u"programs", Value(Object{}));
+    graph.set(u"textures", Value(std::move(textures)));
+    return Value(std::move(graph));
+}
+
+Value makeSizeUniforms(double sz) {
+    Object uniforms;
+    uniforms.set(u"sz", Value(sz));
+    return Value(std::move(uniforms));
+}
+
+void test_recreate_texture_preserving_cleans_up_temp_texture_on_failure() {
+    struct Case {
+        const char* name;
+        size_t failCreateAt;
+        size_t failCopyAt;
+        size_t failSubmitAt;
+        bool expectsTmpAllocated;
+    };
+
+    const Case cases[] = {
+        {"copyOut", 0, 1, 0, true},
+        {"createTarget", 2, 0, 0, true},
+        {"copyBack", 0, 0, 2, true},
+        {"createTmp", 1, 0, 0, false},
+    };
+
+    for (const Case& tc : cases) {
+        PreserveTrackingDevice device;
+        WebGPUBackend backend(device);
+        Pipeline pipeline(makePersistentTextureGraph(), backend, Pipeline::Options{});
+        pipeline.init(16.0, 16.0);
+
+        const size_t texturesBefore = device.textures.size();
+        const size_t viewsBefore = device.views.size();
+        device.resetCounters();
+        device.failCreateTextureAt = tc.failCreateAt;
+        device.failCopyTextureAt = tc.failCopyAt;
+        device.failSubmitAt = tc.failSubmitAt;
+
+        bool threw = false;
+        try {
+            pipeline.recreateTextures(makeSizeUniforms(32.0));
+        } catch (const DeviceError&) {
+            threw = true;
+        }
+        NM_CHECK(threw);
+        NM_CHECK(backend.texture(u"buf__preserve_tmp") == nullptr);
+
+        if (tc.expectsTmpAllocated) {
+            NM_CHECK(device.textures.size() > texturesBefore);
+            NM_CHECK(device.views.size() > viewsBefore);
+            const Handle tmpTex = device.textures[texturesBefore];
+            const Handle tmpView = device.views[viewsBefore];
+            NM_CHECK(device.destroyTextureCount(tmpTex) == 1);
+            NM_CHECK(device.releaseCount(tmpTex) == 1);
+            NM_CHECK(device.releaseCount(tmpView) == 1);
+        } else {
+            NM_CHECK(device.textures.size() == texturesBefore);
+            NM_CHECK(backend.texture(u"buf") != nullptr);
+        }
+    }
+
+    // Normal persistent recreation cleans up buf__preserve_tmp and recreates buf at 32x32.
+    {
+        PreserveTrackingDevice device;
+        WebGPUBackend backend(device);
+        Pipeline pipeline(makePersistentTextureGraph(), backend, Pipeline::Options{});
+        pipeline.init(16.0, 16.0);
+        const size_t texturesBefore = device.textures.size();
+        const size_t viewsBefore = device.views.size();
+        device.resetCounters();
+
+        pipeline.recreateTextures(makeSizeUniforms(32.0));
+        NM_CHECK(backend.texture(u"buf__preserve_tmp") == nullptr);
+        const auto* resized = backend.texture(u"buf");
+        NM_CHECK(resized != nullptr);
+        NM_CHECK(libnoisemaker::jsv::strict_equals(resized->width, Value(32.0)));
+        NM_CHECK(libnoisemaker::jsv::strict_equals(resized->height, Value(32.0)));
+        const Handle tmpTex = device.textures[texturesBefore];
+        const Handle tmpView = device.views[viewsBefore];
+        NM_CHECK(device.destroyTextureCount(tmpTex) == 1);
+        NM_CHECK(device.releaseCount(tmpTex) == 1);
+        NM_CHECK(device.releaseCount(tmpView) == 1);
+    }
+
+    // Cleanup throw during stack unwinding must not terminate or mask the original error.
+    {
+        PreserveTrackingDevice device;
+        WebGPUBackend backend(device);
+        Pipeline pipeline(makePersistentTextureGraph(), backend, Pipeline::Options{});
+        pipeline.init(16.0, 16.0);
+        const size_t texturesBefore = device.textures.size();
+        device.resetCounters();
+        device.failCopyTextureAt = 1;
+        device.failDestroyTexture = true;
+
+        bool threwOriginal = false;
+        try {
+            pipeline.recreateTextures(makeSizeUniforms(32.0));
+        } catch (const DeviceError& err) {
+            threwOriginal = err.message() == u"copyTextureToTexture failed";
+        }
+        NM_CHECK(threwOriginal);
+        const Handle tmpTex = device.textures[texturesBefore];
+        NM_CHECK(device.destroyTextureCount(tmpTex) == 1);
+    }
+}
+
+}  // namespace
+
+int main() {
+    test_recreate_texture_preserving_cleans_up_temp_texture_on_failure();
+    std::printf("test_pipeline_lifecycle: ok\n");
+    return 0;
+}
