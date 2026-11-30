@@ -111,6 +111,9 @@ struct Pixels {
 class WebGPUBackend {
 public:
     explicit WebGPUBackend(Device& device);
+    ~WebGPUBackend();
+    WebGPUBackend(const WebGPUBackend&) = delete;
+    WebGPUBackend& operator=(const WebGPUBackend&) = delete;
 
     void init();
     static std::optional<JsString> parseGlobalName(const Value& texId);
@@ -233,6 +236,7 @@ private:
     std::vector<JsString> textureOrder_;
     std::unordered_map<JsString, ProgramInfo> programs_;
     std::vector<std::pair<JsString, Handle>> samplers_;
+    Handle dummyTexture_ = 0;
     Handle dummyTextureView_ = 0;
     Handle defaultVertexModule_ = 0;
     Handle commandEncoder_ = 0;
@@ -241,8 +245,10 @@ private:
     std::unordered_map<JsString, Buffer> storageBuffers_;
     std::vector<Buffer> retiredStorageBuffers_;
     std::unordered_map<JsString, Handle> fallbackStorageViews_;
+    std::vector<Handle> fallbackStorageTextures_;
     std::vector<std::shared_ptr<TextureRecord>> depthTextures_;
     std::vector<std::shared_ptr<TextureRecord>> retiredDepthTextures_;
+    std::vector<Handle> bufferToTextureModules_;
     std::vector<std::pair<JsString, Handle>> bufferToTexturePipelines_;
     Handle resampleModule_ = 0;
     std::vector<std::pair<JsString, Handle>> resamplePipelines_;

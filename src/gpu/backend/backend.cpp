@@ -135,6 +135,55 @@ Value capabilitiesValue(double maxTextureSize, double maxColorBytesPerSample) {
 WebGPUBackend::WebGPUBackend(Device& device)
     : device_(device), releaser_(std::make_shared<Device*>(&device)), capabilities_(capabilitiesValue(4096, 64)) {}
 
+WebGPUBackend::~WebGPUBackend() {
+    auto release = [&](Handle& handle) noexcept {
+        if (handle) {
+            device_.release(handle);
+            handle = 0;
+        }
+    };
+    release(commandEncoder_);
+    for (const auto& [name, handle] : samplers_) {
+        (void)name;
+        if (handle) device_.release(handle);
+    }
+    samplers_.clear();
+    release(dummyTextureView_);
+    release(dummyTexture_);
+    release(defaultVertexModule_);
+    for (const Buffer& buffer : activeUniformBuffers_) if (buffer.handle) device_.release(buffer.handle);
+    activeUniformBuffers_.clear();
+    for (const Buffer& buffer : uniformBufferPool_) if (buffer.handle) device_.release(buffer.handle);
+    uniformBufferPool_.clear();
+    for (const auto& [name, buffer] : storageBuffers_) {
+        (void)name;
+        if (buffer.handle) device_.release(buffer.handle);
+    }
+    storageBuffers_.clear();
+    for (const Buffer& buffer : retiredStorageBuffers_) if (buffer.handle) device_.release(buffer.handle);
+    retiredStorageBuffers_.clear();
+    for (const auto& [key, view] : fallbackStorageViews_) {
+        (void)key;
+        if (view) device_.release(view);
+    }
+    fallbackStorageViews_.clear();
+    for (Handle texture : fallbackStorageTextures_) if (texture) device_.release(texture);
+    fallbackStorageTextures_.clear();
+    for (const auto& [key, pipeline] : bufferToTexturePipelines_) {
+        (void)key;
+        if (pipeline) device_.release(pipeline);
+    }
+    bufferToTexturePipelines_.clear();
+    for (Handle module : bufferToTextureModules_) if (module) device_.release(module);
+    bufferToTextureModules_.clear();
+    for (const auto& [key, pipeline] : resamplePipelines_) {
+        (void)key;
+        if (pipeline) device_.release(pipeline);
+    }
+    resamplePipelines_.clear();
+    release(resampleModule_);
+}
+
 // The reference returns '' for "global_", which every caller treats as no
 // name; so does nullopt here.
 std::optional<JsString> WebGPUBackend::parseGlobalName(const Value& texId) {
@@ -177,6 +226,7 @@ void WebGPUBackend::init() {
     dummy.format = u"rgba8unorm";
     dummy.usage = TextureUsage::TextureBinding | TextureUsage::CopyDst;
     const Handle dummyTexture = device_.createTexture(dummy);
+    dummyTexture_ = dummyTexture;
     TexelCopyBufferLayout layout;
     layout.bytesPerRow = 4;
     device_.writeTexture(TexelCopyTextureInfo{dummyTexture}, std::vector<uint8_t>{0, 0, 0, 0}, layout, Extent3D{1, 1, 1});
@@ -653,11 +703,15 @@ void WebGPUBackend::endFrame() {
     if (!retiredStorageBuffers_.empty()) {
         std::vector<Buffer> retired = std::move(retiredStorageBuffers_);
         retiredStorageBuffers_.clear();
-        // The reference's callback holds the buffers, not the backend.
-        device_.onSubmittedWorkDone([device = &device_, retired] {
-            for (const Buffer& buffer : retired) {
-                device->destroyBuffer(buffer.handle);
-                device->release(buffer.handle);
+        std::weak_ptr<Device*> releaser = releaser_;
+        // Guard against firing after the backend has torn down, matching
+        // retiredDepthTextures_ above.
+        device_.onSubmittedWorkDone([releaser, retired = std::move(retired)] {
+            if (const auto device = releaser.lock()) {
+                for (const Buffer& buffer : retired) {
+                    (*device)->destroyBuffer(buffer.handle);
+                    (*device)->release(buffer.handle);
+                }
             }
         });
     }
@@ -915,6 +969,7 @@ std::optional<Handle> WebGPUBackend::outputStorageView(const FrameState& state) 
     descriptor.usage = TextureUsage::StorageBinding | TextureUsage::TextureBinding | TextureUsage::CopySrc |
                        TextureUsage::CopyDst | TextureUsage::RenderAttachment;
     const Handle texture = device_.createTexture(descriptor);
+    fallbackStorageTextures_.push_back(texture);
     const Handle view = device_.createView(texture, {});
     fallbackStorageViews_[key] = view;
     return view;
@@ -1595,6 +1650,7 @@ Handle WebGPUBackend::getBufferToTextureRenderPipeline(const Value& format) {
     const JsString key = u"bufferToTexture_" + jsv::to_string(format);
     for (const auto& [cached, pipeline] : bufferToTexturePipelines_) if (cached == key) return pipeline;
     const Handle module = device_.createShaderModule(runtimeShader(u"bufferToTexture"));
+    bufferToTextureModules_.push_back(module);
     RenderPipelineDescriptor descriptor;
     descriptor.vertexModule = module;
     descriptor.vertexEntryPoint = u"vs_main";

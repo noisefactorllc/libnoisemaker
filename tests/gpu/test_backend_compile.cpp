@@ -593,6 +593,190 @@ void test_backend_destructor_releases_live_programs_and_handles_outliving_snapsh
     outliving.clear();
 }
 
+class FullTrackingDevice final : public RecordingDevice {
+public:
+    std::vector<Handle> samplers;
+    std::vector<Handle> textures;
+    std::vector<Handle> views;
+    std::vector<Handle> buffers;
+    std::vector<Handle> shaderModules;
+    std::vector<Handle> renderPipelines;
+    std::vector<Handle> commandEncoders;
+    std::vector<Handle> released;
+    std::vector<Handle> destroyedBuffers;
+    std::vector<std::function<void()>> deferredCallbacks;
+    bool deferWorkDone = false;
+
+    Handle createSampler(const libnoisemaker::backend::SamplerDescriptor& d) override {
+        const Handle h = RecordingDevice::createSampler(d);
+        samplers.push_back(h);
+        return h;
+    }
+    Handle createTexture(const libnoisemaker::backend::TextureDescriptor& d) override {
+        const Handle h = RecordingDevice::createTexture(d);
+        textures.push_back(h);
+        return h;
+    }
+    Handle createView(Handle t, const libnoisemaker::backend::TextureViewDescriptor& d) override {
+        const Handle h = RecordingDevice::createView(t, d);
+        views.push_back(h);
+        return h;
+    }
+    Handle createBuffer(const libnoisemaker::backend::BufferDescriptor& d) override {
+        const Handle h = RecordingDevice::createBuffer(d);
+        buffers.push_back(h);
+        return h;
+    }
+    Handle createShaderModule(const JsString& code) override {
+        const Handle h = RecordingDevice::createShaderModule(code);
+        shaderModules.push_back(h);
+        return h;
+    }
+    Handle createRenderPipeline(const libnoisemaker::backend::RenderPipelineDescriptor& d) override {
+        const Handle h = RecordingDevice::createRenderPipeline(d);
+        renderPipelines.push_back(h);
+        return h;
+    }
+    Handle createCommandEncoder() override {
+        const Handle h = RecordingDevice::createCommandEncoder();
+        commandEncoders.push_back(h);
+        return h;
+    }
+    void destroyBuffer(Handle buffer) override {
+        destroyedBuffers.push_back(buffer);
+        RecordingDevice::destroyBuffer(buffer);
+    }
+    void onSubmittedWorkDone(std::function<void()> callback) override {
+        if (deferWorkDone) {
+            deferredCallbacks.push_back(std::move(callback));
+            return;
+        }
+        RecordingDevice::onSubmittedWorkDone(std::move(callback));
+    }
+    void release(Handle object) noexcept override {
+        released.push_back(object);
+        RecordingDevice::release(object);
+    }
+    size_t releaseCount(Handle h) const {
+        return size_t(std::count(released.begin(), released.end(), h));
+    }
+};
+
+void test_backend_destructor_releases_cached_device_resources_and_guards_retired_buffers() {
+    using libnoisemaker::backend::FrameState;
+    FullTrackingDevice device;
+    device.deferWorkDone = true;
+    Handle defaultVert = 0;
+    Handle resampleMod = 0;
+    Handle resamplePipe = 0;
+    Handle openEncoder = 0;
+    std::vector<Handle> initSamplers;
+    Handle dummyTex = 0;
+    Handle dummyView = 0;
+    std::vector<Handle> uniformAndStorageBuffers;
+    std::vector<Handle> fallbackHandles;
+
+    {
+        WebGPUBackend backend(device);
+        backend.init();
+        initSamplers = device.samplers;
+        NM_CHECK(initSamplers.size() == 4);
+        NM_CHECK(device.textures.size() == 1);
+        NM_CHECK(device.views.size() == 1);
+        dummyTex = device.textures[0];
+        dummyView = device.views[0];
+
+        // Trigger defaultVertexModule_, uniform buffers, and a resample pipeline.
+        Object renderSpec;
+        renderSpec.set(u"wgsl", Value(JsString(kFragment)));
+        backend.compileProgram(u"r", Value(std::move(renderSpec)));
+        NM_CHECK(device.shaderModules.size() >= 2);
+        defaultVert = device.shaderModules[1];
+
+        Object srcSpec;
+        srcSpec.set(u"width", Value(4.0));
+        srcSpec.set(u"height", Value(4.0));
+        backend.createTexture(u"src", Value(std::move(srcSpec)));
+        Object dstSpec;
+        dstSpec.set(u"width", Value(8.0));
+        dstSpec.set(u"height", Value(8.0));
+        backend.createTexture(u"dst", Value(std::move(dstSpec)));
+        const size_t modsBeforeResample = device.shaderModules.size();
+        const size_t pipesBeforeResample = device.renderPipelines.size();
+        backend.copyTextureScaled(u"src", u"dst");
+        NM_CHECK(device.shaderModules.size() == modsBeforeResample + 1);
+        NM_CHECK(device.renderPipelines.size() == pipesBeforeResample + 1);
+        resampleMod = device.shaderModules.back();
+        resamplePipe = device.renderPipelines.back();
+
+        // Trigger a storage buffer grow/retire in endFrame with a deferred work-done callback,
+        // plus bufferToTexture module+pipeline and fallback storage texture+view.
+        Object computeSpec;
+        computeSpec.set(u"wgsl", Value(uR"(
+            @group(0) @binding(0) var<storage, read_write> output_buffer: array<vec4<f32>>;
+            @group(0) @binding(1) var output_texture: texture_storage_2d<rgba16float, write>;
+            @compute @workgroup_size(1) fn main() {}
+        )"));
+        backend.compileProgram(u"c", Value(std::move(computeSpec)));
+        const size_t texBeforeFallback = device.textures.size();
+        const size_t viewsBeforeFallback = device.views.size();
+        const size_t modsBeforeB2T = device.shaderModules.size();
+        const size_t pipesBeforeB2T = device.renderPipelines.size();
+        auto runCompute = [&](double w, double h) {
+            backend.beginFrame();
+            Object outputs;
+            outputs.set(u"color", Value(u"dst"));
+            Object pass;
+            pass.set(u"program", Value(u"c"));
+            pass.set(u"type", Value(u"compute"));
+            pass.set(u"outputs", Value(std::move(outputs)));
+            FrameState state;
+            state.screenWidth = Value(w);
+            state.screenHeight = Value(h);
+            backend.executePass(Value(std::move(pass)), state);
+            backend.endFrame();
+        };
+        runCompute(4.0, 4.0);
+        runCompute(32.0, 32.0); // grows output_buffer and retires the first one into onSubmittedWorkDone
+        NM_CHECK(device.deferredCallbacks.size() == 1);
+        NM_CHECK(device.textures.size() == texBeforeFallback + 2);
+        NM_CHECK(device.views.size() == viewsBeforeFallback + 2);
+        NM_CHECK(device.shaderModules.size() == modsBeforeB2T + 1);
+        NM_CHECK(device.renderPipelines.size() == pipesBeforeB2T + 1);
+        const Handle fallbackTex1 = device.textures[texBeforeFallback];
+        const Handle fallbackTex2 = device.textures[texBeforeFallback + 1];
+        const Handle fallbackView1 = device.views[viewsBeforeFallback];
+        const Handle fallbackView2 = device.views[viewsBeforeFallback + 1];
+        const Handle b2tMod = device.shaderModules[modsBeforeB2T];
+        const Handle b2tPipe = device.renderPipelines[pipesBeforeB2T];
+        const Handle liveStorageBuf = device.buffers.back();
+        uniformAndStorageBuffers = {liveStorageBuf};
+        fallbackHandles = {fallbackTex1, fallbackTex2, fallbackView1, fallbackView2, b2tMod, b2tPipe};
+
+        // Leave a command encoder open across destruction.
+        backend.beginFrame();
+        openEncoder = device.commandEncoders.back();
+    }
+
+    for (Handle s : initSamplers) NM_CHECK(device.releaseCount(s) == 1);
+    NM_CHECK(device.releaseCount(dummyTex) == 1);
+    NM_CHECK(device.releaseCount(dummyView) == 1);
+    NM_CHECK(device.releaseCount(defaultVert) == 1);
+    NM_CHECK(device.releaseCount(resampleMod) == 1);
+    NM_CHECK(device.releaseCount(resamplePipe) == 1);
+    NM_CHECK(device.releaseCount(openEncoder) == 1);
+    for (Handle h : fallbackHandles) NM_CHECK(device.releaseCount(h) == 1);
+    for (Handle b : uniformAndStorageBuffers) NM_CHECK(device.releaseCount(b) == 1);
+
+    // Firing the deferred retired-storage-buffer callback AFTER backend destruction
+    // must be a safe no-op (not double-destroy or dereference a dead backend).
+    const size_t destroyedBefore = device.destroyedBuffers.size();
+    const size_t releasedBefore = device.released.size();
+    for (auto& cb : device.deferredCallbacks) cb();
+    NM_CHECK(device.destroyedBuffers.size() == destroyedBefore);
+    NM_CHECK(device.released.size() == releasedBefore);
+}
+
 }  // namespace
 
 int main() {
@@ -607,6 +791,7 @@ int main() {
     test_pipeline_recompile_success_releases_replaced_and_rollback_preserves_accepted();
     test_mid_compile_throws_release_already_created_handles();
     test_backend_destructor_releases_live_programs_and_handles_outliving_snapshot();
+    test_backend_destructor_releases_cached_device_resources_and_guards_retired_buffers();
     std::printf("test_backend_compile: ok\n");
     return 0;
 }
