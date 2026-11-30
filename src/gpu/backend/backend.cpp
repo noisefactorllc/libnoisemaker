@@ -407,34 +407,89 @@ const ProgramInfo* WebGPUBackend::program(const JsString& id) const {
     return it == programs_.end() ? nullptr : &it->second;
 }
 
+namespace {
+// Every device handle a ProgramInfo holds, in a fixed order. Equal vectors
+// stand in for the reference's program object identity: two compiled programs
+// never share a handle set.
+std::vector<Handle> programHandles(const ProgramInfo& program) {
+    std::vector<Handle> out{program.module, program.pipeline, program.vertexModule, program.fragmentModule};
+    for (const auto& [entryPoint, handle] : program.pipelines) out.push_back(handle);
+    for (const auto& [key, handle] : program.pipelineCache) out.push_back(handle);
+    return out;
+}
+}  // namespace
+
 // The pipeline's restorePrograms: the backend gets back the programs it held
 // before a compile that failed, and every entry the restore drops or
 // replaces releases its device objects, the work the reference's
 // releaseProgram does on the WebGL2 backend. A replaced entry holds new
 // handles, so equal handles identify the entry the snapshot kept.
 void WebGPUBackend::restorePrograms(std::unordered_map<JsString, ProgramInfo> accepted) {
-    const auto handles = [](const ProgramInfo& program) {
-        std::vector<Handle> out{program.module, program.pipeline, program.vertexModule, program.fragmentModule};
-        for (const auto& [entryPoint, handle] : program.pipelines) out.push_back(handle);
-        for (const auto& [key, handle] : program.pipelineCache) out.push_back(handle);
-        return out;
-    };
     for (const auto& [id, program] : programs_) {
         const auto kept = accepted.find(id);
-        if (kept != accepted.end() && handles(kept->second) == handles(program)) continue;
-        // Each owned handle once: a render program's module and fragment
-        // module are one object, and the default vertex module belongs to the
-        // backend's cache, not to the program that rendered with it.
-        std::vector<Handle> owned;
-        for (const Handle handle : handles(program)) {
-            if (handle && handle != defaultVertexModule_ &&
-                std::find(owned.begin(), owned.end(), handle) == owned.end()) {
-                owned.push_back(handle);
-            }
-        }
-        for (const Handle handle : owned) device_.release(handle);
+        if (kept != accepted.end() && programHandles(kept->second) == programHandles(program)) continue;
+        releaseProgram(program);
     }
     programs_ = std::move(accepted);
+}
+
+// retainPrograms(accepted): backend._retainedPrograms = new Set(accepted.values()).
+// A retained program is the one object an in-flight compile still owes its
+// caller; equal handles stand in for its identity, because two compiled
+// programs never share a handle set.
+void WebGPUBackend::retainPrograms(const std::unordered_map<JsString, ProgramInfo>& accepted) {
+    for (const auto& [id, program] : accepted) retainedPrograms_.push_back(programHandles(program));
+    retentionArmed_ = true;
+}
+
+bool WebGPUBackend::isRetained(const ProgramInfo& program) const {
+    const std::vector<Handle> handles = programHandles(program);
+    for (const auto& retained : retainedPrograms_) {
+        if (retained == handles) return true;
+    }
+    return false;
+}
+
+// releaseProgram(program): the reference deletes the program's uniform block
+// buffers and its handle, leaving the entry in this.programs with nulled
+// handles. The port's programs own shader-module and pipeline handles, so
+// each owned handle goes once, and never the default vertex module, which
+// the backend's cache owns.
+void WebGPUBackend::releaseProgram(const ProgramInfo& program) {
+    std::vector<Handle> owned;
+    for (const Handle handle : programHandles(program)) {
+        if (handle && handle != defaultVertexModule_ &&
+            std::find(owned.begin(), owned.end(), handle) == owned.end()) {
+            owned.push_back(handle);
+        }
+    }
+    for (const Handle handle : owned) device_.release(handle);
+}
+
+// The commit half of the reference Pipeline's compilePrograms: for every
+// accepted program the live map no longer holds, releaseProgram frees its
+// device objects.
+void WebGPUBackend::releaseReplacedPrograms(const std::unordered_map<JsString, ProgramInfo>& accepted) {
+    for (const auto& [id, program] : accepted) {
+        const auto it = programs_.find(id);
+        if (it != programs_.end() && programHandles(it->second) == programHandles(program)) continue;
+        releaseProgram(program);
+    }
+}
+
+// this.programs.set(id, programInfo), then releaseProgram(previous) unless
+// the retention window holds it: the reference's compileProgram overwrite
+// releases the program it replaces except while a compile the caller owes
+// programs to is in flight.
+void WebGPUBackend::finishProgram(const JsString& id, ProgramInfo info) {
+    ProgramInfo previous;
+    bool replaced = false;
+    if (const auto it = programs_.find(id); it != programs_.end()) {
+        previous = it->second;
+        replaced = true;
+    }
+    programs_.insert_or_assign(id, std::move(info));
+    if (replaced && !isRetained(previous)) releaseProgram(previous);
 }
 
 namespace {
@@ -539,7 +594,7 @@ const ProgramInfo& WebGPUBackend::compileComputeProgram(const JsString& id, cons
     info.samplerTextureNames = wgsl::parseSamplerTextureUses(source);
     info.sourceHasBindings = wgsl::hasShaderBindings(source);
     info.uniforms = ProgramUniforms::fromSource(source, jsv::get(spec, u"uniformLayout"));
-    programs_[id] = std::move(info);
+    finishProgram(id, std::move(info));
     return programs_[id];
 }
 
@@ -619,7 +674,7 @@ const ProgramInfo& WebGPUBackend::compileRenderProgram(const JsString& id, const
 
     info.samplerTextureNames = wgsl::parseSamplerTextureUses(source + u"\n" + vertexSource);
     info.uniforms = ProgramUniforms::fromSource(source, jsv::get(spec, u"uniformLayout"));
-    programs_[id] = std::move(info);
+    finishProgram(id, std::move(info));
     return programs_[id];
 }
 

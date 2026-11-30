@@ -183,6 +183,12 @@ void Pipeline::compilePrograms(const Value* graph) {
     // fails, so a rejected candidate never replaces a program the current
     // graph renders with.
     std::unordered_map<JsString, ProgramInfo> accepted = backend_.programsSnapshot();
+    // Hold the accepted programs while candidate programs compile: a later
+    // pass can still fail, and restorePrograms() below must hand back live
+    // programs, not handles compileProgram() already released. The backend
+    // skips its own overwrite release while the set is armed.
+    const bool ownsRetention = !backend_.retentionArmed();
+    if (ownsRetention) backend_.retainPrograms(accepted);
     try {
         std::vector<Value> compiled;
         for (const Value& pass : *list) {
@@ -202,10 +208,17 @@ void Pipeline::compilePrograms(const Value* graph) {
             backend_.compileProgram(program.as_string(), spec);
             compiled.push_back(program);
         }
+        if (ownsRetention) {
+            // The candidate committed: the accepted programs it replaced have
+            // stopped being live, so their device objects go.
+            backend_.releaseReplacedPrograms(accepted);
+        }
     } catch (...) {
         restorePrograms(std::move(accepted));
+        if (ownsRetention) backend_.clearRetainedPrograms();
         throw;
     }
+    if (ownsRetention) backend_.clearRetainedPrograms();
 }
 
 // The backend gets back the programs it held before the failed compile, and

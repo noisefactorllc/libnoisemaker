@@ -158,6 +158,29 @@ public:
     // the WebGL2 backend.
     std::unordered_map<JsString, ProgramInfo> programsSnapshot() const { return programs_; }
     void restorePrograms(std::unordered_map<JsString, ProgramInfo> accepted);
+    // backend._retainedPrograms: the programs an in-flight compile still owes
+    // its caller, armed by Pipeline::compilePrograms (and, in the reference,
+    // by the canvas hot-reload). While the set is armed, compileProgram() does
+    // not release the program its write replaces, so a failed candidate hands
+    // the accepted programs back live. The window's owner releases the
+    // replaced accepted programs on commit.
+    void retainPrograms(const std::unordered_map<JsString, ProgramInfo>& accepted);
+    bool retentionArmed() const { return retentionArmed_; }
+    void clearRetainedPrograms() {
+        retentionArmed_ = false;
+        retainedPrograms_.clear();
+    }
+    // releaseProgram(program): the reference WebGL2 backend deletes the
+    // program's uniform block buffers and handle, idempotently. The port's
+    // programs hold shader-module and pipeline handles, so those are what a
+    // release frees: each owned handle once, never the default vertex module,
+    // which the backend's cache owns.
+    void releaseProgram(const ProgramInfo& program);
+    // The commit half of the reference Pipeline's compilePrograms: every
+    // accepted program the compile replaced has stopped being live, so its
+    // device objects go. An entry the live map still holds (its id left the
+    // graph, or the compile kept it) stays.
+    void releaseReplacedPrograms(const std::unordered_map<JsString, ProgramInfo>& accepted);
 
     void beginFrame();
     void endFrame();
@@ -218,6 +241,11 @@ private:
     void drawPass(Handle passEncoder, const Value& pass, const FrameState& state, const Value& outputId, const TextureRecord* tex);
     Handle sampler(const Value& type) const;
     const TextureRecord* surfaceTexture(const FrameState& state, const JsString& name) const;
+    // this.programs.set(id, programInfo), then releaseProgram(previous)
+    // unless the retention window holds it. Fresh handles always differ from
+    // the entry they replace.
+    void finishProgram(const JsString& id, ProgramInfo info);
+    bool isRetained(const ProgramInfo& program) const;
 
     Device& device_;
     // Records' deleters release through this while the backend lives; a
@@ -242,6 +270,10 @@ private:
     Handle resampleModule_ = 0;
     std::vector<std::pair<JsString, Handle>> resamplePipelines_;
     UniformPacker packer_;
+    // The armed retention window (backend._retainedPrograms): each retained
+    // program's handles stand in for the reference's Set of program objects.
+    bool retentionArmed_ = false;
+    std::vector<std::vector<Handle>> retainedPrograms_;
 };
 
 }  // namespace libnoisemaker::backend

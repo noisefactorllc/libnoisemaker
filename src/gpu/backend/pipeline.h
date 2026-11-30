@@ -86,7 +86,9 @@ public:
     // default, compiled without touching the graph. A failing program throws
     // after the backend gets back the programs it held before the call
     // (restorePrograms), so a rejected candidate never replaces a program the
-    // current graph renders with.
+    // current graph renders with. The backend holds those accepted programs
+    // while candidate programs compile, and the accepted programs the commit
+    // replaced release their device objects.
     void compilePrograms(const Value* graph = nullptr);
     void resize(double width, double height);
     // compiler.js swapGraph() in 1.0.351, the steps of recompile() once
