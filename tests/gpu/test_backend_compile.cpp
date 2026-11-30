@@ -832,6 +832,344 @@ void test_backend_destructor_releases_cached_device_resources_and_guards_retired
     }
 }
 
+class FaultInjectingDevice final : public RecordingDevice {
+public:
+    bool throwOnMapRead = false;
+    bool throwOnWriteBuffer = false;
+    bool throwOnCreateBindGroup = false;
+    size_t failCreateViewAt = 0;
+    size_t failBeginRenderPassAt = 0;
+    size_t createViewCalls = 0;
+    size_t beginRenderPassCalls = 0;
+
+    std::vector<Handle> commandEncoders;
+    std::vector<Handle> bindGroups;
+    std::vector<Handle> views;
+    std::vector<Handle> textures;
+    std::vector<Handle> buffers;
+    std::vector<Handle> renderPasses;
+    std::vector<Handle> destroyedBuffers;
+    std::vector<Handle> released;
+
+    Handle createTexture(const libnoisemaker::backend::TextureDescriptor& descriptor) override {
+        const Handle h = RecordingDevice::createTexture(descriptor);
+        textures.push_back(h);
+        return h;
+    }
+
+    Handle createView(Handle texture, const libnoisemaker::backend::TextureViewDescriptor& descriptor) override {
+        ++createViewCalls;
+        if (failCreateViewAt != 0 && createViewCalls == failCreateViewAt) {
+            throw libnoisemaker::backend::DeviceError(u"createView failed");
+        }
+        const Handle h = RecordingDevice::createView(texture, descriptor);
+        views.push_back(h);
+        return h;
+    }
+
+    Handle createBuffer(const libnoisemaker::backend::BufferDescriptor& descriptor) override {
+        const Handle h = RecordingDevice::createBuffer(descriptor);
+        buffers.push_back(h);
+        return h;
+    }
+
+    void destroyBuffer(Handle buffer) override {
+        destroyedBuffers.push_back(buffer);
+        RecordingDevice::destroyBuffer(buffer);
+    }
+
+    void writeBuffer(Handle buffer, double offset, const std::vector<uint8_t>& bytes) override {
+        if (throwOnWriteBuffer) throw libnoisemaker::backend::DeviceError(u"writeBuffer failed");
+        RecordingDevice::writeBuffer(buffer, offset, bytes);
+    }
+
+    Handle createBindGroup(Handle layout, const std::vector<libnoisemaker::backend::BindGroupEntry>& entries) override {
+        if (throwOnCreateBindGroup) throw libnoisemaker::backend::DeviceError(u"createBindGroup failed");
+        const Handle h = RecordingDevice::createBindGroup(layout, entries);
+        bindGroups.push_back(h);
+        return h;
+    }
+
+    Handle createCommandEncoder() override {
+        const Handle h = RecordingDevice::createCommandEncoder();
+        commandEncoders.push_back(h);
+        return h;
+    }
+
+    Handle beginRenderPass(Handle encoder, const libnoisemaker::backend::RenderPassDescriptor& descriptor) override {
+        ++beginRenderPassCalls;
+        if (failBeginRenderPassAt != 0 && beginRenderPassCalls == failBeginRenderPassAt) {
+            throw libnoisemaker::backend::DeviceError(u"beginRenderPass failed");
+        }
+        const Handle h = RecordingDevice::beginRenderPass(encoder, descriptor);
+        renderPasses.push_back(h);
+        return h;
+    }
+
+    std::vector<uint8_t> mapRead(Handle buffer) override {
+        if (throwOnMapRead) throw JsError(u"OperationError", u"mapAsync failed");
+        return RecordingDevice::mapRead(buffer);
+    }
+
+    void release(Handle object) noexcept override {
+        released.push_back(object);
+        RecordingDevice::release(object);
+    }
+
+    size_t releaseCount(Handle handle) const {
+        return static_cast<size_t>(std::count(released.begin(), released.end(), handle));
+    }
+
+    size_t destroyBufferCount(Handle handle) const {
+        return static_cast<size_t>(std::count(destroyedBuffers.begin(), destroyedBuffers.end(), handle));
+    }
+};
+
+void test_exception_paths_and_abandoned_frame_release_transient_handles() {
+    using libnoisemaker::backend::FrameState;
+
+    // 1. Re-entering beginFrame() after an abandoned frame releases the prior command encoder.
+    {
+        FaultInjectingDevice device;
+        WebGPUBackend backend(device);
+        backend.init();
+        backend.beginFrame();
+        NM_CHECK(device.commandEncoders.size() == 1);
+        const Handle firstEncoder = device.commandEncoders[0];
+        backend.beginFrame();
+        NM_CHECK(device.commandEncoders.size() == 2);
+        NM_CHECK(device.releaseCount(firstEncoder) == 1);
+        backend.endFrame();
+    }
+
+    // 2. executeComputePass() releases bindGroup when resolveWorkgroups() throws.
+    {
+        FaultInjectingDevice device;
+        WebGPUBackend backend(device);
+        backend.init();
+        Object spec;
+        spec.set(u"wgsl", Value(JsString(kCompute)));
+        backend.compileProgram(u"c", Value(std::move(spec)));
+        backend.beginFrame();
+        Object pass;
+        pass.set(u"id", Value(u"p0"));
+        pass.set(u"program", Value(u"c"));
+        bool threw = false;
+        try {
+            backend.executePass(Value(std::move(pass)), FrameState{});
+        } catch (const libnoisemaker::backend::ThrownValue&) {
+            threw = true;
+        }
+        NM_CHECK(threw);
+        NM_CHECK(device.bindGroups.size() == 1);
+        NM_CHECK(device.releaseCount(device.bindGroups[0]) == 1);
+        backend.endFrame();
+    }
+
+    // 3. executeRenderPass() releases depth view when encoder() throws (no active frame)
+    //    and releases passEncoder when createBindGroup() throws.
+    {
+        FaultInjectingDevice device;
+        WebGPUBackend backend(device);
+        backend.init();
+        Object spec;
+        spec.set(u"wgsl", Value(JsString(kFragment)));
+        backend.compileProgram(u"mesh", Value(std::move(spec)));
+        Object texSpec;
+        texSpec.set(u"width", Value(4.0));
+        texSpec.set(u"height", Value(4.0));
+        backend.createTexture(u"out", Value(std::move(texSpec)));
+        const size_t viewsBefore = device.views.size();
+
+        Object outputs;
+        outputs.set(u"color", Value(u"out"));
+        Object pass;
+        pass.set(u"program", Value(u"mesh"));
+        pass.set(u"drawMode", Value(u"triangles"));
+        pass.set(u"outputs", Value(std::move(outputs)));
+        bool threw = false;
+        try {
+            backend.executePass(Value(std::move(pass)), FrameState{});
+        } catch (const JsError&) {
+            threw = true;
+        }
+        NM_CHECK(threw);
+        NM_CHECK(device.views.size() == viewsBefore + 1);
+        NM_CHECK(device.releaseCount(device.views.back()) == 1);
+
+        // Now with an active frame, fail createBindGroup() after beginRenderPass().
+        backend.beginFrame();
+        device.throwOnCreateBindGroup = true;
+        Object outputs2;
+        outputs2.set(u"color", Value(u"out"));
+        Object pass2;
+        pass2.set(u"program", Value(u"mesh"));
+        pass2.set(u"outputs", Value(std::move(outputs2)));
+        threw = false;
+        try {
+            backend.executePass(Value(std::move(pass2)), FrameState{});
+        } catch (const libnoisemaker::backend::DeviceError&) {
+            threw = true;
+        }
+        NM_CHECK(threw);
+        NM_CHECK(device.renderPasses.size() == 1);
+        NM_CHECK(device.releaseCount(device.renderPasses[0]) == 1);
+        device.throwOnCreateBindGroup = false;
+        backend.endFrame();
+    }
+
+    // 4. readPixels() destroys and releases stagingBuffer when mapRead() throws.
+    {
+        FaultInjectingDevice device;
+        WebGPUBackend backend(device);
+        backend.init();
+        Object texSpec;
+        texSpec.set(u"width", Value(4.0));
+        texSpec.set(u"height", Value(4.0));
+        backend.createTexture(u"src", Value(std::move(texSpec)));
+        device.throwOnMapRead = true;
+        bool threw = false;
+        try {
+            (void)backend.readPixels(u"src");
+        } catch (const JsError&) {
+            threw = true;
+        }
+        NM_CHECK(threw);
+        NM_CHECK(device.buffers.size() == 1);
+        NM_CHECK(device.destroyBufferCount(device.buffers[0]) == 1);
+        NM_CHECK(device.releaseCount(device.buffers[0]) == 1);
+    }
+
+    // 5. copyTextureScaled() destroys and releases dimsBuffer when writeBuffer() throws.
+    {
+        FaultInjectingDevice device;
+        WebGPUBackend backend(device);
+        backend.init();
+        Object s1;
+        s1.set(u"width", Value(4.0));
+        s1.set(u"height", Value(4.0));
+        backend.createTexture(u"src", Value(std::move(s1)));
+        Object s2;
+        s2.set(u"width", Value(8.0));
+        s2.set(u"height", Value(8.0));
+        backend.createTexture(u"dst", Value(std::move(s2)));
+        device.throwOnWriteBuffer = true;
+        bool threw = false;
+        try {
+            backend.copyTextureScaled(u"src", u"dst");
+        } catch (const libnoisemaker::backend::DeviceError&) {
+            threw = true;
+        }
+        NM_CHECK(threw);
+        NM_CHECK(device.buffers.size() == 1);
+        NM_CHECK(device.destroyBufferCount(device.buffers[0]) == 1);
+        NM_CHECK(device.releaseCount(device.buffers[0]) == 1);
+    }
+
+    // 6. copyBufferToTexture() releases paramsBuffer and bindGroup when beginRenderPass() throws.
+    {
+        FaultInjectingDevice device;
+        WebGPUBackend backend(device);
+        backend.init();
+        Object compSpec;
+        compSpec.set(u"wgsl", Value(u"@group(0) @binding(0) var<storage, read_write> output_buffer: array<vec4<f32>>;\n"
+                                    u"@compute @workgroup_size(1) fn main() {}"));
+        backend.compileProgram(u"c", Value(std::move(compSpec)));
+        Object texSpec;
+        texSpec.set(u"width", Value(4.0));
+        texSpec.set(u"height", Value(4.0));
+        backend.createTexture(u"out", Value(std::move(texSpec)));
+        backend.beginFrame();
+        device.failBeginRenderPassAt = 1;
+        Object outputs;
+        outputs.set(u"color", Value(u"out"));
+        Object pass;
+        pass.set(u"program", Value(u"c"));
+        pass.set(u"outputs", Value(std::move(outputs)));
+        FrameState state;
+        state.screenWidth = Value(4.0);
+        state.screenHeight = Value(4.0);
+        bool threw = false;
+        try {
+            backend.executePass(Value(std::move(pass)), state);
+        } catch (const libnoisemaker::backend::DeviceError&) {
+            threw = true;
+        }
+        NM_CHECK(threw);
+        // buffers[0] = storage buffer, buffers[1] = paramsBuffer
+        NM_CHECK(device.buffers.size() == 2);
+        NM_CHECK(device.bindGroups.size() == 2);
+        NM_CHECK(device.releaseCount(device.bindGroups[1]) == 1);
+        NM_CHECK(device.releaseCount(device.buffers[1]) == 1);
+        backend.endFrame();
+    }
+
+    // 7. createTexture() releases texture and earlier views when a later createView() throws.
+    {
+        FaultInjectingDevice device;
+        WebGPUBackend backend(device);
+        backend.init();
+        const size_t texturesBefore = device.textures.size();
+        const size_t viewsBefore = device.views.size();
+        // init() created 1 view; fail on the 3rd total createView (mip level 1 of mipmapped 4x4 texture).
+        device.failCreateViewAt = device.createViewCalls + 2;
+        Object texSpec;
+        texSpec.set(u"width", Value(4.0));
+        texSpec.set(u"height", Value(4.0));
+        texSpec.set(u"mipmaps", Value(true));
+        bool threw = false;
+        try {
+            backend.createTexture(u"mip", Value(std::move(texSpec)));
+        } catch (const libnoisemaker::backend::DeviceError&) {
+            threw = true;
+        }
+        NM_CHECK(threw);
+        NM_CHECK(device.textures.size() == texturesBefore + 1);
+        NM_CHECK(device.views.size() == viewsBefore + 1);
+        NM_CHECK(device.releaseCount(device.textures.back()) == 1);
+        NM_CHECK(device.releaseCount(device.views.back()) == 1);
+    }
+
+    // 8. uniformBuffer() releases buffer when writeBuffer() throws.
+    {
+        FaultInjectingDevice device;
+        WebGPUBackend backend(device);
+        backend.init();
+        Object spec;
+        spec.set(u"wgsl", Value(u"struct Uniforms { gain: f32, }\n"
+                                u"@group(0) @binding(0) var<uniform> u: Uniforms;\n"
+                                u"@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(u.gain); }"));
+        backend.compileProgram(u"uprog", Value(std::move(spec)));
+        Object texSpec;
+        texSpec.set(u"width", Value(4.0));
+        texSpec.set(u"height", Value(4.0));
+        backend.createTexture(u"out", Value(std::move(texSpec)));
+        backend.beginFrame();
+        device.throwOnWriteBuffer = true;
+        Object outputs;
+        outputs.set(u"color", Value(u"out"));
+        Object uniforms;
+        uniforms.set(u"gain", Value(0.5));
+        Object pass;
+        pass.set(u"program", Value(u"uprog"));
+        pass.set(u"outputs", Value(std::move(outputs)));
+        pass.set(u"uniforms", Value(std::move(uniforms)));
+        bool threw = false;
+        try {
+            backend.executePass(Value(std::move(pass)), FrameState{});
+        } catch (const libnoisemaker::backend::DeviceError&) {
+            threw = true;
+        }
+        NM_CHECK(threw);
+        NM_CHECK(device.buffers.size() == 1);
+        NM_CHECK(device.releaseCount(device.buffers[0]) == 1);
+        NM_CHECK(device.renderPasses.size() == 1);
+        NM_CHECK(device.releaseCount(device.renderPasses[0]) == 1);
+        device.throwOnWriteBuffer = false;
+        backend.endFrame();
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -847,6 +1185,7 @@ int main() {
     test_mid_compile_throws_release_already_created_handles();
     test_backend_destructor_releases_live_programs_and_handles_outliving_snapshot();
     test_backend_destructor_releases_cached_device_resources_and_guards_retired_buffers();
+    test_exception_paths_and_abandoned_frame_release_transient_handles();
     std::printf("test_backend_compile: ok\n");
     return 0;
 }

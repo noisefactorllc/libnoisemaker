@@ -129,6 +129,48 @@ Value capabilitiesValue(double maxTextureSize, double maxColorBytesPerSample) {
     capabilities.set(u"maxStateSize", Value(2048.0));
     return Value(std::move(capabilities));
 }
+
+struct HandleGuard {
+    Device& device;
+    Handle handle = 0;
+
+    HandleGuard(Device& target, Handle value) noexcept : device(target), handle(value) {}
+    HandleGuard(const HandleGuard&) = delete;
+    HandleGuard& operator=(const HandleGuard&) = delete;
+    ~HandleGuard() {
+        if (handle) device.release(handle);
+    }
+    void disarm() noexcept { handle = 0; }
+};
+
+struct TempBufferGuard {
+    Device& device;
+    Handle handle = 0;
+    bool mapped = false;
+    bool destroyed = false;
+
+    TempBufferGuard(Device& target, Handle value) noexcept : device(target), handle(value) {}
+    TempBufferGuard(const TempBufferGuard&) = delete;
+    TempBufferGuard& operator=(const TempBufferGuard&) = delete;
+    ~TempBufferGuard() {
+        if (!handle) return;
+        if (mapped) {
+            try {
+                device.unmap(handle);
+            } catch (...) {
+            }
+        }
+        if (!destroyed) {
+            try {
+                device.destroyBuffer(handle);
+            } catch (...) {
+            }
+        }
+        device.release(handle);
+    }
+    void disarm() noexcept { handle = 0; }
+};
+
 }  // namespace
 
 // The base class's capabilities until init() reads the device's limits.
@@ -291,25 +333,27 @@ void WebGPUBackend::createTexture(const JsString& id, const Value& spec) {
     descriptor.format = jsv::to_string(format);
     descriptor.mipLevelCount = mipLevels;
     descriptor.usage = usage;
-    TextureRecord record;
-    record.handle = device_.createTexture(descriptor);
-    record.view = device_.createView(record.handle, {});
+    std::shared_ptr<TextureRecord> record = ownRecord(TextureRecord{});
+    record->handle = device_.createTexture(descriptor);
+    record->view = device_.createView(record->handle, {});
     for (double level = 0; level < mipLevels; ++level) {
         TextureViewDescriptor single;
         single.baseMipLevel = level;
         single.mipLevelCount = 1;
-        record.mipViews.push_back(device_.createView(record.handle, single));
+        HandleGuard mipGuard(device_, device_.createView(record->handle, single));
+        record->mipViews.push_back(mipGuard.handle);
+        mipGuard.disarm();
     }
-    if (!record.mipViews.empty()) record.renderView = record.mipViews[0];
-    record.width = jsv::get(spec, u"width");
-    record.height = jsv::get(spec, u"height");
-    record.format = jsv::get(spec, u"format");
-    record.gpuFormat = format;
-    record.usage = usage;
-    record.mipmaps = mipLevels > 1;
-    record.mipLevels = mipLevels;
-    record.persistent = jsv::truthy(jsv::get(spec, u"persistent"));
-    setTexture(id, ownRecord(std::move(record)));
+    if (!record->mipViews.empty()) record->renderView = record->mipViews[0];
+    record->width = jsv::get(spec, u"width");
+    record->height = jsv::get(spec, u"height");
+    record->format = jsv::get(spec, u"format");
+    record->gpuFormat = format;
+    record->usage = usage;
+    record->mipmaps = mipLevels > 1;
+    record->mipLevels = mipLevels;
+    record->persistent = jsv::truthy(jsv::get(spec, u"persistent"));
+    setTexture(id, std::move(record));
 }
 
 void WebGPUBackend::createTexture3D(const JsString& id, const Value& spec) {
@@ -322,21 +366,21 @@ void WebGPUBackend::createTexture3D(const JsString& id, const Value& spec) {
     descriptor.dimension = u"3d";
     descriptor.format = jsv::to_string(format);
     descriptor.usage = usage;
-    TextureRecord record;
-    record.handle = device_.createTexture(descriptor);
+    std::shared_ptr<TextureRecord> record = ownRecord(TextureRecord{});
+    record->handle = device_.createTexture(descriptor);
     TextureViewDescriptor view;
     view.dimension = u"3d";
-    record.view = device_.createView(record.handle, view);
-    record.width = jsv::get(spec, u"width");
-    record.height = jsv::get(spec, u"height");
-    record.depth = jsv::get(spec, u"depth");
-    record.format = jsv::get(spec, u"format");
-    record.gpuFormat = format;
-    record.usage = usage;
-    record.is3D = true;
+    record->view = device_.createView(record->handle, view);
+    record->width = jsv::get(spec, u"width");
+    record->height = jsv::get(spec, u"height");
+    record->depth = jsv::get(spec, u"depth");
+    record->format = jsv::get(spec, u"format");
+    record->gpuFormat = format;
+    record->usage = usage;
+    record->is3D = true;
     const Value filter = jsv::get(spec, u"filter");
-    record.filter = jsv::truthy(filter) ? filter : Value(u"linear");
-    setTexture(id, ownRecord(std::move(record)));
+    record->filter = jsv::truthy(filter) ? filter : Value(u"linear");
+    setTexture(id, std::move(record));
 }
 
 void WebGPUBackend::destroyTexture(const JsString& id) {
@@ -359,13 +403,13 @@ std::shared_ptr<TextureRecord> WebGPUBackend::ownRecord(TextureRecord record) {
             const auto isMipView = [&](Handle view) {
                 return std::find(owned->mipViews.begin(), owned->mipViews.end(), view) != owned->mipViews.end();
             };
-            for (const Handle group : owned->mipBindGroups) (*device)->release(group);
-            for (const Handle view : owned->mipViews) (*device)->release(view);
-            if (owned->renderView && !isMipView(*owned->renderView) && *owned->renderView != owned->view) {
+            for (const Handle group : owned->mipBindGroups) if (group) (*device)->release(group);
+            for (const Handle view : owned->mipViews) if (view) (*device)->release(view);
+            if (owned->renderView && *owned->renderView && !isMipView(*owned->renderView) && *owned->renderView != owned->view) {
                 (*device)->release(*owned->renderView);
             }
-            if (!isMipView(owned->view)) (*device)->release(owned->view);
-            (*device)->release(owned->handle);
+            if (owned->view && !isMipView(owned->view)) (*device)->release(owned->view);
+            if (owned->handle) (*device)->release(owned->handle);
         }
         delete owned;
     });
@@ -387,17 +431,17 @@ void WebGPUBackend::createCubeTexture(const JsString& id, const Value& size) {
     descriptor.size = extent(size, size, Value(6.0));
     descriptor.format = u"rgba8unorm";
     descriptor.usage = TextureUsage::TextureBinding | TextureUsage::CopyDst;
-    TextureRecord record;
-    record.handle = device_.createTexture(descriptor);
+    std::shared_ptr<TextureRecord> record = ownRecord(TextureRecord{});
+    record->handle = device_.createTexture(descriptor);
     TextureViewDescriptor view;
     view.dimension = u"cube";
-    record.view = device_.createView(record.handle, view);
-    record.width = size;
-    record.height = size;
-    record.format = Value(u"rgba8");
-    record.gpuFormat = Value(u"rgba8unorm");
-    record.cube = true;
-    setTexture(id, ownRecord(std::move(record)));
+    record->view = device_.createView(record->handle, view);
+    record->width = size;
+    record->height = size;
+    record->format = Value(u"rgba8");
+    record->gpuFormat = Value(u"rgba8unorm");
+    record->cube = true;
+    setTexture(id, std::move(record));
 }
 
 void WebGPUBackend::uploadDataTexture(const JsString& id, const std::vector<float>& data, const Value& width,
@@ -410,13 +454,13 @@ void WebGPUBackend::uploadDataTexture(const JsString& id, const std::vector<floa
         descriptor.size = extent(width, height);
         descriptor.format = u"rgba32float";
         descriptor.usage = TextureUsage::TextureBinding | TextureUsage::CopyDst;
-        TextureRecord record;
-        record.handle = device_.createTexture(descriptor);
-        record.width = width;
-        record.height = height;
-        record.format = Value(u"rgba32float");
-        record.view = device_.createView(record.handle, {});
-        setTexture(id, ownRecord(std::move(record)));
+        std::shared_ptr<TextureRecord> record = ownRecord(TextureRecord{});
+        record->handle = device_.createTexture(descriptor);
+        record->width = width;
+        record->height = height;
+        record->format = Value(u"rgba32float");
+        record->view = device_.createView(record->handle, {});
+        setTexture(id, std::move(record));
         it = textures_.find(id);
     }
     const double w = jsv::to_number(width);
@@ -685,14 +729,19 @@ void WebGPUBackend::beginFrame() {
         uniformBufferPool_.push_back(activeUniformBuffers_.back());
         activeUniformBuffers_.pop_back();
     }
+    if (commandEncoder_) {
+        device_.release(commandEncoder_);
+        commandEncoder_ = 0;
+    }
     commandEncoder_ = device_.createCommandEncoder();
 }
 
 void WebGPUBackend::endFrame() {
     if (!commandEncoder_) return;
-    const Handle commandBuffer = device_.finish(commandEncoder_);
-    device_.submit({commandBuffer});
+    HandleGuard cmdGuard(device_, device_.finish(commandEncoder_));
     commandEncoder_ = 0;
+    device_.submit({cmdGuard.handle});
+    cmdGuard.disarm();
     if (!retiredDepthTextures_.empty()) {
         auto retired = std::exchange(retiredDepthTextures_, {});
         std::weak_ptr<Device*> releaser = releaser_;
@@ -751,15 +800,15 @@ Value WebGPUBackend::updateTextureFromPixels(const JsString& id, double width, d
         descriptor.size = Extent3D{width, height, 1};
         descriptor.format = u"rgba8unorm";
         descriptor.usage = TextureUsage::TextureBinding | TextureUsage::CopyDst | TextureUsage::RenderAttachment;
-        TextureRecord record;
-        record.handle = device_.createTexture(descriptor);
-        record.view = device_.createView(record.handle, {});
-        record.width = Value(width);
-        record.height = Value(height);
-        record.format = Value(u"rgba8");
-        record.gpuFormat = Value(u"rgba8unorm");
-        record.isExternal = true;
-        tex = ownRecord(std::move(record));
+        std::shared_ptr<TextureRecord> record = ownRecord(TextureRecord{});
+        record->handle = device_.createTexture(descriptor);
+        record->view = device_.createView(record->handle, {});
+        record->width = Value(width);
+        record->height = Value(height);
+        record->format = Value(u"rgba8");
+        record->gpuFormat = Value(u"rgba8unorm");
+        record->isExternal = true;
+        tex = std::move(record);
         setTexture(id, tex);
     }
     const auto rowBytes = size_t(width * 4);
@@ -823,13 +872,16 @@ Pixels WebGPUBackend::readPixels(const JsString& textureId) {
     const double h = jsv::to_number(height);
     const double bytesPerRow = std::ceil(w * bytesPerPixel / 256) * 256;
     const double bufferSize = bytesPerRow * h;
-    const Handle stagingBuffer = device_.createBuffer(BufferDescriptor{bufferSize, BufferUsage::CopyDst | BufferUsage::MapRead});
-    const Handle commandEncoder = device_.createCommandEncoder();
-    device_.copyTextureToBuffer(commandEncoder, TexelCopyTextureInfo{handle}, stagingBuffer,
+    TempBufferGuard stagingGuard(device_, device_.createBuffer(BufferDescriptor{bufferSize, BufferUsage::CopyDst | BufferUsage::MapRead}));
+    HandleGuard encoderGuard(device_, device_.createCommandEncoder());
+    device_.copyTextureToBuffer(encoderGuard.handle, TexelCopyTextureInfo{handle}, stagingGuard.handle,
                                 TexelCopyBufferLayout{0, bytesPerRow, std::nullopt}, Extent3D{w, h, 1});
-    const Handle commandBuffer = device_.finish(commandEncoder);
-    device_.submit({commandBuffer});
-    const std::vector<uint8_t> mapped = device_.mapRead(stagingBuffer);
+    HandleGuard cmdGuard(device_, device_.finish(encoderGuard.handle));
+    encoderGuard.disarm();
+    device_.submit({cmdGuard.handle});
+    cmdGuard.disarm();
+    const std::vector<uint8_t> mapped = device_.mapRead(stagingGuard.handle);
+    stagingGuard.mapped = true;
 
     const double length = w * h * 4;
     Pixels out{width, height, std::vector<uint8_t>(length > 0 ? size_t(length) : 0)};
@@ -883,9 +935,12 @@ Pixels WebGPUBackend::readPixels(const JsString& textureId) {
             if (srcOffset < end) std::copy(mapped.begin() + long(srcOffset), mapped.begin() + long(end), out.data.begin() + long(dstOffset));
         }
     }
-    device_.unmap(stagingBuffer);
-    device_.destroyBuffer(stagingBuffer);
-    device_.release(stagingBuffer);
+    device_.unmap(stagingGuard.handle);
+    stagingGuard.mapped = false;
+    device_.destroyBuffer(stagingGuard.handle);
+    stagingGuard.destroyed = true;
+    device_.release(stagingGuard.handle);
+    stagingGuard.disarm();
     return out;
 }
 
@@ -905,8 +960,10 @@ std::optional<Handle> WebGPUBackend::uniformBuffer(const Value& pass, const Fram
     const auto write = packer_.createUniformBuffer(jsv::member(pass, u"uniforms"), state.globalUniforms, program ? *program : none);
     if (!write) return std::nullopt;
     const Buffer buffer = bufferFor(write->bufferSize);
+    HandleGuard bufferGuard(device_, buffer.handle);
     device_.writeBuffer(buffer.handle, 0, write->bytes);
     activeUniformBuffers_.push_back(buffer);
+    bufferGuard.disarm();
     return buffer.handle;
 }
 
@@ -914,7 +971,9 @@ std::optional<WebGPUBackend::Buffer> WebGPUBackend::singleUniformBuffer(const Va
     const auto write = packer_.createSingleUniformBuffer(value, typeDecl);
     if (!write) return std::nullopt;
     const Buffer buffer = bufferFor(write->bufferSize);
+    HandleGuard bufferGuard(device_, buffer.handle);
     device_.writeBuffer(buffer.handle, 0, write->bytes);
+    bufferGuard.disarm();
     return buffer;
 }
 
@@ -1201,7 +1260,9 @@ Handle WebGPUBackend::createBindGroup(const Value& pass, const ProgramInfo& prog
                     value = defaultUniform(binding->typeDecl);
                 }
                 if (const auto buffer = singleUniformBuffer(value, binding->typeDecl)) {
+                    HandleGuard bufferGuard(device_, buffer->handle);
                     activeUniformBuffers_.push_back(*buffer);
+                    bufferGuard.disarm();
                     entries.push_back(BindGroupEntry{binding->binding, BindGroupEntry::Kind::Buffer, buffer->handle});
                 }
             }
@@ -1500,10 +1561,12 @@ void WebGPUBackend::executeRenderPass(const Value& pass, ProgramInfo& program, c
     RenderPassDescriptor descriptor;
     descriptor.colorAttachments.push_back(color);
     Handle pipeline = 0;
+    HandleGuard depthViewGuard(device_, 0);
     if (jsv::strict_equals(drawMode, Value(u"triangles"))) {
         const Handle depthTex = getDepthTexture(outputTex->width, outputTex->height);
         RenderPassDepthStencilAttachment depth;
         depth.view = device_.createView(depthTex, {});
+        depthViewGuard.handle = depth.view;
         depth.depthClearValue = 1.0;
         depth.depthLoadOp = u"clear";
         depth.depthStoreOp = u"store";
@@ -1513,21 +1576,26 @@ void WebGPUBackend::executeRenderPass(const Value& pass, ProgramInfo& program, c
         const JsString topology = jsv::strict_equals(drawMode, Value(u"points")) ? u"point-list" : u"triangle-list";
         pipeline = resolveRenderPipeline(program, jsv::member(pass, u"blend"), topology, resolvedFormat);
     }
-    const Handle passEncoder = device_.beginRenderPass(encoder(), descriptor);
+    HandleGuard passGuard(device_, device_.beginRenderPass(encoder(), descriptor));
     // The reference's depth view and bind group are locals of this pass.
-    if (descriptor.depthStencilAttachment) device_.release(descriptor.depthStencilAttachment->view);
-    const Handle bindGroup = createBindGroup(pass, program, state, pipeline);
-    device_.setPipeline(passEncoder, pipeline);
-    device_.setBindGroup(passEncoder, 0, bindGroup);
-    device_.release(bindGroup);
+    if (depthViewGuard.handle) {
+        device_.release(depthViewGuard.handle);
+        depthViewGuard.disarm();
+    }
+    HandleGuard bindGroupGuard(device_, createBindGroup(pass, program, state, pipeline));
+    device_.setPipeline(passGuard.handle, pipeline);
+    device_.setBindGroup(passGuard.handle, 0, bindGroupGuard.handle);
+    device_.release(bindGroupGuard.handle);
+    bindGroupGuard.disarm();
     if (viewport) {
         const double x = jsv::to_number(viewport->x);
         const double y = jsv::to_number(viewport->y);
         const double w = jsv::to_number(viewport->w);
         const double h = jsv::to_number(viewport->h);
-        device_.setViewport(passEncoder, x, y, w, h, 0, 1);
+        device_.setViewport(passGuard.handle, x, y, w, h, 0, 1);
     }
-    drawPass(passEncoder, pass, state, outputId, outputTex);
+    drawPass(passGuard.handle, pass, state, outputId, outputTex);
+    passGuard.disarm();
 }
 
 void WebGPUBackend::executeMRTRenderPass(const Value& pass, ProgramInfo& program, const FrameState& state,
@@ -1563,17 +1631,19 @@ void WebGPUBackend::executeMRTRenderPass(const Value& pass, ProgramInfo& program
     const Value drawMode = jsv::member(pass, u"drawMode");
     const JsString topology = jsv::strict_equals(drawMode, Value(u"points")) ? u"point-list" : u"triangle-list";
     const Handle pipeline = resolveMRTRenderPipeline(program, jsv::member(pass, u"blend"), topology, formats);
-    const Handle passEncoder = device_.beginRenderPass(encoder(), descriptor);
+    HandleGuard passGuard(device_, device_.beginRenderPass(encoder(), descriptor));
     if (viewportTex) {
         const double w = jsv::to_number(viewportTex->width);
         const double h = jsv::to_number(viewportTex->height);
-        device_.setViewport(passEncoder, 0, 0, w, h, 0, 1);
+        device_.setViewport(passGuard.handle, 0, 0, w, h, 0, 1);
     }
-    const Handle bindGroup = createBindGroup(pass, program, state, pipeline);
-    device_.setPipeline(passEncoder, pipeline);
-    device_.setBindGroup(passEncoder, 0, bindGroup);
-    device_.release(bindGroup);
-    drawPass(passEncoder, pass, state, Value::null(), viewportTex);
+    HandleGuard bindGroupGuard(device_, createBindGroup(pass, program, state, pipeline));
+    device_.setPipeline(passGuard.handle, pipeline);
+    device_.setBindGroup(passGuard.handle, 0, bindGroupGuard.handle);
+    device_.release(bindGroupGuard.handle);
+    bindGroupGuard.disarm();
+    drawPass(passGuard.handle, pass, state, Value::null(), viewportTex);
+    passGuard.disarm();
 }
 
 Handle WebGPUBackend::getComputePipeline(ProgramInfo& program, const Value& entryPoint) {
@@ -1624,20 +1694,22 @@ std::vector<Value> WebGPUBackend::resolveWorkgroups(const Value& pass, const Fra
 
 void WebGPUBackend::executeComputePass(const Value& pass, ProgramInfo& program, const FrameState& state) {
     const Handle pipeline = getComputePipeline(program, jsv::member(pass, u"entryPoint"));
-    const Handle bindGroup = createBindGroup(pass, program, state, pipeline);
+    HandleGuard bindGroupGuard(device_, createBindGroup(pass, program, state, pipeline));
     const std::vector<Value> workgroups = resolveWorkgroups(pass, state);
     if (!commandEncoder_) throw JsError(u"TypeError", u"Cannot read properties of null (reading 'beginComputePass')");
-    const Handle passEncoder = device_.beginComputePass(commandEncoder_);
-    device_.setPipeline(passEncoder, pipeline);
-    device_.setBindGroup(passEncoder, 0, bindGroup);
-    device_.release(bindGroup);
+    HandleGuard passGuard(device_, device_.beginComputePass(commandEncoder_));
+    device_.setPipeline(passGuard.handle, pipeline);
+    device_.setBindGroup(passGuard.handle, 0, bindGroupGuard.handle);
+    device_.release(bindGroupGuard.handle);
+    bindGroupGuard.disarm();
     // dispatchWorkgroups(x, y = 1, z = 1)
     auto dimension = [](const Value& v) { return v.is_undefined() ? 1.0 : jsv::to_number(v); };
     const double x = jsv::to_number(workgroups[0]);
     const double y = dimension(workgroups[1]);
     const double z = dimension(workgroups[2]);
-    device_.dispatchWorkgroups(passEncoder, x, y, z);
-    device_.end(passEncoder);
+    device_.dispatchWorkgroups(passGuard.handle, x, y, z);
+    device_.end(passGuard.handle);
+    passGuard.disarm();
 
     const wgsl::Binding* outputBuffer = nullptr;
     for (const wgsl::Binding& binding : program.bindings) {
@@ -1706,12 +1778,12 @@ void WebGPUBackend::copyBufferToTexture(const FrameState& state, const Value& ou
         params[i] = uint8_t(w >> (8 * i));
         params[4 + i] = uint8_t(h >> (8 * i));
     }
-    const Handle paramsBuffer = device_.createBuffer(BufferDescriptor{16, BufferUsage::Uniform | BufferUsage::CopyDst});
-    device_.writeBuffer(paramsBuffer, 0, params);
+    HandleGuard paramsGuard(device_, device_.createBuffer(BufferDescriptor{16, BufferUsage::Uniform | BufferUsage::CopyDst}));
+    device_.writeBuffer(paramsGuard.handle, 0, params);
     const Handle pipeline = getBufferToTextureRenderPipeline(jsv::truthy(outputTex->gpuFormat) ? outputTex->gpuFormat : Value(u"rgba8unorm"));
     const Handle layout = device_.getBindGroupLayout(pipeline, 0);
-    const Handle bindGroup = device_.createBindGroup(layout, {BindGroupEntry{0, BindGroupEntry::Kind::Buffer, storage->second.handle},
-                                                             BindGroupEntry{1, BindGroupEntry::Kind::Buffer, paramsBuffer}});
+    HandleGuard bindGroupGuard(device_, device_.createBindGroup(layout, {BindGroupEntry{0, BindGroupEntry::Kind::Buffer, storage->second.handle},
+                                                                         BindGroupEntry{1, BindGroupEntry::Kind::Buffer, paramsGuard.handle}}));
     RenderPassDescriptor descriptor;
     RenderPassColorAttachment color;
     color.view = outputTex->renderView ? *outputTex->renderView : outputTex->view;
@@ -1719,13 +1791,16 @@ void WebGPUBackend::copyBufferToTexture(const FrameState& state, const Value& ou
     color.storeOp = u"store";
     color.clearValue = Color{0, 0, 0, 1};
     descriptor.colorAttachments.push_back(color);
-    const Handle passEncoder = device_.beginRenderPass(encoder(), descriptor);
-    device_.setPipeline(passEncoder, pipeline);
-    device_.setBindGroup(passEncoder, 0, bindGroup);
-    device_.release(bindGroup);
-    device_.draw(passEncoder, 3, 1, 0, 0);
-    device_.end(passEncoder);
-    activeUniformBuffers_.push_back(Buffer{paramsBuffer, 16});
+    HandleGuard passGuard(device_, device_.beginRenderPass(encoder(), descriptor));
+    device_.setPipeline(passGuard.handle, pipeline);
+    device_.setBindGroup(passGuard.handle, 0, bindGroupGuard.handle);
+    device_.release(bindGroupGuard.handle);
+    bindGroupGuard.disarm();
+    device_.draw(passGuard.handle, 3, 1, 0, 0);
+    device_.end(passGuard.handle);
+    passGuard.disarm();
+    activeUniformBuffers_.push_back(Buffer{paramsGuard.handle, 16});
+    paramsGuard.disarm();
 }
 
 namespace {
@@ -1802,14 +1877,14 @@ Value WebGPUBackend::uploadMeshData(const JsString& meshId, const std::vector<fl
             descriptor.format = u"rgba32float";
             descriptor.usage = TextureUsage::TextureBinding | TextureUsage::CopyDst | TextureUsage::RenderAttachment |
                                TextureUsage::StorageBinding;
-            TextureRecord record;
-            record.handle = device_.createTexture(descriptor);
-            record.view = device_.createView(record.handle, {});
-            record.width = width;
-            record.height = height;
-            record.format = Value(u"rgba32f");
-            record.gpuFormat = Value(u"rgba32float");
-            setTexture(id, ownRecord(std::move(record)));
+            std::shared_ptr<TextureRecord> record = ownRecord(TextureRecord{});
+            record->handle = device_.createTexture(descriptor);
+            record->view = device_.createView(record->handle, {});
+            record->width = width;
+            record->height = height;
+            record->format = Value(u"rgba32f");
+            record->gpuFormat = Value(u"rgba32float");
+            setTexture(id, std::move(record));
             it = textures_.find(id);
         }
         writeTextureRows(it->second->handle, data, width, height, 16);
@@ -1832,11 +1907,13 @@ void WebGPUBackend::copyTexture(const JsString& srcId, const JsString& dstId) {
         copyTextureScaled(srcId, dstId);
         return;
     }
-    const Handle commandEncoder = device_.createCommandEncoder();
-    device_.copyTextureToTexture(commandEncoder, TexelCopyTextureInfo{srcTex->handle}, TexelCopyTextureInfo{dstTex->handle},
+    HandleGuard encoderGuard(device_, device_.createCommandEncoder());
+    device_.copyTextureToTexture(encoderGuard.handle, TexelCopyTextureInfo{srcTex->handle}, TexelCopyTextureInfo{dstTex->handle},
                                  extent(srcTex->width, srcTex->height));
-    const Handle commandBuffer = device_.finish(commandEncoder);
-    device_.submit({commandBuffer});
+    HandleGuard cmdGuard(device_, device_.finish(encoderGuard.handle));
+    encoderGuard.disarm();
+    device_.submit({cmdGuard.handle});
+    cmdGuard.disarm();
 }
 
 Handle WebGPUBackend::getResamplePipeline(const Value& gpuFormat, const JsString& entryPoint) {
@@ -1862,7 +1939,7 @@ void WebGPUBackend::copyTextureScaled(const JsString& srcId, const JsString& dst
     const Value dstFormat = jsv::truthy(dstTex->gpuFormat) ? dstTex->gpuFormat
         : resolveFormat(jsv::truthy(dstTex->format) ? dstTex->format : Value(u"rgba16float"));
     const Handle pipeline = getResamplePipeline(dstFormat, u"fsScale");
-    const Handle dimsBuffer = device_.createBuffer(BufferDescriptor{16, BufferUsage::Uniform | BufferUsage::CopyDst});
+    TempBufferGuard dimsGuard(device_, device_.createBuffer(BufferDescriptor{16, BufferUsage::Uniform | BufferUsage::CopyDst}));
     // new Float32Array([srcWidth, srcHeight, dstWidth, dstHeight])
     std::vector<uint8_t> dims;
     for (const Value* v : {&srcTex->width, &srcTex->height, &dstTex->width, &dstTex->height}) {
@@ -1872,27 +1949,33 @@ void WebGPUBackend::copyTextureScaled(const JsString& srcId, const JsString& dst
         if (std::isnan(f)) bits = 0x7FC00000u;
         for (int i = 0; i < 4; ++i) dims.push_back(uint8_t(bits >> (8 * i)));
     }
-    device_.writeBuffer(dimsBuffer, 0, dims);
-    const Handle commandEncoder = device_.createCommandEncoder();
+    device_.writeBuffer(dimsGuard.handle, 0, dims);
+    HandleGuard encoderGuard(device_, device_.createCommandEncoder());
     RenderPassDescriptor descriptor;
     RenderPassColorAttachment color;
     color.view = dstTex->renderView ? *dstTex->renderView : dstTex->view;
     color.loadOp = u"clear";
     color.storeOp = u"store";
     descriptor.colorAttachments.push_back(color);
-    const Handle renderPass = device_.beginRenderPass(commandEncoder, descriptor);
-    device_.setPipeline(renderPass, pipeline);
+    HandleGuard passGuard(device_, device_.beginRenderPass(encoderGuard.handle, descriptor));
+    device_.setPipeline(passGuard.handle, pipeline);
     const Handle layout = device_.getBindGroupLayout(pipeline, 0);
-    const Handle bindGroup = device_.createBindGroup(layout, {BindGroupEntry{0, BindGroupEntry::Kind::TextureView, srcView},
-                                                             BindGroupEntry{1, BindGroupEntry::Kind::Buffer, dimsBuffer}});
-    device_.setBindGroup(renderPass, 0, bindGroup);
-    device_.release(bindGroup);
-    device_.draw(renderPass, 3, 1, 0, 0);
-    device_.end(renderPass);
-    const Handle commandBuffer = device_.finish(commandEncoder);
-    device_.submit({commandBuffer});
-    device_.destroyBuffer(dimsBuffer);
-    device_.release(dimsBuffer);
+    HandleGuard bindGroupGuard(device_, device_.createBindGroup(layout, {BindGroupEntry{0, BindGroupEntry::Kind::TextureView, srcView},
+                                                                         BindGroupEntry{1, BindGroupEntry::Kind::Buffer, dimsGuard.handle}}));
+    device_.setBindGroup(passGuard.handle, 0, bindGroupGuard.handle);
+    device_.release(bindGroupGuard.handle);
+    bindGroupGuard.disarm();
+    device_.draw(passGuard.handle, 3, 1, 0, 0);
+    device_.end(passGuard.handle);
+    passGuard.disarm();
+    HandleGuard cmdGuard(device_, device_.finish(encoderGuard.handle));
+    encoderGuard.disarm();
+    device_.submit({cmdGuard.handle});
+    cmdGuard.disarm();
+    device_.destroyBuffer(dimsGuard.handle);
+    dimsGuard.destroyed = true;
+    device_.release(dimsGuard.handle);
+    dimsGuard.disarm();
 }
 
 void WebGPUBackend::generateMipmaps(const std::vector<JsString>& ids) {
@@ -1913,23 +1996,26 @@ void WebGPUBackend::generateMipmaps(const std::vector<JsString>& ids) {
                 bindGroup = device_.createBindGroup(layout, {BindGroupEntry{0, BindGroupEntry::Kind::TextureView, tex.mipViews[l - 1]}});
                 tex.mipBindGroups[l] = bindGroup;
             }
-            const Handle commandEncoder = device_.createCommandEncoder();
+            HandleGuard encoderGuard(device_, device_.createCommandEncoder());
             RenderPassDescriptor descriptor;
             RenderPassColorAttachment color;
             color.view = tex.mipViews[l];
             color.loadOp = u"clear";
             color.storeOp = u"store";
             descriptor.colorAttachments.push_back(color);
-            const Handle renderPass = device_.beginRenderPass(commandEncoder, descriptor);
-            device_.setPipeline(renderPass, pipeline);
+            HandleGuard passGuard(device_, device_.beginRenderPass(encoderGuard.handle, descriptor));
+            device_.setPipeline(passGuard.handle, pipeline);
             const double w = mipLevelSize(tex.width, level);
             const double h = mipLevelSize(tex.height, level);
-            device_.setViewport(renderPass, 0, 0, w, h, 0, 1);
-            device_.setBindGroup(renderPass, 0, bindGroup);
-            device_.draw(renderPass, 3, 1, 0, 0);
-            device_.end(renderPass);
-            const Handle commandBuffer = device_.finish(commandEncoder);
-            device_.submit({commandBuffer});
+            device_.setViewport(passGuard.handle, 0, 0, w, h, 0, 1);
+            device_.setBindGroup(passGuard.handle, 0, bindGroup);
+            device_.draw(passGuard.handle, 3, 1, 0, 0);
+            device_.end(passGuard.handle);
+            passGuard.disarm();
+            HandleGuard cmdGuard(device_, device_.finish(encoderGuard.handle));
+            encoderGuard.disarm();
+            device_.submit({cmdGuard.handle});
+            cmdGuard.disarm();
         }
     }
 }
@@ -1937,17 +2023,20 @@ void WebGPUBackend::generateMipmaps(const std::vector<JsString>& ids) {
 void WebGPUBackend::clearTexture(const JsString& id) {
     const TextureRecord* tex = texture(id);
     if (!tex) return;
-    const Handle commandEncoder = device_.createCommandEncoder();
+    HandleGuard encoderGuard(device_, device_.createCommandEncoder());
     RenderPassDescriptor descriptor;
     RenderPassColorAttachment color;
     color.view = tex->renderView ? *tex->renderView : tex->view;
     color.loadOp = u"clear";
     color.storeOp = u"store";
     descriptor.colorAttachments.push_back(color);
-    const Handle renderPass = device_.beginRenderPass(commandEncoder, descriptor);
-    device_.end(renderPass);
-    const Handle commandBuffer = device_.finish(commandEncoder);
-    device_.submit({commandBuffer});
+    HandleGuard passGuard(device_, device_.beginRenderPass(encoderGuard.handle, descriptor));
+    device_.end(passGuard.handle);
+    passGuard.disarm();
+    HandleGuard cmdGuard(device_, device_.finish(encoderGuard.handle));
+    encoderGuard.disarm();
+    device_.submit({cmdGuard.handle});
+    cmdGuard.disarm();
 }
 
 }  // namespace libnoisemaker::backend
