@@ -1,0 +1,22 @@
+{
+  /* The documented API: the C functions core.h declares with NM_API and the
+     C++ entities core.hpp and value.hpp declare with NM_CXX_API, plus the
+     typeinfo, typeinfo-name and vtable metadata of those entities and of the
+     std:: entities they instantiate (weak metadata the C++ runtime unifies
+     across shared libraries for working RTTI). Everything else is local, so
+     the shared library exports no unintended ABI. */
+  global:
+    nm_*;
+    _ZN13libnoisemaker*;
+    _ZNK13libnoisemaker*;
+    _ZTVN13libnoisemaker*;
+    _ZTIN13libnoisemaker*;
+    _ZTSN13libnoisemaker*;
+    _ZTISt*;
+    _ZTSSt*;
+    _ZTVSt*;
+    _ZTIN9__gnu_cxx*;
+    _ZTSN9__gnu_cxx*;
+  local:
+    *;
+};

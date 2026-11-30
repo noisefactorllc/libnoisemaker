@@ -16,9 +16,10 @@ for the standard library entities the documented headers instantiate:
   compiler generates for it, to an NM_CXX_API free function of those
   namespaces, or to the typeinfo, vtable or thunk metadata of one of those
   documented entities;
-- every other defined export demangles to a std:: entity and is weak or
-  GNU-unique: the compiler emits it for the documented headers' inline
-  instantiations, it is preemptible and it carries no library API;
+- the only non-documented exports are the weak typeinfo, typeinfo-name and
+  vtable metadata of the std:: entities the documented headers
+  instantiate: weak metadata the C++ runtime unifies across shared
+  libraries, and never a function or variable a consumer can bind to;
 - each NM_CXX_API class and free function is exported, and each exported
   member is declared in its class.
 
@@ -160,7 +161,15 @@ def problems(exports, headers):
         if prefix:
             target = text[len(prefix):]
             if target.startswith(("std::", "__gnu_cxx::")):
-                if binding == STB_GLOBAL:
+                # Weak RTTI metadata the C++ runtime unifies across shared
+                # libraries. A std:: function or variable can never export.
+                kind = prefix.strip()
+                if kind.endswith(" for"):
+                    kind = kind[:-4]
+                if kind not in ("vtable", "typeinfo", "typeinfo name",
+                                "construction vtable", "VTT"):
+                    found.append(f"{name}: std:: {prefix.strip()} export")
+                elif binding == STB_GLOBAL:
                     found.append(f"{name}: strong std:: metadata export")
                 continue
             entity = re.match(r"libnoisemaker(?:::json)?::(\w+)", target)
@@ -169,8 +178,7 @@ def problems(exports, headers):
             found.append(f"{name}: metadata of {target}, not a documented entity")
             continue
         if is_std_root(name):
-            if binding == STB_GLOBAL:
-                found.append(f"{name}: strong std:: export")
+            found.append(f"{name}: std:: export, not part of the documented API")
             continue
         namespace, owner, member = members_of(text)
         if owner is None:

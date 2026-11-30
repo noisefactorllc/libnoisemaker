@@ -123,6 +123,12 @@ if(NM_BUILD_SHARED)
     CXX_VISIBILITY_PRESET hidden
     VISIBILITY_INLINES_HIDDEN ON)
   add_library(noisemaker_core SHARED $<TARGET_OBJECTS:noisemaker_core_objects>)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # Export only the documented API and the runtime metadata it needs;
+    # everything else is local, so no unintended ABI ships.
+    target_link_options(noisemaker_core PRIVATE
+      "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/cmake/noisemaker_core.exports")
+  endif()
   target_compile_definitions(noisemaker_core INTERFACE NM_SHARED)
   add_library(noisemaker_core_impl STATIC $<TARGET_OBJECTS:noisemaker_core_objects>)
 else()
