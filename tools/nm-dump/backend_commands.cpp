@@ -97,7 +97,15 @@ int backend(int, char**) {
                 }
                 else if (kind == u"createTexture") backend->createTexture(id.as_string(), field(op, u"spec"));
                 else if (kind == u"createTexture3D") backend->createTexture3D(id.as_string(), field(op, u"spec"));
-                else if (kind == u"createCubeTexture") backend->createCubeTexture(id.as_string(), field(op, u"size"));
+                else if (kind == u"createCubeTexture") {
+                    nm::Object cubeSpec;
+                    cubeSpec.set(u"size", field(op, u"size"));
+                    for (const char16_t* key : {u"format", u"mipmaps", u"usage"}) {
+                        const nm::Value value = field(op, key);
+                        if (!value.is_undefined()) cubeSpec.set(key, value);
+                    }
+                    backend->createCubeTexture(id.as_string(), nm::Value(std::move(cubeSpec)));
+                }
                 else if (kind == u"uploadDataTexture") {
                     const nm::Value data = decode(field(op, u"data"));
                     backend->uploadDataTexture(id.as_string(), data.as_float32_array(), field(op, u"width"), field(op, u"height"));

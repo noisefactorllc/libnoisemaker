@@ -19,6 +19,7 @@ using libnoisemaker::backend::RecordingDevice;
 using libnoisemaker::backend::WebGPUBackend;
 using libnoisemaker::Object;
 using libnoisemaker::Value;
+namespace jsv = libnoisemaker::jsv;
 
 // The first failAfter_ modules compile; later ones report a diagnostic, so
 // each failure point in compileProgram is reachable one case at a time. The
@@ -303,6 +304,177 @@ void test_compile_programs_preserves_accepted_programs_on_rollback_and_releases_
     NM_CHECK(released_a(device, firstModule));
 }
 
+// The sync range gives createCubeTexture a mipmaps option and, with the
+// render usage, one 2D view per face level (face * mipLevels + level).
+void test_cube_mipmaps_create_the_face_views() {
+    RecordingDevice device;
+    WebGPUBackend backend(device);
+    backend.init();
+    device.takeLog();  // clear init's calls
+    Object spec;
+    spec.set(u"size", Value(16.0));
+    spec.set(u"mipmaps", Value(true));
+    spec.set(u"usage", Value(Array{Value(u"render")}));
+    backend.createCubeTexture(u"cube", Value(std::move(spec)));
+    const auto log = device.takeLog();
+    NM_CHECK(log.size() == 32);  // createTexture + the cube view + 6 * 5 face views
+    const auto& created = log[0];
+    NM_CHECK(jsv::strict_equals(jsv::get(created, u"call"), Value(u"createTexture")));
+    const auto size = jsv::iterate(jsv::get(created, u"size"), u"size");
+    NM_CHECK(size.size() == 3 && jsv::strict_equals(size[0], Value(16.0)) &&
+             jsv::strict_equals(size[1], Value(16.0)) && jsv::strict_equals(size[2], Value(6.0)));
+    NM_CHECK(jsv::strict_equals(jsv::get(created, u"mipLevelCount"), Value(5.0)));
+    NM_CHECK(jsv::strict_equals(jsv::get(created, u"format"), Value(u"rgba8unorm")));
+    NM_CHECK(jsv::strict_equals(jsv::get(created, u"usage"), Value(22.0)));  // TEXTURE_BINDING | COPY_DST | RENDER_ATTACHMENT
+    NM_CHECK(jsv::strict_equals(jsv::get(log[1], u"dimension"), Value(u"cube")));
+    const auto& faceView = log[2 + 5 + 1];  // face 1, level 1: createTexture + cube view come first
+    NM_CHECK(jsv::strict_equals(jsv::get(faceView, u"call"), Value(u"createView")));
+    NM_CHECK(jsv::strict_equals(jsv::get(faceView, u"dimension"), Value(u"2d")));
+    NM_CHECK(jsv::strict_equals(jsv::get(faceView, u"baseArrayLayer"), Value(1.0)));
+    NM_CHECK(jsv::strict_equals(jsv::get(faceView, u"baseMipLevel"), Value(1.0)));
+    NM_CHECK(jsv::strict_equals(jsv::get(faceView, u"arrayLayerCount"), Value(1.0)));
+    NM_CHECK(jsv::strict_equals(jsv::get(faceView, u"mipLevelCount"), Value(1.0)));
+    const auto* record = backend.texture(u"cube");
+    NM_CHECK(record && record->mipmaps && record->cube && record->mipLevels == 5);
+    NM_CHECK(jsv::strict_equals(record->gpuFormat, Value(u"rgba8unorm")));
+    NM_CHECK(jsv::strict_equals(record->format, Value(u"rgba8")));
+}
+
+// generateSceneSpecularMipmaps box filters each face's mip chain with the
+// fsBoxMip fragment, one cached bind group per face level, and submits an
+// encoder it owns. A second face reuses the pipeline but builds its own bind
+// groups; the same face reuses its cached bind groups.
+void test_generate_scene_specular_mipmaps_filters_the_capture_per_face_level() {
+    RecordingDevice device;
+    WebGPUBackend backend(device);
+    backend.init();
+    device.takeLog();  // clear init's calls
+    Object spec;
+    spec.set(u"size", Value(16.0));
+    spec.set(u"mipmaps", Value(true));
+    spec.set(u"usage", Value(Array{Value(u"render")}));
+    backend.createCubeTexture(u"cube", Value(std::move(spec)));
+    std::vector<Value> viewIds;  // [0] the cube view, then the 30 face views
+    for (const auto& call : device.takeLog()) {
+        if (jsv::strict_equals(jsv::get(call, u"call"), Value(u"createView"))) viewIds.push_back(jsv::get(call, u"id"));
+    }
+    backend.generateSceneSpecularMipmaps(u"cube", 0, 1);
+    const auto log = device.takeLog();
+    size_t modules = 0, pipelines = 0, groups = 0, passes = 0, viewports = 0, submits = 0, groupIndex = 0;
+    for (const auto& call : log) {
+        const Value kind = jsv::get(call, u"call");
+        if (jsv::strict_equals(kind, Value(u"createShaderModule"))) {
+            ++modules;
+            // The locked resample source plus the appended fsBoxMip fragment.
+            const JsString code = jsv::to_string(jsv::get(call, u"code"));
+            NM_CHECK(code.find(u"fn fsBoxMip") != JsString::npos && code.find(u"fn vs") != JsString::npos);
+        } else if (jsv::strict_equals(kind, Value(u"createRenderPipeline"))) {
+            ++pipelines;
+            NM_CHECK(jsv::strict_equals(jsv::get(jsv::get(call, u"fragment"), u"entryPoint"), Value(u"fsBoxMip")));
+            NM_CHECK(jsv::strict_equals(jsv::get(jsv::get(call, u"vertex"), u"entryPoint"), Value(u"vs")));
+        } else if (jsv::strict_equals(kind, Value(u"getBindGroupLayout"))) {
+            ++groupIndex;
+        } else if (jsv::strict_equals(kind, Value(u"createBindGroup"))) {
+            ++groups;
+            const auto entries = jsv::iterate(jsv::get(call, u"entries"), u"entries");
+            NM_CHECK(entries.size() == 1);
+            NM_CHECK(jsv::strict_equals(jsv::get(entries[0], u"binding"), Value(0.0)));
+            // Face 0, level k + 1 reads the face view one level below it.
+            NM_CHECK(jsv::strict_equals(jsv::get(entries[0], u"view"), viewIds[groupIndex]));
+        } else if (jsv::strict_equals(kind, Value(u"beginRenderPass"))) {
+            ++passes;
+            const auto colors = jsv::iterate(jsv::get(call, u"colorAttachments"), u"colorAttachments");
+            NM_CHECK(colors.size() == 1);
+            NM_CHECK(jsv::strict_equals(jsv::get(colors[0], u"view"), viewIds[groupIndex + 1]));
+            NM_CHECK(jsv::strict_equals(jsv::get(colors[0], u"loadOp"), Value(u"clear")));
+        } else if (jsv::strict_equals(kind, Value(u"setViewport"))) {
+            ++viewports;
+        } else if (jsv::strict_equals(kind, Value(u"submit"))) {
+            ++submits;
+        }
+    }
+    NM_CHECK(modules == 1 && pipelines == 1);
+    NM_CHECK(groupIndex == 4 && groups == 4 && passes == 4);
+    NM_CHECK(viewports == 0);  // the reference sets no viewport on this path
+    NM_CHECK(submits == 1);    // no frame is open, so the call owns the encoder
+
+    // Face 1 reuses the pipeline and builds its own bind groups.
+    backend.generateSceneSpecularMipmaps(u"cube", 1, 1);
+    size_t secondModules = 0, secondPipelines = 0, secondGroups = 0, secondPasses = 0;
+    size_t secondIndex = 0;
+    for (const auto& call : device.takeLog()) {
+        const Value kind = jsv::get(call, u"call");
+        if (jsv::strict_equals(kind, Value(u"createShaderModule"))) ++secondModules;
+        else if (jsv::strict_equals(kind, Value(u"createRenderPipeline"))) ++secondPipelines;
+        else if (jsv::strict_equals(kind, Value(u"getBindGroupLayout"))) ++secondIndex;
+        else if (jsv::strict_equals(kind, Value(u"createBindGroup"))) {
+            ++secondGroups;
+            const auto entries = jsv::iterate(jsv::get(call, u"entries"), u"entries");
+            // Face 1, level secondIndex reads the face view one level below.
+            NM_CHECK(jsv::strict_equals(jsv::get(entries[0], u"view"), viewIds[1 + 5 + secondIndex - 1]));
+        } else if (jsv::strict_equals(kind, Value(u"beginRenderPass"))) {
+            ++secondPasses;
+        }
+    }
+    NM_CHECK(secondModules == 0 && secondPipelines == 0);
+    NM_CHECK(secondIndex == 4 && secondGroups == 4 && secondPasses == 4);
+
+    // The same face reuses its cached bind groups.
+    backend.generateSceneSpecularMipmaps(u"cube", 0, 1);
+    size_t thirdGroups = 0, thirdPasses = 0;
+    for (const auto& call : device.takeLog()) {
+        const Value kind = jsv::get(call, u"call");
+        if (jsv::strict_equals(kind, Value(u"createBindGroup"))) ++thirdGroups;
+        else if (jsv::strict_equals(kind, Value(u"beginRenderPass"))) ++thirdPasses;
+    }
+    NM_CHECK(thirdGroups == 0 && thirdPasses == 4);
+}
+
+// A plain cube skips the specular path; a 2D mip chain filters through its
+// mipViews with face 0.
+void test_generate_scene_specular_mipmaps_skips_a_plain_cube_and_filters_a_2d_chain() {
+    RecordingDevice device;
+    WebGPUBackend backend(device);
+    backend.init();
+    device.takeLog();  // clear init's calls
+    Object plain;
+    plain.set(u"size", Value(8.0));
+    backend.createCubeTexture(u"plain", Value(std::move(plain)));
+    NM_CHECK(!backend.texture(u"plain")->mipmaps);
+    device.takeLog();
+    backend.generateSceneSpecularMipmaps(u"plain", 0, 1);
+    NM_CHECK(device.takeLog().empty());
+
+    Object tspec;
+    tspec.set(u"width", Value(8.0));
+    tspec.set(u"height", Value(8.0));
+    tspec.set(u"mipmaps", Value(true));
+    backend.createTexture(u"env", Value(std::move(tspec)));
+    std::vector<Value> viewIds;  // [0] the texture view, then 4 mip views
+    for (const auto& call : device.takeLog()) {
+        if (jsv::strict_equals(jsv::get(call, u"call"), Value(u"createView"))) viewIds.push_back(jsv::get(call, u"id"));
+    }
+    backend.generateSceneSpecularMipmaps(u"env", 0, 1);
+    const auto log = device.takeLog();
+    size_t passes = 0, groups = 0, groupIndex = 0;
+    for (const auto& call : log) {
+        const Value kind = jsv::get(call, u"call");
+        if (jsv::strict_equals(kind, Value(u"getBindGroupLayout"))) ++groupIndex;
+        else if (jsv::strict_equals(kind, Value(u"createBindGroup"))) {
+            ++groups;
+            const auto entries = jsv::iterate(jsv::get(call, u"entries"), u"entries");
+            // mipViews[k] is viewIds[1 + k]; level k + 1 reads mipViews[k].
+            NM_CHECK(jsv::strict_equals(jsv::get(entries[0], u"view"), viewIds[1 + groupIndex - 1]));
+        } else if (jsv::strict_equals(kind, Value(u"beginRenderPass"))) {
+            ++passes;
+            const auto colors = jsv::iterate(jsv::get(call, u"colorAttachments"), u"colorAttachments");
+            NM_CHECK(jsv::strict_equals(jsv::get(colors[0], u"view"), viewIds[1 + groupIndex]));
+        }
+    }
+    // An 8x8 chain holds 4 levels, so levels 1 to 3 filter: 3 passes.
+    NM_CHECK(groupIndex == 3 && groups == 3 && passes == 3);
+}
+
 }  // namespace
 
 int main() {
@@ -316,6 +488,9 @@ int main() {
     test_compile_programs_preserves_accepted_programs_on_rollback_and_releases_them_on_commit();
     test_mrt_pipeline_is_built_for_its_actual_attachments();
     test_depth_eviction_waits_for_the_current_frame();
+    test_cube_mipmaps_create_the_face_views();
+    test_generate_scene_specular_mipmaps_filters_the_capture_per_face_level();
+    test_generate_scene_specular_mipmaps_skips_a_plain_cube_and_filters_a_2d_chain();
     std::printf("test_backend_compile: ok\n");
     return 0;
 }

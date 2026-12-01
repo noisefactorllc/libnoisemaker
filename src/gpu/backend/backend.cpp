@@ -305,6 +305,8 @@ std::shared_ptr<TextureRecord> WebGPUBackend::ownRecord(TextureRecord record) {
                 return std::find(owned->mipViews.begin(), owned->mipViews.end(), view) != owned->mipViews.end();
             };
             for (const Handle group : owned->mipBindGroups) (*device)->release(group);
+            for (const Handle group : owned->sceneMipBindGroups) (*device)->release(group);
+            for (const Handle view : owned->mipFaceViews) (*device)->release(view);
             for (const Handle view : owned->mipViews) (*device)->release(view);
             if (owned->renderView && !isMipView(*owned->renderView) && *owned->renderView != owned->view) {
                 (*device)->release(*owned->renderView);
@@ -327,21 +329,49 @@ std::shared_ptr<TextureRecord> WebGPUBackend::textureRecord(const JsString& id) 
     return it == textures_.end() ? nullptr : it->second;
 }
 
-void WebGPUBackend::createCubeTexture(const JsString& id, const Value& size) {
+void WebGPUBackend::createCubeTexture(const JsString& id, const Value& spec) {
+    const Value format = jsv::truthy(jsv::get(spec, u"format")) ? jsv::get(spec, u"format") : Value(u"rgba8");
+    const Value gpuFormat = resolveFormat(format);
+    const Value size = jsv::get(spec, u"size");
+    const double mipLevels = jsv::truthy(jsv::get(spec, u"mipmaps")) ? mipLevelCount(size, size) : 1;
+    const Value requestedUsage = jsv::get(spec, u"usage");
+    uint32_t usage = TextureUsage::TextureBinding | TextureUsage::CopyDst;
+    for (const Value& requested : jsv::iterate(jsv::truthy(requestedUsage) ? requestedUsage : Value(Array{}),
+                                               u"requestedUsage")) {
+        if (requested.is_string() && jsv::strict_equals(requested, Value(u"render"))) {
+            usage |= TextureUsage::RenderAttachment;
+        }
+    }
     TextureDescriptor descriptor;
     descriptor.size = extent(size, size, Value(6.0));
-    descriptor.format = u"rgba8unorm";
-    descriptor.usage = TextureUsage::TextureBinding | TextureUsage::CopyDst;
+    descriptor.format = jsv::to_string(gpuFormat);
+    descriptor.mipLevelCount = mipLevels;
+    descriptor.usage = usage;
     TextureRecord record;
     record.handle = device_.createTexture(descriptor);
     TextureViewDescriptor view;
     view.dimension = u"cube";
     record.view = device_.createView(record.handle, view);
+    if (usage & TextureUsage::RenderAttachment) {
+        for (double face = 0; face < 6; ++face) {
+            for (double level = 0; level < mipLevels; ++level) {
+                TextureViewDescriptor faceView;
+                faceView.dimension = u"2d";
+                faceView.baseArrayLayer = face;
+                faceView.arrayLayerCount = 1.0;
+                faceView.baseMipLevel = level;
+                faceView.mipLevelCount = 1.0;
+                record.mipFaceViews.push_back(device_.createView(record.handle, faceView));
+            }
+        }
+    }
     record.width = size;
     record.height = size;
-    record.format = Value(u"rgba8");
-    record.gpuFormat = Value(u"rgba8unorm");
+    record.format = format;
+    record.gpuFormat = gpuFormat;
     record.cube = true;
+    record.mipmaps = mipLevels > 1;
+    record.mipLevels = mipLevels;
     setTexture(id, ownRecord(std::move(record)));
 }
 
@@ -1878,6 +1908,91 @@ void WebGPUBackend::copyTextureScaled(const JsString& srcId, const JsString& dst
     device_.submit({commandBuffer});
     device_.destroyBuffer(dimsBuffer);
     device_.release(dimsBuffer);
+}
+
+// The reference's resample module gains this fragment after the parity lock
+// (fsBoxMip does not exist at it), so the specular mip path appends the same
+// fragment text to the locked module source on first use. Stable programs
+// keep compiling the locked source.
+Handle WebGPUBackend::boxMipModule() {
+    if (!boxMipModule_) {
+        boxMipModule_ = device_.createShaderModule(runtimeShader(u"resample") + JsString(uR"(
+@fragment
+fn fsBoxMip(f: FsParams) -> @location(0) vec4f {
+    let sourceSize = textureDimensions(src);
+    let targetSize = max(sourceSize / 2u, vec2u(1u));
+    let sourcePos = f.frag.xy * vec2f(sourceSize) / vec2f(targetSize) - vec2f(0.5);
+    let base = min(vec2u(floor(sourcePos)), sourceSize - vec2u(1u));
+    let next = min(base + vec2u(1u), sourceSize - vec2u(1u));
+    let weight = fract(sourcePos);
+    let top = mix(textureLoad(src, base, 0u),
+        textureLoad(src, vec2u(next.x, base.y), 0u), weight.x);
+    let bottom = mix(textureLoad(src, vec2u(base.x, next.y), 0u),
+        textureLoad(src, next, 0u), weight.x);
+    return mix(top, bottom, weight.y);
+}
+)"));
+    }
+    return boxMipModule_;
+}
+
+void WebGPUBackend::generateSceneSpecularMipmaps(const JsString& id, double firstFace, double faceCount) {
+    const auto it = textures_.find(id);
+    if (it == textures_.end() || !it->second->mipmaps) return;
+    TextureRecord& tex = *it->second;
+    const JsString key = jsv::to_string(tex.gpuFormat) + u"|fsBoxMip";
+    Handle pipeline = 0;
+    for (const auto& [cached, candidate] : resamplePipelines_) {
+        if (cached == key) {
+            pipeline = candidate;
+            break;
+        }
+    }
+    if (!pipeline) {
+        // The box module holds the locked resample source plus fsBoxMip, so
+        // one module serves both stages, as the reference's module does.
+        RenderPipelineDescriptor descriptor;
+        descriptor.vertexModule = boxMipModule();
+        descriptor.vertexEntryPoint = u"vs";
+        descriptor.fragmentModule = boxMipModule();
+        descriptor.fragmentEntryPoint = u"fsBoxMip";
+        descriptor.targets.push_back(ColorTargetState{jsv::to_string(tex.gpuFormat), std::nullopt});
+        pipeline = device_.createRenderPipeline(descriptor);
+        resamplePipelines_.emplace_back(key, pipeline);
+    }
+    const bool ownsEncoder = commandEncoder_ == 0;
+    const Handle commandEncoder = ownsEncoder ? device_.createCommandEncoder() : commandEncoder_;
+    if (tex.sceneMipBindGroups.empty()) tex.sceneMipBindGroups.assign(size_t(6 * tex.mipLevels), 0);
+    const double faces = tex.cube ? faceCount : 1;
+    for (double offset = 0; offset < faces; ++offset) {
+        const double face = tex.cube ? std::fmod(firstFace + offset, 6.0) : 0.0;
+        for (double level = 1; level < tex.mipLevels; ++level) {
+            const size_t l = size_t(level);
+            const size_t index = size_t(face) * size_t(tex.mipLevels) + l;
+            Handle bindGroup = tex.sceneMipBindGroups[index];
+            if (!bindGroup) {
+                const Handle layout = device_.getBindGroupLayout(pipeline, 0);
+                const Handle source = tex.cube ? tex.mipFaceViews[index - 1] : tex.mipViews[l - 1];
+                bindGroup = device_.createBindGroup(layout, {BindGroupEntry{0, BindGroupEntry::Kind::TextureView, source}});
+                tex.sceneMipBindGroups[index] = bindGroup;
+            }
+            RenderPassDescriptor descriptor;
+            RenderPassColorAttachment color;
+            color.view = tex.cube ? tex.mipFaceViews[index] : tex.mipViews[l];
+            color.loadOp = u"clear";
+            color.storeOp = u"store";
+            descriptor.colorAttachments.push_back(color);
+            const Handle renderPass = device_.beginRenderPass(commandEncoder, descriptor);
+            device_.setPipeline(renderPass, pipeline);
+            device_.setBindGroup(renderPass, 0, bindGroup);
+            device_.draw(renderPass, 3, 1, 0, 0);
+            device_.end(renderPass);
+        }
+    }
+    if (ownsEncoder) {
+        const Handle commandBuffer = device_.finish(commandEncoder);
+        device_.submit({commandBuffer});
+    }
 }
 
 void WebGPUBackend::generateMipmaps(const std::vector<JsString>& ids) {

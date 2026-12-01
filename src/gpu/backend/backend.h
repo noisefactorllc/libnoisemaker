@@ -57,6 +57,10 @@ struct TextureRecord {
     bool isExternal = false;
     // generateMipmaps' bind group per level, made on first use.
     std::vector<Handle> mipBindGroups;
+    // A render-usage cube's per-face per-level views, face * mipLevels + level.
+    std::vector<Handle> mipFaceViews;
+    // generateSceneSpecularMipmaps' bind group per face level, same key.
+    std::vector<Handle> sceneMipBindGroups;
 };
 
 // What compileProgram keeps in this.programs.
@@ -115,7 +119,12 @@ public:
     void createTexture(const JsString& id, const Value& spec);
     void createTexture3D(const JsString& id, const Value& spec);
     void destroyTexture(const JsString& id);
-    void createCubeTexture(const JsString& id, const Value& size);
+    // createCubeTexture(id, { size, format = 'rgba8', mipmaps = false, usage }).
+    void createCubeTexture(const JsString& id, const Value& spec);
+    // generateSceneSpecularMipmaps(id, firstFace = 0, faceCount = 1): box
+    // filter the captured environment or probe mip chain over the cube faces
+    // [firstFace, firstFace + faceCount) mod 6, or the one 2D chain.
+    void generateSceneSpecularMipmaps(const JsString& id, double firstFace = 0, double faceCount = 1);
     void uploadDataTexture(const JsString& id, const std::vector<float>& data, const Value& width, const Value& height);
     // uploadCubeFace(id, face, { width, height, data }) with RGBA8 data.
     void uploadCubeFace(const JsString& id, const Value& face, const Value& width, const Value& height,
@@ -235,6 +244,10 @@ private:
     void copyBufferToTexture(const FrameState& state, const Value& outputId, const JsString& bufferName);
     Handle getBufferToTextureRenderPipeline(const Value& format);
     Handle getResamplePipeline(const Value& gpuFormat, const JsString& entryPoint);
+    // The reference's resample module gains the fsBoxMip fragment after the
+    // parity lock, so the specular mip path appends it on first use instead
+    // of changing the locked module source every stable program compiles.
+    Handle boxMipModule();
     void writeTextureRows(Handle texture, const std::vector<float>& data, const Value& width, const Value& height,
                           double bytesPerPixel);
     Handle encoder() const;
@@ -268,6 +281,7 @@ private:
     std::vector<std::shared_ptr<TextureRecord>> retiredDepthTextures_;
     std::vector<std::pair<JsString, Handle>> bufferToTexturePipelines_;
     Handle resampleModule_ = 0;
+    Handle boxMipModule_ = 0;
     std::vector<std::pair<JsString, Handle>> resamplePipelines_;
     UniformPacker packer_;
     // The armed retention window (backend._retainedPrograms): each retained
