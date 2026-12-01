@@ -330,7 +330,8 @@ std::shared_ptr<TextureRecord> WebGPUBackend::textureRecord(const JsString& id) 
 }
 
 void WebGPUBackend::createCubeTexture(const JsString& id, const Value& spec) {
-    const Value format = jsv::truthy(jsv::get(spec, u"format")) ? jsv::get(spec, u"format") : Value(u"rgba8");
+    const Value requestedFormat = jsv::get(spec, u"format");
+    const Value format = requestedFormat.is_undefined() ? Value(u"rgba8") : requestedFormat;
     const Value gpuFormat = resolveFormat(format);
     const Value size = jsv::get(spec, u"size");
     const double mipLevels = jsv::truthy(jsv::get(spec, u"mipmaps")) ? mipLevelCount(size, size) : 1;
@@ -1910,10 +1911,6 @@ void WebGPUBackend::copyTextureScaled(const JsString& srcId, const JsString& dst
     device_.release(dimsBuffer);
 }
 
-// The reference's resample module gains this fragment after the parity lock
-// (fsBoxMip does not exist at it), so the specular mip path appends the same
-// fragment text to the locked module source on first use. Stable programs
-// keep compiling the locked source.
 Handle WebGPUBackend::boxMipModule() {
     if (!boxMipModule_) {
         boxMipModule_ = device_.createShaderModule(runtimeShader(u"resample") + JsString(uR"(
@@ -1949,8 +1946,6 @@ void WebGPUBackend::generateSceneSpecularMipmaps(const JsString& id, double firs
         }
     }
     if (!pipeline) {
-        // The box module holds the locked resample source plus fsBoxMip, so
-        // one module serves both stages, as the reference's module does.
         RenderPipelineDescriptor descriptor;
         descriptor.vertexModule = boxMipModule();
         descriptor.vertexEntryPoint = u"vs";

@@ -244,9 +244,6 @@ private:
     void copyBufferToTexture(const FrameState& state, const Value& outputId, const JsString& bufferName);
     Handle getBufferToTextureRenderPipeline(const Value& format);
     Handle getResamplePipeline(const Value& gpuFormat, const JsString& entryPoint);
-    // The reference's resample module gains the fsBoxMip fragment after the
-    // parity lock, so the specular mip path appends it on first use instead
-    // of changing the locked module source every stable program compiles.
     Handle boxMipModule();
     void writeTextureRows(Handle texture, const std::vector<float>& data, const Value& width, const Value& height,
                           double bytesPerPixel);

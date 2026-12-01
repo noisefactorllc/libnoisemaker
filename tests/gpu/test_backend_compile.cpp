@@ -304,8 +304,8 @@ void test_compile_programs_preserves_accepted_programs_on_rollback_and_releases_
     NM_CHECK(released_a(device, firstModule));
 }
 
-// The sync range gives createCubeTexture a mipmaps option and, with the
-// render usage, one 2D view per face level (face * mipLevels + level).
+// createCubeTexture with mipmaps and the render usage creates one 2D view
+// per face level (face * mipLevels + level) and records the mip fields.
 void test_cube_mipmaps_create_the_face_views() {
     RecordingDevice device;
     WebGPUBackend backend(device);
@@ -365,7 +365,7 @@ void test_generate_scene_specular_mipmaps_filters_the_capture_per_face_level() {
         const Value kind = jsv::get(call, u"call");
         if (jsv::strict_equals(kind, Value(u"createShaderModule"))) {
             ++modules;
-            // The locked resample source plus the appended fsBoxMip fragment.
+            // The resample module source plus the appended fsBoxMip fragment.
             const JsString code = jsv::to_string(jsv::get(call, u"code"));
             NM_CHECK(code.find(u"fn fsBoxMip") != JsString::npos && code.find(u"fn vs") != JsString::npos);
         } else if (jsv::strict_equals(kind, Value(u"createRenderPipeline"))) {
@@ -475,6 +475,27 @@ void test_generate_scene_specular_mipmaps_skips_a_plain_cube_and_filters_a_2d_ch
     NM_CHECK(groupIndex == 3 && groups == 3 && passes == 3);
 }
 
+// The format default applies only when the property is undefined. A null
+// format stays null in the record and resolves to rgba8unorm.
+void test_cube_format_default_applies_only_to_undefined() {
+    RecordingDevice device;
+    WebGPUBackend backend(device);
+    backend.init();
+    device.takeLog();
+    Object noFormat;
+    noFormat.set(u"size", Value(8.0));
+    backend.createCubeTexture(u"unset", Value(std::move(noFormat)));
+    const auto* unset = backend.texture(u"unset");
+    NM_CHECK(unset && jsv::strict_equals(unset->format, Value(u"rgba8")) &&
+             jsv::strict_equals(unset->gpuFormat, Value(u"rgba8unorm")));
+    Object nullFormat;
+    nullFormat.set(u"size", Value(8.0));
+    nullFormat.set(u"format", Value::null());
+    backend.createCubeTexture(u"nulled", Value(std::move(nullFormat)));
+    const auto* nulled = backend.texture(u"nulled");
+    NM_CHECK(nulled && nulled->format.is_null() && jsv::strict_equals(nulled->gpuFormat, Value(u"rgba8unorm")));
+}
+
 }  // namespace
 
 int main() {
@@ -489,6 +510,7 @@ int main() {
     test_mrt_pipeline_is_built_for_its_actual_attachments();
     test_depth_eviction_waits_for_the_current_frame();
     test_cube_mipmaps_create_the_face_views();
+    test_cube_format_default_applies_only_to_undefined();
     test_generate_scene_specular_mipmaps_filters_the_capture_per_face_level();
     test_generate_scene_specular_mipmaps_skips_a_plain_cube_and_filters_a_2d_chain();
     std::printf("test_backend_compile: ok\n");
