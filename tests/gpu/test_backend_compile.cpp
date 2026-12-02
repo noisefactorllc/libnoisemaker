@@ -304,8 +304,8 @@ void test_compile_programs_preserves_accepted_programs_on_rollback_and_releases_
     NM_CHECK(released_a(device, firstModule));
 }
 
-// createCubeTexture with mipmaps and the render usage creates one 2D view
-// per face level (face * mipLevels + level) and records the mip fields.
+// The sync range gives createCubeTexture a mipmaps option and, with the
+// render usage, one 2D view per face level (face * mipLevels + level).
 void test_cube_mipmaps_create_the_face_views() {
     RecordingDevice device;
     WebGPUBackend backend(device);
@@ -365,7 +365,7 @@ void test_generate_scene_specular_mipmaps_filters_the_capture_per_face_level() {
         const Value kind = jsv::get(call, u"call");
         if (jsv::strict_equals(kind, Value(u"createShaderModule"))) {
             ++modules;
-            // The resample module source plus the appended fsBoxMip fragment.
+            // The locked resample source plus the appended fsBoxMip fragment.
             const JsString code = jsv::to_string(jsv::get(call, u"code"));
             NM_CHECK(code.find(u"fn fsBoxMip") != JsString::npos && code.find(u"fn vs") != JsString::npos);
         } else if (jsv::strict_equals(kind, Value(u"createRenderPipeline"))) {
