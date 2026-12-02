@@ -1911,50 +1911,11 @@ void WebGPUBackend::copyTextureScaled(const JsString& srcId, const JsString& dst
     device_.release(dimsBuffer);
 }
 
-Handle WebGPUBackend::boxMipModule() {
-    if (!boxMipModule_) {
-        boxMipModule_ = device_.createShaderModule(runtimeShader(u"resample") + JsString(uR"(
-@fragment
-fn fsBoxMip(f: FsParams) -> @location(0) vec4f {
-    let sourceSize = textureDimensions(src);
-    let targetSize = max(sourceSize / 2u, vec2u(1u));
-    let sourcePos = f.frag.xy * vec2f(sourceSize) / vec2f(targetSize) - vec2f(0.5);
-    let base = min(vec2u(floor(sourcePos)), sourceSize - vec2u(1u));
-    let next = min(base + vec2u(1u), sourceSize - vec2u(1u));
-    let weight = fract(sourcePos);
-    let top = mix(textureLoad(src, base, 0u),
-        textureLoad(src, vec2u(next.x, base.y), 0u), weight.x);
-    let bottom = mix(textureLoad(src, vec2u(base.x, next.y), 0u),
-        textureLoad(src, next, 0u), weight.x);
-    return mix(top, bottom, weight.y);
-}
-)"));
-    }
-    return boxMipModule_;
-}
-
 void WebGPUBackend::generateSceneSpecularMipmaps(const JsString& id, double firstFace, double faceCount) {
     const auto it = textures_.find(id);
     if (it == textures_.end() || !it->second->mipmaps) return;
     TextureRecord& tex = *it->second;
-    const JsString key = jsv::to_string(tex.gpuFormat) + u"|fsBoxMip";
-    Handle pipeline = 0;
-    for (const auto& [cached, candidate] : resamplePipelines_) {
-        if (cached == key) {
-            pipeline = candidate;
-            break;
-        }
-    }
-    if (!pipeline) {
-        RenderPipelineDescriptor descriptor;
-        descriptor.vertexModule = boxMipModule();
-        descriptor.vertexEntryPoint = u"vs";
-        descriptor.fragmentModule = boxMipModule();
-        descriptor.fragmentEntryPoint = u"fsBoxMip";
-        descriptor.targets.push_back(ColorTargetState{jsv::to_string(tex.gpuFormat), std::nullopt});
-        pipeline = device_.createRenderPipeline(descriptor);
-        resamplePipelines_.emplace_back(key, pipeline);
-    }
+    const Handle pipeline = getResamplePipeline(tex.gpuFormat, u"fsBoxMip");
     const bool ownsEncoder = commandEncoder_ == 0;
     const Handle commandEncoder = ownsEncoder ? device_.createCommandEncoder() : commandEncoder_;
     if (tex.sceneMipBindGroups.empty()) tex.sceneMipBindGroups.assign(size_t(6 * tex.mipLevels), 0);

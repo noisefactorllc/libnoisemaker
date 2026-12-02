@@ -496,11 +496,6 @@ void test_cube_format_default_applies_only_to_undefined() {
     NM_CHECK(nulled && nulled->format.is_null() && jsv::strict_equals(nulled->gpuFormat, Value(u"rgba8unorm")));
 }
 
-// compiledAsyncParams: each effect global's node-compiled value over the
-// global's default, keyed by param name, over the host's globalUniforms. A
-// node value wins over the host global; a nullish node value takes the
-// default, which also wins over an unrelated host global; a global without a
-// default stays absent when the node holds no value.
 void test_compiled_async_params_map_node_values_over_globals() {
     RecordingDevice device;
     WebGPUBackend backend(device);
@@ -519,8 +514,6 @@ void test_compiled_async_params_map_node_values_over_globals() {
     effectDef.set(u"globals", Value(std::move(globals)));
     const Value def(std::move(effectDef));
 
-    // A node's DSL argument wins over the host global, and a global the node
-    // does not name takes its default.
     Object nodeUniforms;
     nodeUniforms.set(u"density", Value(1.0));
     Object nodeA;
@@ -529,12 +522,10 @@ void test_compiled_async_params_map_node_values_over_globals() {
     NM_CHECK(jsv::strict_equals(jsv::member(compiledA, u"density"), Value(1.0)));
     NM_CHECK(jsv::strict_equals(jsv::member(compiledA, u"seed"), Value(1.0)));
 
-    // Without node uniforms the defaults win over the host global.
     const Value compiledB = pipeline.compiledAsyncParams(Value(Object{}), def);
     NM_CHECK(jsv::strict_equals(jsv::member(compiledB, u"density"), Value(0.5)));
     NM_CHECK(jsv::strict_equals(jsv::member(compiledB, u"seed"), Value(1.0)));
 
-    // A null node value is nullish: it takes the default too.
     Object nulledUniforms;
     nulledUniforms.set(u"density", Value::null());
     Object nodeC;
@@ -542,8 +533,6 @@ void test_compiled_async_params_map_node_values_over_globals() {
     const Value compiledC = pipeline.compiledAsyncParams(Value(std::move(nodeC)), def);
     NM_CHECK(jsv::strict_equals(jsv::member(compiledC, u"density"), Value(0.5)));
 
-    // A global without a default stays absent when the node holds no value,
-    // and the host's own globals still spread through.
     Object bareGlobals;
     Object bareSpec;
     bareSpec.set(u"uniform", Value(u"bare"));

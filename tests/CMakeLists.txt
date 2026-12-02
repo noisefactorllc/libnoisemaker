@@ -57,6 +57,10 @@ if(NM_BUILD_GPU)
     "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}" "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/nm_render_portable"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/gpu/nm_render_portable.cmake")
 
+  add_test(NAME nm_render_async_seed COMMAND "${CMAKE_COMMAND}" "-DNM_RENDER=$<TARGET_FILE:nm-render>"
+    "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}" "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/nm_render_async_seed"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/gpu/nm_render_async_seed.cmake")
+
   add_executable(test_context capi/test_context.c)
   target_link_libraries(test_context PRIVATE noisemaker)
   add_test(NAME test_context COMMAND test_context)

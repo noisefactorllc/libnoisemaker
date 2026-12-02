@@ -244,7 +244,6 @@ private:
     void copyBufferToTexture(const FrameState& state, const Value& outputId, const JsString& bufferName);
     Handle getBufferToTextureRenderPipeline(const Value& format);
     Handle getResamplePipeline(const Value& gpuFormat, const JsString& entryPoint);
-    Handle boxMipModule();
     void writeTextureRows(Handle texture, const std::vector<float>& data, const Value& width, const Value& height,
                           double bytesPerPixel);
     Handle encoder() const;
@@ -278,7 +277,6 @@ private:
     std::vector<std::shared_ptr<TextureRecord>> retiredDepthTextures_;
     std::vector<std::pair<JsString, Handle>> bufferToTexturePipelines_;
     Handle resampleModule_ = 0;
-    Handle boxMipModule_ = 0;
     std::vector<std::pair<JsString, Handle>> resamplePipelines_;
     UniformPacker packer_;
     // The armed retention window (backend._retainedPrograms): each retained
