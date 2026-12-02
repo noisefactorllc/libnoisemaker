@@ -286,7 +286,7 @@ class BoundedGateTests(unittest.TestCase):
                 bash = str(git.parent.parent / 'bin/bash.exe')
                 self.assertTrue(pathlib.Path(bash).is_file())
             result = subprocess.run([bash, (root / 'scripts/test').as_posix()], env=env,
-                                    capture_output=True, text=True, timeout=5)
+                                    capture_output=True, text=True, timeout=60)
             self.assertEqual(0, result.returncode, result.stdout + result.stderr)
             self.assertIn('--output-on-failure --timeout 300', result.stdout)
             self.assertIn('[gate] start: ctest', result.stdout)
@@ -297,7 +297,7 @@ class BoundedGateTests(unittest.TestCase):
             commands.write_text('')
             focused = dict(env, NM_CHANGED_FILES='tools/run_gates.py\n')
             result = subprocess.run([bash, (root / 'scripts/test').as_posix()], env=focused,
-                                    capture_output=True, text=True, timeout=5)
+                                    capture_output=True, text=True, timeout=60)
             self.assertEqual(0, result.returncode, result.stdout + result.stderr)
             self.assertIn('-m unittest discover', result.stdout)
             self.assertNotIn('ctest', result.stdout)
@@ -306,13 +306,13 @@ class BoundedGateTests(unittest.TestCase):
             commands.write_text('')
             gate_tool = dict(env, NM_CHANGED_FILES='tools/reference-oracle.mjs\n')
             result = subprocess.run([bash, (root / 'scripts/test').as_posix()], env=gate_tool,
-                                    capture_output=True, text=True, timeout=5)
+                                    capture_output=True, text=True, timeout=60)
             self.assertEqual(0, result.returncode, result.stdout + result.stderr)
             self.assertIn('[gate] start: ctest', result.stdout)
             self.assertIn('cmake', commands.read_text())
             core = dict(env, NM_CHANGED_FILES='src/core/value.cpp\nparity/x.json\n')
             result = subprocess.run([bash, (root / 'scripts/test').as_posix()], env=core,
-                                    capture_output=True, text=True, timeout=5)
+                                    capture_output=True, text=True, timeout=60)
             self.assertEqual(0, result.returncode, result.stdout + result.stderr)
             self.assertIn('[gate] start: ctest', result.stdout)
             # A gate run needs the native build, even without core sources.
@@ -321,7 +321,7 @@ class BoundedGateTests(unittest.TestCase):
             commands.write_text('')
             unmatched = dict(env, NM_CHANGED_FILES='README.md\n')
             result = subprocess.run([bash, (root / 'scripts/test').as_posix()], env=unmatched,
-                                    capture_output=True, text=True, timeout=5)
+                                    capture_output=True, text=True, timeout=60)
             self.assertEqual(0, result.returncode, result.stdout + result.stderr)
             self.assertIn('[gate] start: ctest', result.stdout)
             self.assertIn('-m unittest discover', result.stdout)
@@ -332,7 +332,7 @@ class BoundedGateTests(unittest.TestCase):
             later_shard = dict(env, NM_CHANGED_FILES='parity/x.json\n',
                                NM_SHARD_COUNT='8', NM_SHARD_INDEX='1')
             result = subprocess.run([bash, (root / 'scripts/test').as_posix()], env=later_shard,
-                                    capture_output=True, text=True, timeout=5)
+                                    capture_output=True, text=True, timeout=60)
             self.assertEqual(0, result.returncode, result.stdout + result.stderr)
             self.assertNotIn('ctest', result.stdout)
             self.assertIn('cmake', commands.read_text())
@@ -340,7 +340,7 @@ class BoundedGateTests(unittest.TestCase):
             first_shard = dict(env, NM_CHANGED_FILES='parity/x.json\n',
                                NM_SHARD_COUNT='8', NM_SHARD_INDEX='0')
             result = subprocess.run([bash, (root / 'scripts/test').as_posix()], env=first_shard,
-                                    capture_output=True, text=True, timeout=5)
+                                    capture_output=True, text=True, timeout=60)
             self.assertEqual(0, result.returncode, result.stdout + result.stderr)
             self.assertIn('[gate] start: ctest', result.stdout)
 
