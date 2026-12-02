@@ -263,6 +263,31 @@ void Pipeline::recompile(Value graph) {
 // which are host inputs (see the header).
 void Pipeline::initAsyncEffects() {}
 
+// The reference's _compiledAsyncParams(pass, effectDef). The host's
+// globalUniforms, with each effect global's node-compiled value over the
+// global's default: pass.uniforms holds the node's DSL arguments and globals
+// defaults at compile time, keyed by uniform name, and the node's own DSL
+// arguments must not be clobbered by an unrelated global.
+Value Pipeline::compiledAsyncParams(const Value& pass, const Value& effectDef) const {
+    Object params;
+    jsv::spread_into(params, globalUniforms_);
+    // effectDef.globals || {}.
+    const Value globals = jsv::get(effectDef, u"globals");
+    if (!jsv::truthy(globals) || !globals.is_object()) return Value(std::move(params));
+    // pass.uniforms?.[uniform] with uniform = spec.uniform || paramName, then
+    // ?? spec.default.
+    const Value passUniforms = jsv::get(pass, u"uniforms");
+    for (const auto& [paramName, spec] : jsv::entries(globals)) {
+        const Value uniform = jsv::get(spec, u"uniform");
+        const Value own = nullish(passUniforms)
+            ? Value()
+            : jsv::get_v(passUniforms, jsv::truthy(uniform) ? uniform : Value(paramName));
+        const Value value = orElse(own, jsv::get(spec, u"default"));
+        if (!value.is_undefined()) params.set(paramName, value);
+    }
+    return Value(std::move(params));
+}
+
 void Pipeline::initLifecycleEffects() {
     const Array* list = passes();
     if (!list) return;

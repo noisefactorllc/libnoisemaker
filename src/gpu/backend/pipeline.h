@@ -106,6 +106,16 @@ public:
     Value collectDefaultUniforms() const;
     double resolveDimension(const Value& spec, double screenSize, const Value& uniforms, double min = 1.0);
     void initAsyncEffects();
+    // _compiledAsyncParams(pass, effectDef): the host's globalUniforms, with
+    // each effect global's node-compiled value over the global's default.
+    // pass.uniforms holds the node's DSL arguments and globals defaults at
+    // compile time, keyed by uniform name; map them to param names.
+    // Node-compiled values win over globals: setUniform() keeps both in sync
+    // for uniforms the host sets, and a node's own DSL arguments must not be
+    // clobbered by an unrelated global. The host draw that runs this at the
+    // resize moment reads the globalUniforms as they stand there, before any
+    // step values are applied.
+    Value compiledAsyncParams(const Value& pass, const Value& effectDef) const;
     void initLifecycleEffects();
     // { pooling, allocations, sharedTextures, textures }
     Value getResourcePlan() const;

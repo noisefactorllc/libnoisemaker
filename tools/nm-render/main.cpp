@@ -832,9 +832,26 @@ std::vector<nm::JsString> apply_demo_step_values(be::Pipeline& pipeline, be::Web
     nm::ProgramState<> state(registry());
     state.from_dsl(nm::utf8_to_js(dslText));
     initialize_demo_controls(state, enums);
-    // The global uniforms when the page's resize draws the asyncInit
-    // overlays (initAsyncEffects), before any step values are applied.
-    const nm::Value initialGlobals = pipeline.globalUniforms();
+    // Each overlay node's initAsyncEffects params: the node's compiled params
+    // (_compiledAsyncParams) over the global uniforms as they stand here,
+    // before any step values are applied — the globals the page's resize
+    // draws the overlays (initAsyncEffects) from.
+    std::vector<std::pair<nm::JsString, nm::Value>> overlayParams;
+    if (passes && passes->is_array()) {
+        for (const nm::Value& pass : passes->as_array()) {
+            if (!pass.is_object()) continue;
+            const nm::Value key = nm::jsv::member(pass, u"effectKey");
+            const nm::Value node = nm::jsv::member(pass, u"nodeId");
+            if (!key.is_string() || key.as_string().empty() || !node.is_string() || node.as_string().empty()) continue;
+            if (!nm::asyncOverlayForEffect(key.as_string())) continue;
+            if (std::any_of(overlayParams.begin(), overlayParams.end(),
+                            [&](const auto& entry) { return entry.first == node.as_string(); })) {
+                continue;
+            }
+            overlayParams.emplace_back(node.as_string(),
+                                       pipeline.compiledAsyncParams(pass, registry().getEffectValue(key.as_string())));
+        }
+    }
     const auto apply = [&]() {
         pipeline.applyStepParameterValues(
             nm::Value(state.get_all_step_values()), [](const nm::JsString& key) { return registry().getEffectValue(key); },
@@ -944,13 +961,15 @@ std::vector<nm::JsString> apply_demo_step_values(be::Pipeline& pipeline, be::Web
     }
     if (media.size() != mediaCount) apply();
     // The asyncInit overlays. The page's resize draws each node's overlay
-    // (initAsyncEffects, _startAsyncInit) from the global uniforms, with
-    // automated values at their defaults, and records the scalar values it
-    // drew from. Applying the step values then calls checkAsyncRegen, which
-    // draws again from the step's values when one of its scalar parameters
-    // other than alpha differs from that record (automated values are
-    // skipped). The last draw's canvas is uploaded as <nodeId>_overlayTex
-    // with flipY true, at the pipeline's size.
+    // (initAsyncEffects, _startAsyncInit) from the node's compiled params
+    // (_compiledAsyncParams): the global uniforms with the node's compiled
+    // values over the effect's globals defaults, with automated values at
+    // their defaults, and records the scalar values it drew from. Applying
+    // the step values then calls checkAsyncRegen, which draws again from the
+    // step's values when one of its scalar parameters other than alpha
+    // differs from that record (automated values are skipped). The last
+    // draw's canvas is uploaded as <nodeId>_overlayTex with flipY true, at
+    // the pipeline's size.
     const nm::Value stepValues(state.get_all_step_values());
     std::vector<nm::JsString> seenNodes;
     if (passes && passes->is_array()) {
@@ -970,6 +989,9 @@ std::vector<nm::JsString> apply_demo_step_values(be::Pipeline& pipeline, be::Web
                 media.push_back(texId);
                 continue;
             }
+            // The node's compiled params over the resize moment's globals.
+            const nm::Value& compiled = std::find_if(overlayParams.begin(), overlayParams.end(),
+                [&](const auto& entry) { return entry.first == node.as_string(); })->second;
             const nm::Value globals = nm::jsv::member(registry().getEffectValue(key.as_string()), u"globals");
             const std::vector<nm::JsString> names = globals.is_object() ? globals.as_object().keys() : std::vector<nm::JsString>();
             // Neither undefined, null nor typeof "object".
@@ -984,10 +1006,10 @@ std::vector<nm::JsString> apply_demo_step_values(be::Pipeline& pipeline, be::Web
             // The scalar values the first draw records (drawParams[name] ?? drawParams[spec.uniform]).
             std::vector<std::pair<nm::JsString, nm::Value>> record;
             for (const nm::JsString& name : names) {
-                nm::Value value = drawn(initialGlobals, name);
+                nm::Value value = drawn(compiled, name);
                 if (value.is_undefined() || value.is_null()) {
                     const nm::Value uniform = nm::jsv::member(nm::jsv::member(globals, name), u"uniform");
-                    if (uniform.is_string()) value = drawn(initialGlobals, uniform.as_string());
+                    if (uniform.is_string()) value = drawn(compiled, uniform.as_string());
                 }
                 if (scalar(value)) record.emplace_back(name, value);
             }
@@ -1003,7 +1025,7 @@ std::vector<nm::JsString> apply_demo_step_values(be::Pipeline& pipeline, be::Web
                     if (cached == record.end() || !nm::jsv::strict_equals(cached->second, value)) changed = true;
                 }
             }
-            const nm::Value& params = changed ? values : initialGlobals;
+            const nm::Value& params = changed ? values : compiled;
             const nm::Value seed = drawn(params, u"seed");
             const nm::Value density = drawn(params, u"density");
             nm::StrokeCanvas canvas(int(pipeline.width()), int(pipeline.height()));
