@@ -41,6 +41,22 @@ int main() {
     expect_text(R"({"type":"Number","value":"ee"})", u"0.");
     expect_text(R"({"type":"Number","value":"1A.2E2"})", u"1a20");
     expect_text(R"({"type":"Number","value":"ABCDE1"})", u"abcd0");
+    expect_text(R"({"type":"Number","value":"\u00c4"})", u"\u00c4");
+    expect_text(R"({"type":"Number","value":"\u00c4e1"})", u"\u00e40");
+    expect_text(R"({"type":"Number","value":"\u0130e1"})", u"i\u03070");
+    expect_text(R"({"type":"Number","value":"\u0130e-1"})", u"i.\u0307");
+    expect_text(R"({"type":"Number","value":"\u03a3e1"})", u"\u03c30");
+    expect_text(R"({"type":"Number","value":"\u0391\u03a3 e1"})", u"\u03b1\u03c2 0");
+    expect_text(R"({"type":"Number","value":"\u0391\u03a3.e1"})", u"\u03b1\u03c30");
+    expect_text(R"({"type":"Number","value":"\ud801\udc00e1"})", JsString{char16_t(0xD801), char16_t(0xDC28), u'0'});
+    expect_text(R"({"type":"Number","value":"\ud801\udc00e-1"})", JsString{char16_t(0xD801), u'.', char16_t(0xDC28)});
+    {
+        libnoisemaker::Object node;
+        node.set(u"type", Value(u"Number"));
+        node.set(u"value", Value(JsString{char16_t(0xD800), u'e', u'1'}));
+        const Value res = libnoisemaker::format_let_expr(Value(std::move(node)));
+        NM_CHECK(res.is_string() && res.as_string() == JsString({char16_t(0xD800), u'0'}));
+    }
     expect_text(R"({"type":"Number","value":"1eInfinity"})", u".1");
     expect_text(R"({"type":"Number","value":"1.2.3e1"})", u"12");
     expect_text(R"({"type":"Number","value":"1.2.3e-1"})", u"0.12");

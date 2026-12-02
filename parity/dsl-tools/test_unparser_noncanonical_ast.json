@@ -396,6 +396,177 @@
           }
         ]
       }
+    },
+    {
+      "id": "number_unicode_no_exponent",
+      "op": "unparse",
+      "compiled": {
+        "searchNamespaces": [
+          "synth"
+        ],
+        "plans": [],
+        "vars": [
+          {
+            "name": "x",
+            "expr": {
+              "type": "Number",
+              "value": "Ä"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "number_unicode_latin_umlaut_exponent",
+      "op": "unparse",
+      "compiled": {
+        "searchNamespaces": [
+          "synth"
+        ],
+        "plans": [],
+        "vars": [
+          {
+            "name": "x",
+            "expr": {
+              "type": "Number",
+              "value": "Äe1"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "number_unicode_dotted_i_expanding_exponent",
+      "op": "unparse",
+      "compiled": {
+        "searchNamespaces": [
+          "synth"
+        ],
+        "plans": [],
+        "vars": [
+          {
+            "name": "x",
+            "expr": {
+              "type": "Number",
+              "value": "İe1"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "number_unicode_dotted_i_negative_exponent",
+      "op": "unparse",
+      "compiled": {
+        "searchNamespaces": [
+          "synth"
+        ],
+        "plans": [],
+        "vars": [
+          {
+            "name": "x",
+            "expr": {
+              "type": "Number",
+              "value": "İe-1"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "number_unicode_sigma_medial_exponent",
+      "op": "unparse",
+      "compiled": {
+        "searchNamespaces": [
+          "synth"
+        ],
+        "plans": [],
+        "vars": [
+          {
+            "name": "x",
+            "expr": {
+              "type": "Number",
+              "value": "Σe1"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "number_unicode_sigma_final_before_space_exponent",
+      "op": "unparse",
+      "compiled": {
+        "searchNamespaces": [
+          "synth"
+        ],
+        "plans": [],
+        "vars": [
+          {
+            "name": "x",
+            "expr": {
+              "type": "Number",
+              "value": "ΑΣ e1"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "number_unicode_sigma_ignorable_dot_before_exponent",
+      "op": "unparse",
+      "compiled": {
+        "searchNamespaces": [
+          "synth"
+        ],
+        "plans": [],
+        "vars": [
+          {
+            "name": "x",
+            "expr": {
+              "type": "Number",
+              "value": "ΑΣ.e1"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "number_unicode_supplementary_deseret_exponent",
+      "op": "unparse",
+      "compiled": {
+        "searchNamespaces": [
+          "synth"
+        ],
+        "plans": [],
+        "vars": [
+          {
+            "name": "x",
+            "expr": {
+              "type": "Number",
+              "value": "𐐀e1"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "number_unicode_supplementary_deseret_negative_exponent",
+      "op": "unparse",
+      "compiled": {
+        "searchNamespaces": [
+          "synth"
+        ],
+        "plans": [],
+        "vars": [
+          {
+            "name": "x",
+            "expr": {
+              "type": "Number",
+              "value": "𐐀e-1"
+            }
+          }
+        ]
+      }
     }
   ]
 }

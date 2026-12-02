@@ -1,4 +1,5 @@
 #include "core/edit/unparser.h"
+#include "core/js/js_unicode.h"
 #include "core/lang/enums.h"
 #include "core/value/json.h"
 #include "core/value/js_number.h"
@@ -444,8 +445,8 @@ JsString format_lossless_value(const Value& value) {
     if (value.is_number()) return format_lossless_number(value.as_number());
     JsString source = jsv::to_string(value);
     if (source.find_first_of(u"eE") == JsString::npos) return source;
-    // The reference lowercases the whole string before splitting on 'e'.
-    for (char16_t& c : source) if (c >= u'A' && c <= u'Z') c = char16_t(c + 32);
+    // The reference applies String.prototype.toLowerCase() to the whole string before splitting on 'e'.
+    source = js::toLowerCase(source);
     const size_t e = source.find(u'e');
     JsString coefficient = source.substr(0, e);
     // JavaScript split('e') uses only the first exponent field.
