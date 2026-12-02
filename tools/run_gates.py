@@ -64,14 +64,14 @@ def effective_cpus():
     """
     cgroup = pathlib.Path('/sys/fs/cgroup')
     try:
-        quota, period = (cgroup / 'cpu.max').read_text().split()[:2]
+        quota, period = (cgroup / 'cpu.max').read_text(encoding='utf-8').split()[:2]
         if quota != 'max' and int(quota) > 0 and int(period) > 0:
             return max(1.0, int(quota) / int(period))
     except (OSError, ValueError):
         pass
     try:
-        quota = int((cgroup / 'cpu/cpu.cfs_quota_us').read_text().strip())
-        period = int((cgroup / 'cpu/cpu.cfs_period_us').read_text().strip())
+        quota = int((cgroup / 'cpu/cpu.cfs_quota_us').read_text(encoding='utf-8').strip())
+        period = int((cgroup / 'cpu/cpu.cfs_period_us').read_text(encoding='utf-8').strip())
         if quota > 0 and period > 0:
             return max(1.0, quota / period)
     except (OSError, ValueError):
@@ -127,7 +127,7 @@ def fixture_ids(root, generator):
 
 def valid_receipt(path, expected):
     try:
-        return json.loads(path.read_text()) == expected
+        return json.loads(path.read_text(encoding='utf-8')) == expected
     except (OSError, ValueError):
         return False
 
@@ -213,7 +213,7 @@ def gate_plan(root, temporary):
             ('dsl-tools', 'cases', 'check_dsl_tools.mjs'),
             ('program-state', 'scenarios', 'check_program_state.mjs')):
         for suite in sorted((root / 'parity' / mode).glob('*.json')):
-            content = json.loads(suite.read_text())
+            content = json.loads(suite.read_text(encoding='utf-8'))
             if suite.name != 'fixtures.json':
                 plan.append({'group': mode, 'suite': suite, 'partition': None,
                              'command': ['node', 'parity/' + checker, str(suite)]})
@@ -228,10 +228,10 @@ def gate_plan(root, temporary):
             for index, selected in enumerate(groups):
                 directory = temporary / mode / str(index)
                 directory.mkdir(parents=True)
-                partitioned = json.loads(suite.read_text())
+                partitioned = json.loads(suite.read_text(encoding='utf-8'))
                 partitioned[key][0]['partition'] = {'index': index, 'count': PARTITIONS}
                 path = directory / suite.name
-                path.write_text(json.dumps(partitioned))
+                path.write_text(json.dumps(partitioned), encoding='utf-8')
                 plan.append({'group': mode, 'suite': path, 'partition': index,
                              'fixture_ids': selected, 'receipt': directory / 'fixtures-read.json',
                              'command': ['node', 'parity/' + checker, str(path)]})
@@ -264,7 +264,7 @@ def gate_row(row, seconds, receipts, head):
     if path is not None:
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(expected))
+            path.write_text(json.dumps(expected), encoding='utf-8')
         except OSError as error:
             print(f'[gate] receipt not retained: {error}', file=sys.stderr)
     return 0

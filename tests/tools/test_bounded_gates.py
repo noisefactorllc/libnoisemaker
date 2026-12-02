@@ -1,6 +1,7 @@
 import collections
 import importlib.util
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -354,6 +355,72 @@ class BoundedGateTests(unittest.TestCase):
                     self.assertFalse(runner.valid_receipt(receipt, ['a', 'b']))
             receipt.write_text('["a", "b"]')
             self.assertTrue(runner.valid_receipt(receipt, ['a', 'b']))
+
+    def test_gate_plan_and_receipts_read_utf8_supplementary_fixtures_under_non_utf8_locale(self):
+        utf8_deseret = '\U00010400'.encode('utf-8')
+        self.assertEqual(b'\xf0\x90\x90\x80', utf8_deseret)
+        real_suite = ROOT / 'parity' / 'dsl-tools' / 'test_unparser_noncanonical_ast.json'
+        self.assertIn(utf8_deseret, real_suite.read_bytes())
+        with tempfile.TemporaryDirectory() as directory:
+            temp = pathlib.Path(directory)
+            fake_root = temp / 'repo'
+            (fake_root / 'parity' / 'dsl-tools').mkdir(parents=True)
+            (fake_root / 'parity' / 'program-state').mkdir(parents=True)
+            (fake_root / 'parity' / 'programs').mkdir(parents=True)
+            (fake_root / 'fixtures').mkdir(parents=True)
+            for idx in range(2):
+                (fake_root / 'parity' / 'programs' / f'p{idx}.dsl').write_text(
+                    'search synth\nnoise().write(o0)\nrender(o0)\n', encoding='utf-8')
+            (fake_root / 'fixtures' / 'sample.dsl').write_text(
+                'search synth\nnoise().write(o0)\nrender(o0)\n', encoding='utf-8')
+            # Raw UTF-8 supplementary character U+10400 (bytes F0 90 90 80):
+            # byte 0x90 is invalid under Windows cp1252 and 0xF0 is invalid under POSIX C/ASCII.
+            utf8_suite = fake_root / 'parity' / 'dsl-tools' / 'utf8_supplementary.json'
+            utf8_suite.write_text(
+                '{"cases":[{"name":"deseret","value":"\U00010400e1"}]}\n', encoding='utf-8')
+            fixtures_suite = fake_root / 'parity' / 'dsl-tools' / 'fixtures.json'
+            fixtures_suite.write_text(
+                '{"cases":[{"generate":"fixtures","dirs":["fixtures"],"note":"\U00010400"}]}\n',
+                encoding='utf-8')
+            receipt = temp / 'receipt.json'
+            receipt.write_text('["\U00010400"]', encoding='utf-8')
+            for path in (utf8_suite, fixtures_suite, receipt):
+                self.assertIn(utf8_deseret, path.read_bytes())
+
+            probe = '\n'.join([
+                'import importlib.util, json, locale, pathlib, sys',
+                'assert not sys.flags.utf8_mode',
+                'preferred = locale.getpreferredencoding(False).lower().replace("_", "-")',
+                'assert preferred not in ("utf-8", "utf8", "cp65001"), '
+                'f"expected non-UTF-8 encoding control, got {preferred}"',
+                f'utf8_suite = pathlib.Path({str(utf8_suite)!r})',
+                'try:',
+                '    utf8_suite.read_text()',
+                'except UnicodeDecodeError:',
+                '    pass',
+                'else:',
+                '    raise AssertionError("control failed: default read_text decoded raw UTF-8 U+10400")',
+                f'spec = importlib.util.spec_from_file_location("run_gates", {str(RUNNER)!r})',
+                'runner = importlib.util.module_from_spec(spec)',
+                'spec.loader.exec_module(runner)',
+                f'plan = runner.gate_plan(pathlib.Path({str(fake_root)!r}), pathlib.Path({str(temp / "tmp1")!r}))',
+                'assert any(r.get("suite") and r["suite"].name == "utf8_supplementary.json" for r in plan)',
+                'part_rows = [r for r in plan if r.get("partition") is not None]',
+                'assert part_rows and json.loads(part_rows[0]["suite"].read_text(encoding="utf-8"))["cases"][0]["note"] == "\\U00010400"',
+                f'real_plan = runner.gate_plan(pathlib.Path({str(ROOT)!r}), pathlib.Path({str(temp / "tmp2")!r}))',
+                'assert any(r.get("suite") and r["suite"].name == "test_unparser_noncanonical_ast.json" for r in real_plan)',
+                f'assert runner.valid_receipt(pathlib.Path({str(receipt)!r}), ["\\U00010400"])',
+                'row = {"group": "gate", "partition": None, "command": [sys.executable, "-c", "pass"]}',
+                f'receipts = pathlib.Path({str(temp / "receipts")!r})',
+                'head = "head-\\U00010400"',
+                'assert runner.gate_row(row, 30, receipts, head) == 0',
+                'assert runner.valid_receipt(runner.receipt_path(receipts, row, head), runner.receipt_body(row, head))',
+            ])
+            env = dict(os.environ, LC_ALL='C', LANG='C', PYTHONUTF8='0', PYTHONCOERCECLOCALE='0')
+            result = subprocess.run([sys.executable, '-X', 'utf8=0', '-c', probe],
+                                    env=env, capture_output=True, text=True,
+                                    encoding='utf-8', errors='replace', timeout=30)
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
 
 
 if __name__ == '__main__':
