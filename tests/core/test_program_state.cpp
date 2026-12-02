@@ -1,5 +1,6 @@
 #include "core/edit/program_state/program_state.h"
 
+#include <cmath>
 #include <cstdio>
 #include <stdexcept>
 #include <vector>
@@ -57,12 +58,63 @@ void test_runtime_error_does_not_stop_dispatch() {
     check(error_logs == 1, "runtime error is logged once");
 }
 
+void test_validate_value_negative_zero_and_unicode_hex() {
+    libnoisemaker::EffectRegistry registry;
+    registry.loadEmbedded();
+    libnoisemaker::ProgramState<> state(registry);
+
+    state.from_dsl(u"search synth\nsolid().write(o0)\nrender(o0)\n");
+    state.set_value(u"step_0", u"color",
+                    libnoisemaker::Value(libnoisemaker::Array{
+                        libnoisemaker::Value(u"-0"),
+                        libnoisemaker::Value(0.5),
+                        libnoisemaker::Value(u"-0.0"),
+                    }));
+    const libnoisemaker::Value colorVal = state.get_value(u"step_0", u"color");
+    check(colorVal.is_array() && colorVal.as_array().size() == 3, "color array validated to length 3");
+    if (colorVal.is_array() && colorVal.as_array().size() == 3) {
+        const double c0 = colorVal.as_array()[0].as_number();
+        const double c1 = colorVal.as_array()[1].as_number();
+        const double c2 = colorVal.as_array()[2].as_number();
+        check(c0 == 0.0 && !std::signbit(c0), "color component \"-0\" normalizes to +0");
+        check(c1 == 0.5, "color component 0.5 preserved");
+        check(c2 == 0.0 && !std::signbit(c2), "color component \"-0.0\" normalizes to +0");
+    }
+
+    state.set_value(u"step_0", u"color", libnoisemaker::Value(u"#\u00a0f\u00a0f\u00a0f"));
+    const libnoisemaker::Value hexVal = state.get_value(u"step_0", u"color");
+    check(hexVal.is_array() && hexVal.as_array().size() == 3, "unicode-whitespace hex color validated to length 3");
+    if (hexVal.is_array() && hexVal.as_array().size() == 3) {
+        const double expected = 15.0 / 255.0;
+        for (std::size_t i = 0; i < 3; ++i) {
+            const double ch = hexVal.as_array()[i].as_number();
+            check(std::isfinite(ch) && std::abs(ch - expected) < 1e-12, "hex channel skips NBSP and parses 0xf/255");
+        }
+    }
+
+    state.from_dsl(u"search synth\nmedia().write(o0)\nrender(o0)\n");
+    state.set_value(u"step_0", u"imageSize",
+                    libnoisemaker::Value(libnoisemaker::Array{
+                        libnoisemaker::Value(u"-0"),
+                        libnoisemaker::Value(-0.0),
+                    }));
+    const libnoisemaker::Value vec2Val = state.get_value(u"step_0", u"imageSize");
+    check(vec2Val.is_array() && vec2Val.as_array().size() == 2, "vec2 array validated to length 2");
+    if (vec2Val.is_array() && vec2Val.as_array().size() == 2) {
+        const double v0 = vec2Val.as_array()[0].as_number();
+        const double v1 = vec2Val.as_array()[1].as_number();
+        check(v0 == 0.0 && !std::signbit(v0), "vec2 component \"-0\" normalizes to +0");
+        check(v1 == 0.0 && !std::signbit(v1), "vec2 component -0.0 normalizes to +0");
+    }
+}
+
 }  // namespace
 
 int main() {
     test_reassigned_callback_registers_twice();
     test_once_registration_can_be_removed_by_id();
     test_runtime_error_does_not_stop_dispatch();
+    test_validate_value_negative_zero_and_unicode_hex();
     if (failures) return 1;
     std::puts("PASS: ProgramState event listeners");
     return 0;

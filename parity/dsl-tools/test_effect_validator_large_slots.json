@@ -1,0 +1,191 @@
+{
+  "profile": "host",
+  "setup": [],
+  "cases": [
+    {
+      "id": "array_distinct",
+      "op": "validateEffectDefinition",
+      "definition": {
+        "name": "Validator Probe",
+        "namespace": "synth",
+        "func": "validatorProbe",
+        "globals": {},
+        "passes": [
+          {
+            "program": "p",
+            "inputs": {},
+            "outputs": {
+              "o": "outputTex"
+            }
+          }
+        ],
+        "uniformLayout": [
+          {
+            "name": "a",
+            "slot": 2147483647,
+            "components": "x"
+          },
+          {
+            "name": "b",
+            "slot": 2147483648,
+            "components": "x"
+          }
+        ],
+        "uniformLayouts": {
+          "alt": {
+            "amount": {
+              "slot": 0,
+              "components": "x"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "object_distinct",
+      "op": "validateEffectDefinition",
+      "definition": {
+        "name": "Validator Probe",
+        "namespace": "synth",
+        "func": "validatorProbe",
+        "globals": {},
+        "passes": [
+          {
+            "program": "p",
+            "inputs": {},
+            "outputs": {
+              "o": "outputTex"
+            }
+          }
+        ],
+        "uniformLayout": {
+          "a": {
+            "slot": 4294967296,
+            "components": "x"
+          },
+          "b": {
+            "slot": 4294967297,
+            "components": "x"
+          }
+        },
+        "uniformLayouts": {
+          "alt": {
+            "amount": {
+              "slot": 0,
+              "components": "x"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "array_duplicate",
+      "op": "validateEffectDefinition",
+      "definition": {
+        "name": "Validator Probe",
+        "namespace": "synth",
+        "func": "validatorProbe",
+        "globals": {},
+        "passes": [
+          {
+            "program": "p",
+            "inputs": {},
+            "outputs": {
+              "o": "outputTex"
+            }
+          }
+        ],
+        "uniformLayout": [
+          {
+            "name": "a",
+            "slot": 3000000000,
+            "components": "x"
+          },
+          {
+            "name": "b",
+            "slot": 3000000000,
+            "components": "x"
+          }
+        ],
+        "uniformLayouts": {
+          "alt": {
+            "amount": {
+              "slot": 0,
+              "components": "x"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "object_overlap",
+      "op": "validateEffectDefinition",
+      "definition": {
+        "name": "Validator Probe",
+        "namespace": "synth",
+        "func": "validatorProbe",
+        "globals": {},
+        "passes": [
+          {
+            "program": "p",
+            "inputs": {},
+            "outputs": {
+              "o": "outputTex"
+            }
+          }
+        ],
+        "uniformLayout": {
+          "a": {
+            "slot": 2147483648,
+            "components": "x"
+          },
+          "b": {
+            "slot": 2147483648,
+            "components": "xy"
+          }
+        },
+        "uniformLayouts": {
+          "alt": {
+            "amount": {
+              "slot": 0,
+              "components": "x"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "named_array_distinct",
+      "op": "validateEffectDefinition",
+      "definition": {
+        "name": "Validator Probe",
+        "namespace": "synth",
+        "func": "validatorProbe",
+        "globals": {},
+        "passes": [
+          {
+            "program": "p",
+            "inputs": {},
+            "outputs": {
+              "o": "outputTex"
+            }
+          }
+        ],
+        "uniformLayouts": {
+          "alt": [
+            {
+              "name": "a",
+              "slot": 9007199254740992,
+              "components": "x"
+            },
+            {
+              "name": "b",
+              "slot": 9007199254740994,
+              "components": "x"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

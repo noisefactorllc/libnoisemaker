@@ -79,15 +79,7 @@ double number(const Value& value) {
         case Value::Kind::Null: return 0;
         case Value::Kind::Bool: return value.as_bool() ? 1 : 0;
         case Value::Kind::Number: return value.as_number();
-        default: {
-            const std::string raw = js_to_utf8(text(value));
-            const char* begin = raw.c_str();
-            char* end = nullptr;
-            const double parsed = std::strtod(begin, &end);
-            if (begin == end) return raw.empty() ? 0 : std::numeric_limits<double>::quiet_NaN();
-            while (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n') ++end;
-            return *end == '\0' ? parsed : std::numeric_limits<double>::quiet_NaN();
-        }
+        default: return js::stringToNumber(text(value));
     }
 }
 

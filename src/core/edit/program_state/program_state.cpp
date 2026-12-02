@@ -77,10 +77,8 @@ Value validate_value(Value value, const Value& spec) {
         Array rgb;
         const JsString& hex = value.as_string();
         for (std::size_t i : {std::size_t(1), std::size_t(3), std::size_t(5)}) {
-            const std::string part = i >= hex.size() ? std::string() : js_to_utf8(hex.substr(i, 2));
-            char* end = nullptr;
-            const long parsed = std::strtol(part.c_str(), &end, 16);
-            rgb.emplace_back(end == part.c_str() ? std::numeric_limits<double>::quiet_NaN() : parsed / 255.0);
+            const JsString part = i >= hex.size() ? JsString() : hex.substr(i, 2);
+            rgb.emplace_back(parse_js_int_value(Value(part), 16) / 255.0);
         }
         return Value(std::move(rgb));
     }
@@ -93,7 +91,7 @@ Value validate_value(Value value, const Value& spec) {
     for (const Value& component : value.as_array()) {
         if (static_cast<int>(result.size()) >= count) break;
         const double number = parse_js_float_value(component);
-        result.emplace_back(std::isnan(number) ? 0.0 : number);
+        result.emplace_back(std::isnan(number) || number == 0.0 ? 0.0 : number);
     }
     return Value(std::move(result));
 }

@@ -1908,7 +1908,8 @@ void Validator::resolveBooleanArg(const ParamDef& def, const JsValue& node, cons
         return;
     }
     if (t == NodeKind::Number) {
-        args.insert(argKey, node.toObject().value(JsText(u"value")).toDouble() != 0.0);
+        const JsValue val = node.toObject().value(JsText(u"value"));
+        args.insert(argKey, !val.isDouble() || val.toDouble() != 0.0);
         return;
     }
     // `() => expr`: retain the function property for raw ProgramState values.

@@ -80,7 +80,7 @@ add_library(noisemaker_core_internal INTERFACE)
 target_include_directories(noisemaker_core_internal INTERFACE ${PROJECT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(noisemaker_core_internal INTERFACE noisemaker_core_impl)
 
-foreach(name test_value test_json test_js_number test_js_syntax test_catalog test_error_formatter test_lexer test_parser test_registry test_validator test_effect_validator test_expander test_resources test_program_state)
+foreach(name test_value test_json test_js_number test_js_syntax test_catalog test_error_formatter test_lexer test_parser test_registry test_validator test_effect_validator test_expander test_resources test_program_state test_unparser)
   add_executable(${name} core/${name}.cpp)
   target_link_libraries(${name} PRIVATE noisemaker_core_internal)
   target_include_directories(${name} PRIVATE ${PROJECT_BINARY_DIR}/generated)

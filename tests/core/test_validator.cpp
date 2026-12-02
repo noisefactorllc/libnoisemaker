@@ -29,6 +29,7 @@
 #include "core/value/json.h"
 
 
+#include <cmath>
 #include <cstdio>
 #include <iterator>
 #include <stdexcept>
@@ -934,6 +935,71 @@ int main() {
         const JsObject overriddenArgs = overridden.value(u"plans").toArray().at(0).toObject().value(u"chain").toArray().at(1).toObject().value(u"args").toObject();
         check(overriddenArgs.value(u"r").toDouble() == 1 && overriddenArgs.value(u"g").toDouble() == 0.8 && overriddenArgs.value(u"b").toDouble() == 0,
               "an explicit keyword clamps its own RGB slot while splatted slots retain source values");
+    }
+
+    // Overflowing numeric literals parse as Infinity and match reference validation semantics
+    {
+        const libnoisemaker::JsText big(std::u16string(u"1") + std::u16string(309, u'0'));
+
+        const libnoisemaker::JsObject clampOut = validateSrc(
+            libnoisemaker::JsText(u"search synth\nnoise(speed: ") + big + libnoisemaker::JsText(u").write(o0)\nrender(o0)\n"));
+        check(args(clampOut, 0, 0).value(libnoisemaker::JsText(u"speed")).toDouble() == 100.0,
+              "overflowing literal clamps speed to max 100");
+
+        const libnoisemaker::JsObject divOut = validateSrc(
+            libnoisemaker::JsText(u"search synth\nnoise(speed: 1 / ") + big + libnoisemaker::JsText(u").write(o0)\nrender(o0)\n"));
+        check(args(divOut, 0, 0).value(libnoisemaker::JsText(u"speed")).toDouble() == 0.0,
+              "1 / overflowing literal folds to 0 instead of clamping Infinity to 100");
+
+        const libnoisemaker::JsObject mulOut = validateSrc(
+            libnoisemaker::JsText(u"search synth\nnoise(speed: ") + big + libnoisemaker::JsText(u" * 0).write(o0)\nrender(o0)\n"));
+        check(std::isnan(args(mulOut, 0, 0).value(libnoisemaker::JsText(u"speed")).toDouble()),
+              "overflowing literal * 0 produces NaN");
+
+        const libnoisemaker::JsObject boolOut = validateSrc(
+            libnoisemaker::JsText(u"search synth\nnoise(wrap: ") + big + libnoisemaker::JsText(u").write(o0)\nrender(o0)\n"));
+        check(args(boolOut, 0, 0).value(libnoisemaker::JsText(u"wrap")).toBool(false) == true,
+              "overflowing literal coerces to boolean true");
+
+        const libnoisemaker::JsObject midiOut = validateSrc(
+            libnoisemaker::JsText(u"search synth\nnoise(speed: midi(channel: 1, sensitivity: ") + big + libnoisemaker::JsText(u")).write(o0)\nrender(o0)\n"));
+        const libnoisemaker::JsObject midiObj = args(midiOut, 0, 0).value(libnoisemaker::JsText(u"speed")).toObject();
+        check(midiObj.value(libnoisemaker::JsText(u"sensitivity")).toDouble() == 1.0,
+              "midi(channel: 1, sensitivity: overflowing literal) clamps to 1");
+
+        const libnoisemaker::JsObject audioOut = validateSrc(
+            libnoisemaker::JsText(u"search synth\nnoise(speed: audio(band: ") + big + libnoisemaker::JsText(u")).write(o0)\nrender(o0)\n"));
+        const libnoisemaker::JsObject audioObj = args(audioOut, 0, 0).value(libnoisemaker::JsText(u"speed")).toObject();
+        check(!audioObj.contains(libnoisemaker::JsText(u"band"))
+                  && audioObj.value(libnoisemaker::JsText(u"_invalid")).toBool(false)
+                  && anyDiagCode(audioOut, libnoisemaker::JsText(u"S002")),
+              "audio(band: overflowing literal) emits S002 and omits band instead of accepting 0");
+    }
+
+    // Let-bound non-finite numbers become null after JSON clone and satisfy `node.value !== 0` (true) on booleans
+    {
+        for (const char* expr : {"0 / 0", "1 / 0", "-1 / 0"}) {
+            const libnoisemaker::JsText exprText = libnoisemaker::JsText::fromUtf8(expr);
+            const libnoisemaker::JsObject starterOut = validateSrc(
+                libnoisemaker::JsText(u"search classicNoisedeck\nlet b = ") + exprText
+                + libnoisemaker::JsText(u"\ncaustic(wrap: b).write(o0)\nrender(o0)\n"));
+            check(args(starterOut, 0, 0).value(libnoisemaker::JsText(u"wrap")).toBool(false) == true,
+                  "let-bound non-finite number evaluates to true on starter boolean param");
+
+            const libnoisemaker::JsObject filterOut = validateSrc(
+                libnoisemaker::JsText(u"search synth, classicNoisedeck\nlet b = ") + exprText
+                + libnoisemaker::JsText(u"\nnoise().colorLab(invert: b).write(o0)\nrender(o0)\n"));
+            check(args(filterOut, 0, 1).value(libnoisemaker::JsText(u"invert")).toBool(false) == true,
+                  "let-bound non-finite number evaluates to true on filter boolean param");
+        }
+        const libnoisemaker::JsObject zeroStarter = validateSrc(
+            libnoisemaker::JsText(u"search classicNoisedeck\nlet b = 0\ncaustic(wrap: b).write(o0)\nrender(o0)\n"));
+        check(args(zeroStarter, 0, 0).value(libnoisemaker::JsText(u"wrap")).toBool(true) == false,
+              "let-bound 0 evaluates to false on starter boolean param");
+        const libnoisemaker::JsObject negZeroFilter = validateSrc(
+            libnoisemaker::JsText(u"search synth, classicNoisedeck\nlet b = -0\nnoise().colorLab(invert: b).write(o0)\nrender(o0)\n"));
+        check(args(negZeroFilter, 0, 1).value(libnoisemaker::JsText(u"invert")).toBool(true) == false,
+              "let-bound -0 evaluates to false on filter boolean param");
     }
 
     if (g_failures == 0) {

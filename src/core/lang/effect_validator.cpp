@@ -390,15 +390,8 @@ void validateDimSpec(const JsValue& spec, Errors& errors, const std::string& lab
                 if (!(c >= u'0' && c <= u'9') && c != u'.') { percentPattern = false; break; }
             }
             if (percentPattern) {
-                // parseFloat(s) stops at the '%'; the head matched ^[\d.]+$, so
-                // parseFloat parses the longest numeric prefix of the head
-                // (e.g. "0.5.3%" -> 0.5, NaN cases can't occur here).
-                double percent = 0;
-                bool ok = false;
-                for (int cut = head.size(); cut > 0 && !ok; --cut) {
-                    percent = head.left(cut).toDouble(&ok);
-                }
-                if (!ok || !std::isfinite(percent) || percent <= 0) {
+                const double percent = js::parseFloat(s);
+                if (!std::isfinite(percent) || percent <= 0) {
                     errors.push_back(label + ": invalid percentage '" + toStd(s) + "'");
                 }
                 return;
@@ -523,7 +516,7 @@ void validateLayoutEntry(const JsObject& entry, Errors& errors, const std::strin
 // A normalized slot/components claim used by checkLayoutConflicts.
 struct SlotClaim {
     JsValue name;
-    int slot = 0;
+    double slot = 0;
     JsText components;
 };
 
@@ -566,7 +559,7 @@ void validateUniformLayout(const JsValue& layout, Errors& errors, const std::str
                 if (isJsInteger(slot)) {
                     SlotClaim claim;
                     claim.name = obj.value(JsText(u"name"));
-                    claim.slot = static_cast<int>(slot.toDouble());
+                    claim.slot = slot.toDouble();
                     claim.components = obj.value(JsText(u"components")).toString();
                     entries.push_back(claim);
                 }
@@ -682,7 +675,7 @@ void validateUniformLayout(const JsValue& layout, Errors& errors, const std::str
         if (isJsInteger(slot)) {
             SlotClaim claim;
             claim.name = it.key();
-            claim.slot = static_cast<int>(slot.toDouble());
+            claim.slot = slot.toDouble();
             claim.components = it.value().toObject().value(JsText(u"components")).toString();
             entries.push_back(claim);
         }

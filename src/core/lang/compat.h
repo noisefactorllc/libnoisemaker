@@ -4,10 +4,9 @@
 // public core's JsString, Value, Object and Array, with no Qt dependency.
 #include "core/js/text.h"
 #include "core/value/value.h"
+#include "core/value/js_number.h"
 #include "core/value/js_string.h"
-#include "core/value/parse_double.h"
 #include <algorithm>
-#include <charconv>
 #include <cstdlib>
 #include <initializer_list>
 #include <string>
@@ -33,10 +32,7 @@ public:
     bool isEmpty() const { return empty(); }
     LangString mid(std::ptrdiff_t start, std::ptrdiff_t length = -1) const { return LangString(js::JsText::mid(start, length)); }
     double toDouble() const {
-        const std::string ascii = js_to_utf8(*this);
-        double value = 0;
-        const auto result = parse_double(ascii.data(), ascii.data() + ascii.size(), value);
-        return result.ec == std::errc() ? value : 0;
+        return js::parseFloat(*this);
     }
     std::string toStdString() const { return js_to_utf8(*this); }
     LangString format_args(std::initializer_list<JsString> args) const {
