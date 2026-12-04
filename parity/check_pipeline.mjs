@@ -144,7 +144,9 @@ graphs.forEach(({ file, graph }, index) => {
     { op: 'create', graph, options: { texturePooling: true } },
     { op: 'init', width: w0, height: h0 },
     { op: 'resize', width: w1, height: h1 },
+    { op: 'compilePrograms', graph: other },
     { op: 'recompile', graph: other },
+    { op: 'compilePrograms', graph },
     { op: 'recompile', graph },
     { op: 'render', time: 0.75 }
   ], true)

@@ -168,12 +168,28 @@ for await (const line of lines) {
       case 'init': await pipeline.init(op.width, op.height); break
       case 'resize': pipeline.resize(op.width, op.height); break
       case 'recompile': {
-        pipeline.graph = decodeGraph(op.graph)
-        pipeline.createSurfaces()
-        const defaultUniforms = pipeline.collectDefaultUniforms()
-        pipeline.recreateTextures(defaultUniforms)
-        pipeline.initAsyncEffects()
-        pipeline.initLifecycleEffects()
+        // The steps of compiler.js swapGraph() once compileGraphFor() has
+        // the graph: snapshot what the current graph owns, the swap's
+        // allocation steps, then the reclaim — with the previously accepted
+        // graph restored when a step refuses, and the error propagated to
+        // this op's error record.
+        const previousTextureIds = typeof pipeline.collectGraphTextureIds === 'function'
+          ? pipeline.collectGraphTextureIds() : null
+        const previousGraph = pipeline.graph
+        try {
+          pipeline.graph = decodeGraph(op.graph)
+          pipeline.resetSceneVolumeAtlasWarnings?.()
+          pipeline.createSurfaces()
+          const defaultUniforms = pipeline.collectDefaultUniforms()
+          pipeline.recreateTextures(defaultUniforms)
+          pipeline.initAsyncEffects()
+          pipeline.initLifecycleEffects()
+          pipeline.pruneReplacedResources?.(previousTextureIds)
+          pipeline.pruneUnreferencedPrograms?.(pipeline.graph)
+        } catch (err) {
+          pipeline.graph = previousGraph
+          throw err
+        }
         break
       }
       case 'compilePrograms':

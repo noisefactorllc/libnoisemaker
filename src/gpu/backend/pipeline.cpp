@@ -58,6 +58,12 @@ bool isMeshTextureName(const JsString& name) {
     const JsString rest = name.substr(i + 1);
     return rest == u"positions" || rest == u"normals" || rest == u"uvs";
 }
+
+// /^mesh[0-7]$/
+bool isMeshSurfaceName(const JsString& name) {
+    return name.size() == 5 && startsWith(name, u"mesh") && name[4] >= u'0' && name[4] <= u'7';
+}
+
 // /^vol[0-7]$/
 bool isVolumeSurface(const JsString& name) {
     return name.size() == 4 && startsWith(name, u"vol") && name[3] >= u'0' && name[3] <= u'7';
@@ -239,6 +245,107 @@ Value Pipeline::resolveProgramSpec(const Value& pass, const Value* graph) const 
         ? jsv::member(programs, jsv::to_property_key(jsv::get(pass, u"program"))) : Value();
 }
 
+// collectGraphTextureIds(): the backend texture ids the current graph layout
+// owns: graph texture ids and the surface textures of every entry in
+// surfaces. Pooling members alias ids that are themselves graph texture ids,
+// so alias targets need no separate collection.
+std::vector<JsString> Pipeline::collectGraphTextureIds() const {
+    std::vector<JsString> ids;
+    if (const Object* specs = textures()) {
+        for (const JsString& texId : specs->keys()) ids.push_back(texId);
+    }
+    for (const auto& entry : surfaces_) {
+        const Surface& surface = entry.second;
+        for (const std::optional<JsString>* id : {&surface.read, &surface.write}) {
+            if (*id) ids.push_back(**id);
+        }
+        if (surface.mesh) {
+            for (const JsString* id : {&surface.positions, &surface.normals, &surface.uvs}) {
+                ids.push_back(*id);
+            }
+        }
+    }
+    return ids;
+}
+
+// pruneReplacedResources(previousTextureIds): reclaim GPU resources the
+// previous graph owned and the current one does not. Called by swapGraph()
+// after every allocation step of a successful swap, so a refused swap never
+// destroys anything.
+//
+// Only ids in previousTextureIds are candidates, and a texture whose backend
+// record is shared with a live id (pooled-alias leftovers from the previous
+// plan) drops its map entry instead of the shared storage. Runtime-managed
+// textures — the MIDI grid, media uploads, scene render targets — are absent
+// from both sets and are never touched.
+void Pipeline::pruneReplacedResources(std::vector<JsString> previousTextureIds) {
+    // Dynamic surfaces the swapped-out graph declared. The base surfaces
+    // (o0-o7, geo0-7, vol0-7) are declared by every graph and mesh surfaces
+    // are pipeline fixtures, so only per-graph globals go stale. Their
+    // textures die through the id diff below.
+    if (activeSurfaceNames_) {
+        const bool stale = std::any_of(surfaces_.begin(), surfaces_.end(), [&](const auto& entry) {
+            return !activeSurfaceNames_->count(entry.first) && !isMeshSurfaceName(entry.first);
+        });
+        if (stale) {
+            std::vector<std::pair<JsString, Surface>> kept;
+            kept.reserve(surfaces_.size());
+            for (auto& entry : surfaces_) {
+                if (activeSurfaceNames_->count(entry.first) || isMeshSurfaceName(entry.first)) {
+                    kept.push_back(std::move(entry));
+                }
+            }
+            surfaces_ = std::move(kept);
+            surfaceIndex_.clear();
+            for (size_t i = 0; i < surfaces_.size(); ++i) surfaceIndex_.emplace(surfaces_[i].first, i);
+        }
+    }
+
+    if (previousTextureIds.empty()) return;
+    const std::vector<JsString> activeIds = collectGraphTextureIds();
+    const std::unordered_set<JsString> active(activeIds.begin(), activeIds.end());
+    std::vector<std::shared_ptr<TextureRecord>> activeRecords;
+    for (const JsString& texId : activeIds) {
+        if (const std::shared_ptr<TextureRecord> record = backend_.textureRecord(texId)) {
+            activeRecords.push_back(record);
+        }
+    }
+    std::vector<std::shared_ptr<TextureRecord>> destroyedRecords;
+    for (const JsString& texId : previousTextureIds) {
+        if (active.count(texId)) continue;
+        const std::shared_ptr<TextureRecord> record = backend_.textureRecord(texId);
+        if (!record) continue;
+        if (std::find(activeRecords.begin(), activeRecords.end(), record) != activeRecords.end() ||
+            std::find(destroyedRecords.begin(), destroyedRecords.end(), record) != destroyedRecords.end()) {
+            // A live or already-destroyed shared record: drop only this
+            // id's alias entry.
+            backend_.dropTextureEntry(texId);
+            continue;
+        }
+        destroyedRecords.push_back(record);
+        backend_.destroyTexture(texId);
+    }
+}
+
+// pruneUnreferencedPrograms(graph): release compiled programs no pass of
+// graph renders with. Scene runtime programs (the scene_ G-buffer, lighting
+// and post ids SceneRenderer compiles outside the pass list) are fixed
+// runtime globals and survive graph swaps on a shared backend.
+void Pipeline::pruneUnreferencedPrograms(const Value& graph) {
+    std::unordered_set<JsString> referenced;
+    if (const Array* list = graphPasses(graph)) {
+        for (const Value& pass : *list) {
+            const Value program = jsv::get(pass, u"program");
+            if (program.is_string()) referenced.insert(program.as_string());
+        }
+    }
+    for (const auto& [id, program] : backend_.programsSnapshot()) {
+        if (referenced.count(id) || startsWith(id, u"scene_")) continue;
+        backend_.releaseProgram(program);
+        backend_.dropProgram(id);
+    }
+}
+
 void Pipeline::resize(double width, double height) {
     width_ = width;
     height_ = height;
@@ -251,12 +358,33 @@ void Pipeline::resize(double width, double height) {
 }
 
 void Pipeline::recompile(Value graph) {
-    graph_ = std::move(graph);
-    createSurfaces();
-    const Value defaultUniforms = collectDefaultUniforms();
-    recreateTextures(defaultUniforms);
-    initAsyncEffects();
-    initLifecycleEffects();
+    // swapGraph(): snapshot what the current graph owns before anything is
+    // rebuilt. After the swap succeeds, resources inside this set that the
+    // new graph does not also own are destroyed; a refused swap destroys
+    // nothing.
+    const std::vector<JsString> previousTextureIds = collectGraphTextureIds();
+    const Value previousGraph = graph_;
+    try {
+        graph_ = std::move(graph);
+        createSurfaces();
+        const Value defaultUniforms = collectDefaultUniforms();
+        recreateTextures(defaultUniforms);
+        initAsyncEffects();
+        initLifecycleEffects();
+        // The swap took: reclaim the swapped-out graph's dynamic surfaces,
+        // graph textures and framebuffers, and release programs no pass
+        // renders with. This runs only after every allocation step
+        // succeeded, so a refused swap keeps the accepted graph's resources
+        // intact.
+        pruneReplacedResources(previousTextureIds);
+        pruneUnreferencedPrograms(graph_);
+    } catch (...) {
+        // A refused swap leaves the previously accepted graph installed: the
+        // candidate must not become current on failure. The caller logs the
+        // failure, the reference's recompile().
+        graph_ = previousGraph;
+        throw;
+    }
 }
 
 // The base no-op runs for every effect but the three asyncInit overlays,
@@ -488,6 +616,10 @@ void Pipeline::createSurfaces() {
     for (const JsString& name : readBeforeWriteSurfaces) {
         if (contains(writtenSurfaces, name)) feedbackSurfaces_->push_back(name);
     }
+
+    // The surface set this graph declares. swapGraph() prunes every other
+    // dynamic surface — and its textures — once the swap has succeeded.
+    activeSurfaceNames_.emplace(surfaceNames.begin(), surfaceNames.end());
 
     needsMidiNoteGrid_ = false;
     if (list) {

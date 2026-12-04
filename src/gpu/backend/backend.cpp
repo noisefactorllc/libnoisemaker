@@ -292,6 +292,12 @@ void WebGPUBackend::destroyTexture(const JsString& id) {
     textureOrder_.erase(std::find(textureOrder_.begin(), textureOrder_.end(), id));
 }
 
+void WebGPUBackend::dropTextureEntry(const JsString& id) {
+    if (textures_.erase(id) > 0) {
+        textureOrder_.erase(std::find(textureOrder_.begin(), textureOrder_.end(), id));
+    }
+}
+
 // A record that releases its texture, views and mip bind groups when its
 // last owner (an id here, a pipeline structure or a local) drops it, as the
 // reference's garbage collector may then take them.
@@ -492,6 +498,10 @@ void WebGPUBackend::releaseProgram(const ProgramInfo& program) {
         }
     }
     for (const Handle handle : owned) device_.release(handle);
+}
+
+void WebGPUBackend::dropProgram(const JsString& id) {
+    programs_.erase(id);
 }
 
 // The commit half of the reference Pipeline's compilePrograms: for every

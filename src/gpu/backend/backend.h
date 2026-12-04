@@ -119,6 +119,9 @@ public:
     void createTexture(const JsString& id, const Value& spec);
     void createTexture3D(const JsString& id, const Value& spec);
     void destroyTexture(const JsString& id);
+    // textures.delete(id): drop the id's map entry without destroying the
+    // record's device objects, which a live alias entry still owns.
+    void dropTextureEntry(const JsString& id);
     // createCubeTexture(id, { size, format = 'rgba8', mipmaps = false, usage }).
     void createCubeTexture(const JsString& id, const Value& spec);
     // generateSceneSpecularMipmaps(id, firstFace = 0, faceCount = 1): box
@@ -185,6 +188,9 @@ public:
     // release frees: each owned handle once, never the default vertex module,
     // which the backend's cache owns.
     void releaseProgram(const ProgramInfo& program);
+    // programs.delete(id): drop the entry whose device objects the caller
+    // releases first (pruneUnreferencedPrograms).
+    void dropProgram(const JsString& id);
     // The commit half of the reference Pipeline's compilePrograms: every
     // accepted program the compile replaced has stopped being live, so its
     // device objects go. An entry the live map still holds (its id left the

@@ -104,6 +104,17 @@ public:
     void updateParameterTextures(const Value& uniforms);
     void refreshMipTargets();
     Value collectDefaultUniforms() const;
+    // collectGraphTextureIds(): the backend texture ids the current graph
+    // layout owns, the ones swapGraph() snapshots before a rebuild. Insertion
+    // order, which the prune's destroy loop must keep.
+    std::vector<JsString> collectGraphTextureIds() const;
+    // pruneReplacedResources(previousTextureIds): the swapped-out graph's
+    // stale dynamic surfaces, graph textures and alias entries, after a
+    // successful swap. Runtime-managed textures are never touched.
+    void pruneReplacedResources(std::vector<JsString> previousTextureIds);
+    // pruneUnreferencedPrograms(graph): the programs no pass of `graph`
+    // renders with, released after a successful swap.
+    void pruneUnreferencedPrograms(const Value& graph);
     double resolveDimension(const Value& spec, double screenSize, const Value& uniforms, double min = 1.0);
     void initAsyncEffects();
     // _compiledAsyncParams(pass, effectDef): the host's globalUniforms, with
@@ -271,6 +282,10 @@ private:
     bool isCompiling_ = false;
     std::optional<std::vector<JsString>> feedbackSurfaces_;
     std::optional<bool> needsMidiNoteGrid_;
+    // this._activeSurfaceNames: the surface names the current graph declares.
+    // pruneReplacedResources() drops every other dynamic surface after a
+    // graph swap.
+    std::optional<std::unordered_set<JsString>> activeSurfaceNames_;
     // this._lifecycleEffects (effect keys in insertion order) and
     // this._initLifecycleDone.
     std::vector<JsString> lifecycleEffects_;

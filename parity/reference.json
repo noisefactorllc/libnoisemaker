@@ -1,7 +1,7 @@
 {
   "repository": "https://github.com/noisefactorllc/noisemaker",
-  "commit": "fbe0ff3f41dc78cb8956fb2003f870f50a083fa9",
-  "version": "1.5.37",
+  "commit": "e849778db0fb9a874766812289f827312352d0cb",
+  "version": "1.5.40",
   "cdn": "https://shaders.noisedeck.app",
   "files": {
     "effects/classicNoisedeck/bitEffects.js": "ff7cb4aa0b8f2516159ea2b85e18c318b112c3c591beee51eb77aba1fa15f4d9",

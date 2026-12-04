@@ -41,13 +41,16 @@ public:
     }
 
     void release(Handle object) noexcept override {
-        if (releasedCount_ < released_.size()) released_[releasedCount_++] = object;
+        try {
+            released_.push_back(object);
+        } catch (...) {
+            // Out of memory: the gate only loses this release's check.
+        }
         RecordingDevice::release(object);
     }
 
     std::vector<Handle> created_;
-    std::array<Handle, 16> released_{};
-    size_t releasedCount_ = 0;
+    std::vector<Handle> released_;
 
 private:
     size_t failAfter_ = 0;
@@ -55,7 +58,7 @@ private:
 };
 
 bool released_a(const DiagnosticDevice& device, Handle handle) {
-    for (size_t i = 0; i < device.releasedCount_; ++i) {
+    for (size_t i = 0; i < device.released_.size(); ++i) {
         if (device.released_[i] == handle) return true;
     }
     return false;
@@ -81,7 +84,7 @@ void test_releases_a_failed_compute_module() {
     }
     NM_CHECK(threw);
     NM_CHECK(device.created_.size() == 1);
-    NM_CHECK(device.releasedCount_ == 1);
+    NM_CHECK(device.released_.size() == 1);
     NM_CHECK(device.released_[0] == device.created_[0]);
 }
 
@@ -101,7 +104,7 @@ void test_releases_a_failed_render_module() {
     }
     NM_CHECK(threw);
     NM_CHECK(device.created_.size() == 1);
-    NM_CHECK(device.releasedCount_ == 1);
+    NM_CHECK(device.released_.size() == 1);
     NM_CHECK(device.released_[0] == device.created_[0]);
 }
 
@@ -122,7 +125,7 @@ void test_releases_a_failed_vertex_module() {
     }
     NM_CHECK(threw);
     NM_CHECK(device.created_.size() == 2);
-    NM_CHECK(device.releasedCount_ == 2);
+    NM_CHECK(device.released_.size() == 2);
     NM_CHECK(released_a(device, device.created_[0]));
     NM_CHECK(released_a(device, device.created_[1]));
 }
@@ -138,7 +141,7 @@ void test_releases_nothing_on_success() {
     spec.set(u"vertexWGSL", Value(JsString(kVertex)));
     backend.compileProgram(u"p", Value(std::move(spec)));
     NM_CHECK(device.created_.size() == 2);
-    NM_CHECK(device.releasedCount_ == 0);
+    NM_CHECK(device.released_.size() == 0);
 }
 
 void test_mrt_pipeline_is_built_for_its_actual_attachments() {
@@ -216,7 +219,7 @@ void test_overwrite_releases_the_replaced_program() {
     Object replacement;
     replacement.set(u"wgsl", Value(JsString(kCompute)));
     backend.compileProgram(u"p", Value(std::move(replacement)));
-    NM_CHECK(device.releasedCount_ == 2);
+    NM_CHECK(device.released_.size() == 2);
     NM_CHECK(released_a(device, first.module));
     NM_CHECK(released_a(device, first.pipeline));
 }
@@ -238,9 +241,9 @@ void test_a_retained_program_survives_the_overwrite_until_the_commit() {
     Object replacement;
     replacement.set(u"wgsl", Value(JsString(kCompute)));
     backend.compileProgram(u"p", Value(std::move(replacement)));
-    NM_CHECK(device.releasedCount_ == 0);
+    NM_CHECK(device.released_.size() == 0);
     backend.releaseReplacedPrograms(accepted);
-    NM_CHECK(device.releasedCount_ == 2);
+    NM_CHECK(device.released_.size() == 2);
     NM_CHECK(released_a(device, firstModule));
     backend.clearRetainedPrograms();
 }
@@ -257,7 +260,7 @@ void test_release_program_keeps_the_default_vertex_module() {
     backend.compileProgram(u"p", Value(std::move(spec)));
     const auto info = backend.programsSnapshot().at(u"p");
     backend.releaseProgram(info);
-    NM_CHECK(device.releasedCount_ == 2);
+    NM_CHECK(device.released_.size() == 2);
     NM_CHECK(released_a(device, info.module));
     NM_CHECK(!released_a(device, info.vertexModule));
 }
@@ -302,6 +305,157 @@ void test_compile_programs_preserves_accepted_programs_on_rollback_and_releases_
     device.failAfter(64);
     pipeline.compilePrograms();
     NM_CHECK(released_a(device, firstModule));
+}
+
+// swapGraph() reclaims the programs, graph textures and surface textures the
+// swapped-in graph drops, and the counts stay bounded across repeated swaps.
+void test_swap_graph_reclaims_the_resources_the_new_graph_drops() {
+    DiagnosticDevice device;
+    device.failAfter(64);
+    WebGPUBackend backend(device);
+    backend.init();
+    const auto texSpec = [] {
+        Object spec;
+        spec.set(u"width", Value(8.0));
+        spec.set(u"height", Value(8.0));
+        spec.set(u"format", Value(u"rgba16f"));
+        return Value(std::move(spec));
+    };
+    // graphA: passes a0(prog_a)/a1(prog_b), globals gA and texA.
+    // graphB: passes b0(prog_c)/b1(prog_b), globals gB and texB. prog_b
+    // renders with both graphs, prog_a only with A, prog_c only with B.
+    const auto graph = [&](const char16_t* pass0, const char16_t* prog0, const char16_t* pass1,
+                           const char16_t* prog1, const char16_t* texId, const char16_t* globalId) {
+        Object in0, out0, passA;
+        in0.set(u"src", Value(globalId));
+        out0.set(u"color", Value(texId));
+        passA.set(u"id", Value(pass0));
+        passA.set(u"program", Value(prog0));
+        passA.set(u"inputs", Value(std::move(in0)));
+        passA.set(u"outputs", Value(std::move(out0)));
+        Object in1, out1, passB;
+        in1.set(u"src", Value(texId));
+        out1.set(u"color", Value(u"o0"));
+        passB.set(u"id", Value(pass1));
+        passB.set(u"program", Value(prog1));
+        passB.set(u"inputs", Value(std::move(in1)));
+        passB.set(u"outputs", Value(std::move(out1)));
+        Object fragment, programs, textures;
+        fragment.set(u"wgsl", Value(JsString(kFragment)));
+        programs.set(prog0, Value(fragment));
+        programs.set(prog1, Value(fragment));
+        textures.set(texId, texSpec());
+        textures.set(globalId, texSpec());
+        Object built;
+        built.set(u"passes", Value(Array{std::move(passA), std::move(passB)}));
+        built.set(u"programs", Value(std::move(programs)));
+        built.set(u"textures", Value(std::move(textures)));
+        return Value(std::move(built));
+    };
+
+    const Value graphA = graph(u"a0", u"prog_a", u"a1", u"prog_b", u"texA", u"global_gA");
+    const Value graphB = graph(u"b0", u"prog_c", u"b1", u"prog_b", u"texB", u"global_gB");
+
+    Pipeline pipeline(Value(graphA), backend, Pipeline::Options{});
+    pipeline.init(8.0, 8.0);
+    NM_CHECK(backend.programsSnapshot().count(u"prog_a") == 1);
+    NM_CHECK(backend.textureRecord(u"texA") != nullptr);
+    const Handle texAView = backend.textureRecord(u"texA")->view;
+    const Handle progAModule = backend.programsSnapshot().at(u"prog_a").module;
+
+    // The real compile path runs the new graph's programs before the swap
+    // hands over.
+    pipeline.compilePrograms(&graphB);
+    pipeline.recompile(graphB);
+
+    NM_CHECK(!backend.programsSnapshot().count(u"prog_a"));
+    NM_CHECK(backend.programsSnapshot().count(u"prog_b") == 1);
+    NM_CHECK(backend.programsSnapshot().count(u"prog_c") == 1);
+    NM_CHECK(backend.textureRecord(u"texA") == nullptr);
+    NM_CHECK(backend.textureRecord(u"global_gA_read") == nullptr);
+    NM_CHECK(backend.textureRecord(u"global_gA_write") == nullptr);
+    NM_CHECK(backend.textureRecord(u"texB") != nullptr);
+    NM_CHECK(released_a(device, texAView));
+    NM_CHECK(released_a(device, progAModule));
+    bool sawGA = false, sawGB = false;
+    for (const auto& entry : pipeline.surfaces()) {
+        sawGA = sawGA || entry.first == JsString(u"gA");
+        sawGB = sawGB || entry.first == JsString(u"gB");
+    }
+    NM_CHECK(!sawGA && sawGB);
+
+    // Swapping back and forth stays bounded: the same resources are reclaimed
+    // each time and no count grows.
+    for (int i = 0; i < 3; ++i) {
+        pipeline.compilePrograms(&graphA);
+        pipeline.recompile(graphA);
+        pipeline.compilePrograms(&graphB);
+        pipeline.recompile(graphB);
+    }
+    NM_CHECK(backend.programsSnapshot().size() == 2);
+    NM_CHECK(backend.textureRecord(u"texA") == nullptr);
+    NM_CHECK(backend.textureRecord(u"texB") != nullptr);
+}
+
+// A refused swap leaves the previously accepted graph installed and touches
+// no resource: no texture is created or destroyed and no program is added or
+// released.
+void test_a_refused_swap_preserves_the_accepted_graph() {
+    DiagnosticDevice device;
+    device.failAfter(64);
+    WebGPUBackend backend(device);
+    backend.init();
+    Object pass;
+    pass.set(u"program", Value(u"prog_a"));
+    Object outputs;
+    outputs.set(u"color", Value(u"texA"));
+    pass.set(u"outputs", Value(std::move(outputs)));
+    Object spec;
+    spec.set(u"wgsl", Value(JsString(kFragment)));
+    Object programs;
+    programs.set(u"prog_a", Value(std::move(spec)));
+    Object textures;
+    Object texSpec;
+    texSpec.set(u"width", Value(8.0));
+    texSpec.set(u"height", Value(8.0));
+    texSpec.set(u"format", Value(u"rgba16f"));
+    textures.set(u"texA", Value(std::move(texSpec)));
+    Object graphA;
+    graphA.set(u"passes", Value(Array{Value(std::move(pass))}));
+    graphA.set(u"programs", Value(std::move(programs)));
+    graphA.set(u"textures", Value(std::move(textures)));
+
+    Pipeline pipeline(Value(graphA), backend, Pipeline::Options{});
+    pipeline.init(8.0, 8.0);
+    const auto programsBefore = backend.programsSnapshot();
+    const Handle texAView = backend.textureRecord(u"texA")->view;
+    device.takeLog();  // clear init's calls
+
+    // A null pass refuses the swap at createSurfaces' first scan, before any
+    // resource is touched. The refused graph is a fresh object: a copied
+    // graph's object is shared, and a write through it would touch the live
+    // graph.
+    Object refusedObject;
+    refusedObject.set(u"passes", Value(Array{Value()}));
+    refusedObject.set(u"programs", jsv::member(graphA, u"programs"));
+    refusedObject.set(u"textures", jsv::member(graphA, u"textures"));
+    const Value refused(std::move(refusedObject));
+    bool threw = false;
+    try {
+        pipeline.recompile(refused);
+    } catch (const JsError&) {
+        threw = true;
+    }
+    NM_CHECK(threw);
+    // The accepted graph stays installed: its pass object is back in place
+    // (the refused candidate's only pass is undefined).
+    NM_CHECK(pipeline.graph().as_object().find(u"passes")->as_array()[0].is_object());
+    NM_CHECK(device.takeLog().empty());
+    const auto programsAfter = backend.programsSnapshot();
+    NM_CHECK(programsAfter.size() == programsBefore.size());
+    NM_CHECK(programsAfter.at(u"prog_a").module == programsBefore.at(u"prog_a").module);
+    NM_CHECK(backend.textureRecord(u"texA") != nullptr);
+    NM_CHECK(!released_a(device, texAView));
 }
 
 // The sync range gives createCubeTexture a mipmaps option and, with the
@@ -555,6 +709,8 @@ int main() {
     test_a_retained_program_survives_the_overwrite_until_the_commit();
     test_release_program_keeps_the_default_vertex_module();
     test_compile_programs_preserves_accepted_programs_on_rollback_and_releases_them_on_commit();
+    test_swap_graph_reclaims_the_resources_the_new_graph_drops();
+    test_a_refused_swap_preserves_the_accepted_graph();
     test_mrt_pipeline_is_built_for_its_actual_attachments();
     test_depth_eviction_waits_for_the_current_frame();
     test_cube_mipmaps_create_the_face_views();
