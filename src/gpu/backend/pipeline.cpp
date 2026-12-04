@@ -328,9 +328,7 @@ void Pipeline::pruneReplacedResources(std::vector<JsString> previousTextureIds) 
 }
 
 // pruneUnreferencedPrograms(graph): release compiled programs no pass of
-// graph renders with. Scene runtime programs (the scene_ G-buffer, lighting
-// and post ids SceneRenderer compiles outside the pass list) are fixed
-// runtime globals and survive graph swaps on a shared backend.
+// graph renders with.
 void Pipeline::pruneUnreferencedPrograms(const Value& graph) {
     std::unordered_set<JsString> referenced;
     if (const Array* list = graphPasses(graph)) {
@@ -340,7 +338,7 @@ void Pipeline::pruneUnreferencedPrograms(const Value& graph) {
         }
     }
     for (const auto& [id, program] : backend_.programsSnapshot()) {
-        if (referenced.count(id) || startsWith(id, u"scene_")) continue;
+        if (referenced.count(id)) continue;
         backend_.releaseProgram(program);
         backend_.dropProgram(id);
     }
