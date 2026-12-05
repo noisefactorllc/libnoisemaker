@@ -76,8 +76,6 @@ foreach(field outputTex outputXyz outputVel outputRgba)
   endforeach()
 endforeach()
 
-# A lifecycle hook that is not a function (a value JSON can carry) fails
-# registration: the program that calls the effect fails to compile.
 set(hook_index 0)
 foreach(hook onInit onUpdate onDestroy asyncInit)
   set(value_index 0)
