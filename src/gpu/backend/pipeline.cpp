@@ -1663,7 +1663,6 @@ void Pipeline::render(double time) {
     // backends define no abortFrame, so the guard is a no-op on the WebGPU
     // surface and here; the frame's encoder stays as the throw left it until
     // the next beginFrame() replaces it.
-    bool frameEnded = false;
     try {
         if (Array* list = passes()) {
         for (size_t i = 0; i < list->size(); ++i) {
@@ -1717,10 +1716,9 @@ void Pipeline::render(double time) {
             backend_.generateMipmaps(ids);
         }
         backend_.endFrame();
-        frameEnded = true;
     } catch (...) {
-        // The reference's finally guard calls backend.abortFrame?.(); see
-        // the comment above.
+        // The reference's finally guard calls backend.abortFrame?.() when
+        // the frame did not end; see the comment above.
         throw;
     }
     swapBuffers();
