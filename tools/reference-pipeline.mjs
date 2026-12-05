@@ -169,13 +169,92 @@ for await (const line of lines) {
       case 'resize': pipeline.resize(op.width, op.height); break
       case 'recompile': {
         // The steps of compiler.js swapGraph() once compileGraphFor() has
-        // the graph: snapshot what the current graph owns, the swap's
-        // allocation steps, then the reclaim — with the previously accepted
-        // graph restored when a step refuses, and the error propagated to
-        // this op's error record.
+        // the graph: the accepted graph's textures parked aside while the
+        // candidate rebuilds, the swap's allocation steps, then the reclaim
+        // — with the previously accepted graph restored when a step refuses,
+        // and the error propagated to this op's error record. The
+        // reference's swapGraph() returns false on a refusal; this op
+        // rethrows like the port's recompile does.
         const previousTextureIds = typeof pipeline.collectGraphTextureIds === 'function'
           ? pipeline.collectGraphTextureIds() : null
         const previousGraph = pipeline.graph
+        const backend = pipeline.backend
+        const backendTextures = backend?.textures
+        const textureIdsBefore = backendTextures instanceof Map
+          ? new Set(backendTextures.keys())
+          : null
+        const parked = backendTextures instanceof Map && previousTextureIds instanceof Set
+          ? new Map()
+          : null
+        const fbos = parked && backend.fbos instanceof Map ? backend.fbos : null
+        const realDestroyTexture = parked ? backend.destroyTexture.bind(backend) : null
+        let parkSeq = 0
+        if (parked) {
+          backend.destroyTexture = (texId) => {
+            if (!previousTextureIds.has(texId) || parked.has(texId)) {
+              return realDestroyTexture(texId)
+            }
+            const record = backendTextures.get(texId)
+            if (!record) return realDestroyTexture(texId)
+            const textureKey = `__swapped_out_${parkSeq++}`
+            const fboKeys = new Map()
+            if (fbos) {
+              if (fbos.has(texId)) fboKeys.set(texId, `__swapped_out_${parkSeq++}`)
+              for (const fboId of Array.from(fbos.keys())) {
+                if (fboId !== texId && fboId.startsWith('mrt_') && fboId.includes(texId)) {
+                  fboKeys.set(fboId, `__swapped_out_${parkSeq++}`)
+                }
+              }
+              for (const [originalKey, parkedKey] of fboKeys) {
+                fbos.set(parkedKey, fbos.get(originalKey))
+                fbos.delete(originalKey)
+              }
+            }
+            backendTextures.set(textureKey, record)
+            backendTextures.delete(texId)
+            parked.set(texId, { record, textureKey, fboKeys })
+          }
+        }
+        const restoreParked = () => {
+          if (!parked) return
+          for (const [texId, entry] of parked) {
+            const current = backendTextures.get(texId)
+            if (current && current !== entry.record) {
+              // The candidate replaced the accepted texture: destroy its
+              // replacement (and its framebuffers) before handing back.
+              realDestroyTexture(texId)
+            }
+            backendTextures.set(texId, entry.record)
+            backendTextures.delete(entry.textureKey)
+            for (const [originalKey, parkedKey] of entry.fboKeys) {
+              const fbo = fbos.get(parkedKey)
+              fbos.delete(parkedKey)
+              if (fbo !== undefined) fbos.set(originalKey, fbo)
+            }
+          }
+          parked.clear()
+        }
+        const destroyParked = () => {
+          if (!parked) return
+          const parkedKeys = new Set()
+          for (const entry of parked.values()) parkedKeys.add(entry.textureKey)
+          for (const entry of parked.values()) {
+            // A pooled alias may keep the parked record alive under another
+            // id; only retire storage nothing live references any more. The
+            // scan skips the parked keys themselves.
+            let live = false
+            for (const [otherKey, other] of backendTextures) {
+              if (other === entry.record && !parkedKeys.has(otherKey)) {
+                live = true
+                break
+              }
+            }
+            if (live) backendTextures.delete(entry.textureKey)
+            else realDestroyTexture(entry.textureKey)
+            for (const parkedKey of entry.fboKeys.values()) realDestroyTexture(parkedKey)
+          }
+          parked.clear()
+        }
         try {
           pipeline.graph = decodeGraph(op.graph)
           pipeline.resetSceneVolumeAtlasWarnings?.()
@@ -183,11 +262,62 @@ for await (const line of lines) {
           const defaultUniforms = pipeline.collectDefaultUniforms()
           pipeline.recreateTextures(defaultUniforms)
           pipeline.initAsyncEffects()
-          pipeline.initLifecycleEffects()
-          pipeline.pruneReplacedResources?.(previousTextureIds)
+          pipeline.initLifecycleEffects?.()
+          // The candidate phase is over: accepted resources stop being
+          // parked, then the swap's own reclamation runs.
+          if (parked) backend.destroyTexture = realDestroyTexture
+          // Release programs no pass of the new graph renders with.
           pipeline.pruneUnreferencedPrograms?.(pipeline.graph)
+          // The parked records are dead on a successful swap; retire them,
+          // then reclaim anything else the swapped-out graph owned that the
+          // new graph does not (stale dynamic surfaces above all).
+          destroyParked()
+          pipeline.pruneReplacedResources?.(previousTextureIds)
         } catch (err) {
+          // A refused swap leaves the previously accepted graph installed:
+          // the candidate must not become current on failure.
           pipeline.graph = previousGraph
+          if (parked) backend.destroyTexture = realDestroyTexture
+          // Phase 1 is deterministic resource work only: hand the accepted
+          // records back, re-seat anything the candidate already reshaped,
+          // and reclaim what the candidate allocated. No effect hook runs
+          // here, so a repeatable late hook failure cannot abort the
+          // cleanup.
+          try {
+            restoreParked()
+            pipeline.createSurfaces()
+            pipeline.recreateTextures(pipeline.collectDefaultUniforms())
+            const addedTextureIds = backendTextures instanceof Map && textureIdsBefore
+              ? new Set(Array.from(backendTextures.keys())
+                  .filter((texId) => !textureIdsBefore.has(texId)))
+              : null
+            pipeline.pruneReplacedResources?.(
+              addedTextureIds && addedTextureIds.size > 0 ? addedTextureIds : null)
+            pipeline.pruneUnreferencedPrograms?.(previousGraph)
+          } catch (rollbackError) {
+            console.error('Recompilation rollback failed:', rollbackError)
+          }
+          // Phase 2 re-runs the effect hooks for the restored graph. They
+          // run after the cleanup and in their own guard: a hook failure
+          // reports but never undoes the restored resources.
+          try {
+            pipeline.initAsyncEffects?.()
+            pipeline.initLifecycleEffects?.()
+          } catch (hookError) {
+            console.error('Recompilation rollback hooks failed:', hookError)
+          }
+          // A failure that died before the restore leaves the parked keys
+          // unreachable by the graph, so drop the map entries rather than
+          // leak them in place.
+          if (parked && parked.size > 0) {
+            for (const entry of parked.values()) backendTextures.delete(entry.textureKey)
+            if (fbos) {
+              for (const entry of parked.values()) {
+                for (const parkedKey of entry.fboKeys.values()) fbos.delete(parkedKey)
+              }
+            }
+            parked.clear()
+          }
           throw err
         }
         break

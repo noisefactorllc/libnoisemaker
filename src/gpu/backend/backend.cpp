@@ -285,6 +285,14 @@ void WebGPUBackend::createTexture3D(const JsString& id, const Value& spec) {
 }
 
 void WebGPUBackend::destroyTexture(const JsString& id) {
+    if (destroyTextureHook_) {
+        destroyTextureHook_(id);
+        return;
+    }
+    destroyTextureDirect(id);
+}
+
+void WebGPUBackend::destroyTextureDirect(const JsString& id) {
     const auto it = textures_.find(id);
     if (it == textures_.end()) return;
     device_.destroyTexture(it->second->handle);

@@ -94,9 +94,13 @@ public:
     // compiler.js swapGraph() in 1.0.351, the steps of recompile() once
     // compileGraphFor() has the new graph: createSurfaces(),
     // recreateTextures(collectDefaultUniforms()), initAsyncEffects() and
-    // initLifecycleEffects(). Errors propagate; recompile() logs them and
-    // returns null. compileGraphFor() compiles the DSL source, which is the
-    // core's compile here, outside the pipeline.
+    // initLifecycleEffects(), with the accepted graph's textures parked
+    // aside while the candidate rebuilds. On a refusal the accepted graph's
+    // records are handed back, its surfaces and textures are re-seated, the
+    // candidate's allocations are reclaimed and the hooks re-run for the
+    // restored graph. Errors propagate; recompile() logs them and returns
+    // null. compileGraphFor() compiles the DSL source, which is the core's
+    // compile here, outside the pipeline.
     void recompile(Value graph);
 
     void createSurfaces();
@@ -109,8 +113,9 @@ public:
     // order, which the prune's destroy loop must keep.
     std::vector<JsString> collectGraphTextureIds() const;
     // pruneReplacedResources(previousTextureIds): the swapped-out graph's
-    // stale dynamic surfaces, graph textures and alias entries, after a
-    // successful swap. Runtime-managed textures are never touched.
+    // stale dynamic surfaces, graph textures and alias entries after a
+    // successful swap, and the refused candidate's own allocations after a
+    // refusal. Runtime-managed textures are never touched.
     void pruneReplacedResources(std::vector<JsString> previousTextureIds);
     // pruneUnreferencedPrograms(graph): the programs no pass of `graph`
     // renders with, released after a successful swap.

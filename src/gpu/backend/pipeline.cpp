@@ -269,15 +269,14 @@ std::vector<JsString> Pipeline::collectGraphTextureIds() const {
 }
 
 // pruneReplacedResources(previousTextureIds): reclaim GPU resources the
-// previous graph owned and the current one does not. Called by swapGraph()
-// after every allocation step of a successful swap, so a refused swap never
-// destroys anything.
-//
-// Only ids in previousTextureIds are candidates, and a texture whose backend
-// record is shared with a live id (pooled-alias leftovers from the previous
-// plan) drops its map entry instead of the shared storage. Runtime-managed
-// textures — the MIDI grid, media uploads, scene render targets — are absent
-// from both sets and are never touched.
+// previous graph owned and the current one does not. swapGraph() calls it
+// with the swapped-out graph's ids after every allocation step of a
+// successful swap, and with the refused candidate's own allocations after a
+// refusal. Only ids in previousTextureIds are candidates, and a texture
+// whose backend record is shared with a live id (pooled-alias leftovers
+// from the previous plan) drops its map entry instead of the shared
+// storage. Runtime-managed textures — the MIDI grid, media uploads, scene
+// render targets — are absent from both sets and are never touched.
 void Pipeline::pruneReplacedResources(std::vector<JsString> previousTextureIds) {
     // Dynamic surfaces the swapped-out graph declared. The base surfaces
     // (o0-o7, geo0-7, vol0-7) are declared by every graph and mesh surfaces
@@ -358,10 +357,90 @@ void Pipeline::resize(double width, double height) {
 void Pipeline::recompile(Value graph) {
     // swapGraph(): snapshot what the current graph owns before anything is
     // rebuilt. After the swap succeeds, resources inside this set that the
-    // new graph does not also own are destroyed; a refused swap destroys
-    // nothing.
+    // new graph does not also own are destroyed; a refused swap gives them
+    // back untouched.
     const std::vector<JsString> previousTextureIds = collectGraphTextureIds();
     const Value previousGraph = graph_;
+    const std::vector<JsString> textureIdsBefore = backend_.textureIds();
+
+    // While the candidate rebuilds, the accepted graph's textures must not
+    // die: a refusal has to hand back the accepted handles and their
+    // contents, not freshly allocated empty stand-ins. The reference patches
+    // backend.destroyTexture so a destroy of an accepted id parks the record
+    // aside instead; the backend's destroy hook is that rebind. The parked
+    // keys never name a real texture id, so no scan reaches them by
+    // accident.
+    struct Parked {
+        std::shared_ptr<TextureRecord> record;
+        JsString textureKey;
+    };
+    std::vector<std::pair<JsString, Parked>> parked;
+    unsigned parkSeq = 0;
+    const auto parkedAt = [&parked](const JsString& texId) -> const Parked* {
+        for (const auto& entry : parked) {
+            if (entry.first == texId) return &entry.second;
+        }
+        return nullptr;
+    };
+    backend_.setDestroyTextureHook([this, &previousTextureIds, &parked, &parkSeq, &parkedAt](const JsString& texId) {
+        if (!contains(previousTextureIds, texId) || parkedAt(texId)) {
+            backend_.destroyTextureDirect(texId);
+            return;
+        }
+        const std::shared_ptr<TextureRecord> record = backend_.textureRecord(texId);
+        if (!record) {
+            backend_.destroyTextureDirect(texId);
+            return;
+        }
+        const JsString textureKey = utf8_to_js("__swapped_out_" + std::to_string(parkSeq++));
+        backend_.setTexture(textureKey, record);
+        backend_.dropTextureEntry(texId);
+        parked.emplace_back(texId, Parked{record, textureKey});
+    });
+    const auto restoreParked = [&]() {
+        if (parked.empty()) return;
+        for (const auto& [texId, entry] : parked) {
+            const std::shared_ptr<TextureRecord> current = backend_.textureRecord(texId);
+            if (current && current != entry.record) {
+                // The candidate replaced the accepted texture: destroy its
+                // replacement before handing back.
+                backend_.destroyTextureDirect(texId);
+            }
+            backend_.setTexture(texId, entry.record);
+            backend_.dropTextureEntry(entry.textureKey);
+        }
+        parked.clear();
+    };
+    const auto destroyParked = [&]() {
+        if (parked.empty()) return;
+        std::vector<JsString> parkedKeys;
+        for (const auto& [texId, entry] : parked) parkedKeys.push_back(entry.textureKey);
+        for (const auto& [texId, entry] : parked) {
+            // A pooled alias may keep the parked record alive under another
+            // id; only retire storage nothing live references any more. The
+            // scan skips the parked keys themselves.
+            bool live = false;
+            for (const JsString& otherKey : backend_.textureIds()) {
+                if (contains(parkedKeys, otherKey)) continue;
+                if (backend_.textureRecord(otherKey) == entry.record) {
+                    live = true;
+                    break;
+                }
+            }
+            if (live) backend_.dropTextureEntry(entry.textureKey);
+            else backend_.destroyTextureDirect(entry.textureKey);
+        }
+        parked.clear();
+    };
+    // A success-path return leaves nothing parked; a failure that died
+    // before the restore leaves the parked keys unreachable by the graph,
+    // so drop the map entries rather than leak them in place.
+    const auto dropLeftoverParked = [&]() {
+        for (const auto& [texId, entry] : parked) backend_.dropTextureEntry(entry.textureKey);
+        parked.clear();
+    };
+    const auto clearHook = [&]() { backend_.setDestroyTextureHook({}); };
+
     try {
         graph_ = std::move(graph);
         createSurfaces();
@@ -369,18 +448,54 @@ void Pipeline::recompile(Value graph) {
         recreateTextures(defaultUniforms);
         initAsyncEffects();
         initLifecycleEffects();
-        // The swap took: reclaim the swapped-out graph's dynamic surfaces,
-        // graph textures and framebuffers, and release programs no pass
-        // renders with. This runs only after every allocation step
-        // succeeded, so a refused swap keeps the accepted graph's resources
-        // intact.
-        pruneReplacedResources(previousTextureIds);
+        // The candidate phase is over: accepted resources stop being
+        // parked, then the swap's own reclamation runs.
+        clearHook();
+        // Release programs no pass of the new graph renders with.
         pruneUnreferencedPrograms(graph_);
+        // The parked records are dead on a successful swap; retire them,
+        // then reclaim anything else the swapped-out graph owned that the
+        // new graph does not (stale dynamic surfaces above all).
+        destroyParked();
+        pruneReplacedResources(previousTextureIds);
+        dropLeftoverParked();
     } catch (...) {
         // A refused swap leaves the previously accepted graph installed: the
         // candidate must not become current on failure. The caller logs the
         // failure, the reference's recompile().
         graph_ = previousGraph;
+        clearHook();
+        // Phase 1 is deterministic resource work only: hand the accepted
+        // records back, re-seat anything the candidate already reshaped, and
+        // reclaim what the candidate allocated. No effect hook runs here, so
+        // a repeatable late hook failure cannot abort the cleanup.
+        try {
+            restoreParked();
+            createSurfaces();
+            recreateTextures(collectDefaultUniforms());
+            // The candidate's own allocations: the texture ids the backend
+            // did not hold before the candidate phase. The restored graph
+            // lives on none of them, so the reclaim destroys them.
+            std::vector<JsString> addedTextureIds;
+            for (const JsString& texId : backend_.textureIds()) {
+                if (!contains(textureIdsBefore, texId)) addedTextureIds.push_back(texId);
+            }
+            pruneReplacedResources(addedTextureIds);
+            pruneUnreferencedPrograms(previousGraph);
+        } catch (...) {
+            // The reference reports a rollback failure and keeps the
+            // restored resources it reached; no host log here.
+        }
+        // Phase 2 re-runs the effect hooks for the restored graph. They run
+        // after the cleanup and in their own guard: a hook failure reports
+        // but never undoes the restored resources.
+        try {
+            initAsyncEffects();
+            initLifecycleEffects();
+        } catch (...) {
+            // Reported in the reference, as above; never a rollback.
+        }
+        dropLeftoverParked();
         throw;
     }
 }
@@ -1543,7 +1658,14 @@ void Pipeline::render(double time) {
 
     backend_.beginFrame();
     double passCount = 0;
-    if (Array* list = passes()) {
+    // The reference's finally guard: a throw between beginFrame() and
+    // endFrame() calls backend.abortFrame?.() on the way out. The WebGPU
+    // backends define no abortFrame, so the guard is a no-op on the WebGPU
+    // surface and here; the frame's encoder stays as the throw left it until
+    // the next beginFrame() replaces it.
+    bool frameEnded = false;
+    try {
+        if (Array* list = passes()) {
         for (size_t i = 0; i < list->size(); ++i) {
             Value& originalPass = (*list)[i];
             // The authored viewport resolves before and after the uniforms do.
@@ -1589,12 +1711,18 @@ void Pipeline::render(double time) {
     }
 
     // Mip chains regenerate from the level 0 this frame wrote.
-    if (!mipTargets_.empty()) {
-        std::vector<JsString> ids;
-        for (const auto& id : mipTargets_) if (id) ids.push_back(*id);
-        backend_.generateMipmaps(ids);
+        if (!mipTargets_.empty()) {
+            std::vector<JsString> ids;
+            for (const auto& id : mipTargets_) if (id) ids.push_back(*id);
+            backend_.generateMipmaps(ids);
+        }
+        backend_.endFrame();
+        frameEnded = true;
+    } catch (...) {
+        // The reference's finally guard calls backend.abortFrame?.(); see
+        // the comment above.
+        throw;
     }
-    backend_.endFrame();
     swapBuffers();
     lastPassCount_ = passCount;
     frameIndex_ += 1;

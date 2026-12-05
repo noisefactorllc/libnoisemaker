@@ -16,6 +16,7 @@
 #include "gpu/backend/uniforms.h"
 #include "gpu/wgsl/wgsl.h"
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <unordered_map>
@@ -119,6 +120,15 @@ public:
     void createTexture(const JsString& id, const Value& spec);
     void createTexture3D(const JsString& id, const Value& spec);
     void destroyTexture(const JsString& id);
+    // destroyTextureDirect(id): destroyTexture() without the swap's
+    // destroy-time parking. The reference's swapGraph() rebinds
+    // backend.destroyTexture while a candidate graph rebuilds, so a destroy
+    // of an accepted id parks the record aside; the parking's
+    // restoreParked() and destroyParked() call the rebound-away original.
+    // The hook member is that rebind: the pipeline sets it for the
+    // candidate phase and clears it afterwards.
+    void destroyTextureDirect(const JsString& id);
+    void setDestroyTextureHook(std::function<void(const JsString&)> hook) { destroyTextureHook_ = std::move(hook); }
     // textures.delete(id): drop the id's map entry without destroying the
     // record's device objects, which a live alias entry still owns.
     void dropTextureEntry(const JsString& id);
@@ -212,6 +222,7 @@ private:
     Handle defaultVertexModule();
     const ProgramInfo& compileComputeProgram(const JsString& id, const JsString& source, const Value& spec);
     const ProgramInfo& compileRenderProgram(const JsString& id, const JsString& source, const Value& spec);
+    std::function<void(const JsString&)> destroyTextureHook_;
 
     const TextureRecord* textureFor(const Value& texId) const;
     const TextureRecord* textureOrUnscoped(const Value& texId) const;
