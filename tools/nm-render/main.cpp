@@ -501,6 +501,10 @@ bool portable_valid(const nm::Value& def, const nm::JsString& func) {
     if (!ns.is_undefined() && !nm::jsv::strict_equals(ns, nm::Value(u"user"))) return false;
     const nm::Value starter = field(u"starter");
     if (!starter.is_undefined() && !starter.is_bool()) return false;
+    for (const char16_t* hook : {u"onInit", u"onUpdate", u"onDestroy", u"asyncInit"}) {
+        const nm::Value hookValue = field(hook);
+        if (!hookValue.is_undefined() && !hookValue.is_function()) return false;
+    }
     const nm::Value passes = field(u"passes");
     if (!passes.is_array() || passes.as_array().empty()) return false;
     const nm::Value shaders = field(u"shaders");
