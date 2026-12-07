@@ -65,7 +65,7 @@ const JsList& uiControls() {
     static const JsList controls = {
         JsText(u"slider"), JsText(u"checkbox"), JsText(u"dropdown"),
         JsText(u"color"),  JsText(u"button"),   JsText(u"vector3"),
-        JsText(u"vec3"),
+        JsText(u"vec3"),   JsText(u"surface"),
     };
     return controls;
 }
@@ -93,10 +93,12 @@ const JsList& globalSpecKeys() {
     static const JsList keys = {
         JsText(u"type"), JsText(u"default"), JsText(u"uniform"),
         JsText(u"define"), JsText(u"choices"), JsText(u"enum"),
+        JsText(u"displayOrder"),
         JsText(u"min"), JsText(u"max"), JsText(u"step"),
         JsText(u"zero"), JsText(u"randMin"), JsText(u"randMax"),
         JsText(u"randChance"), JsText(u"randChoices"),
-        JsText(u"colorModeUniform"), JsText(u"ui"),
+        JsText(u"colorModeUniform"), JsText(u"inheritsSeed"),
+        JsText(u"unset"), JsText(u"ui"),
     };
     return keys;
 }
@@ -200,17 +202,22 @@ const JsList& dimSpecKeys() {
     return keys;
 }
 
-// Top-level grammar keys (reference TOP_LEVEL_KEYS) plus catalog metadata.
+// Top-level grammar keys (reference TOP_LEVEL_KEYS) plus catalog/portable metadata.
 const JsList& topLevelKeys() {
     static const JsList keys = {
+        JsText(u"format"), JsText(u"version"), JsText(u"starter"),
         JsText(u"name"), JsText(u"namespace"), JsText(u"func"),
-        JsText(u"description"), JsText(u"tags"), JsText(u"globals"),
+        JsText(u"description"), JsText(u"feature"), JsText(u"tags"),
+        JsText(u"loopLevel"), JsText(u"globals"),
         JsText(u"passes"), JsText(u"textures"), JsText(u"textures3d"),
         JsText(u"shaders"), JsText(u"uniformLayout"), JsText(u"uniformLayouts"),
         JsText(u"paramAliases"), JsText(u"openCategories"),
         JsText(u"defaultProgram"), JsText(u"hidden"), JsText(u"deprecatedBy"),
         JsText(u"externalTexture"), JsText(u"externalMesh"),
-        JsText(u"builtinMeshes"), JsText(u"outputTex3d"), JsText(u"outputGeo"),
+        JsText(u"builtinMeshes"), JsText(u"outputTex"), JsText(u"outputTex3d"),
+        JsText(u"outputGeo"), JsText(u"outputXyz"), JsText(u"outputVel"),
+        JsText(u"outputRgba"), JsText(u"cooperatingGroups"),
+        JsText(u"tiling"), JsText(u"tilingReason"), JsText(u"samplingRadius"),
         JsText(u"state"), JsText(u"uniforms"),
         JsText(u"onInit"), JsText(u"onUpdate"), JsText(u"onDestroy"),
         JsText(u"asyncInit"),
@@ -1537,6 +1544,21 @@ std::vector<std::string> validateEffectDefinition(const JsValue& def) {
                     context.globalUniformNames.insert(uniform.toString());
                 }
             }
+        }
+    }
+
+    // --- Portable package format/version admission (fail-closed) ---
+    const JsValue formatV = source.value(JsText(u"format"));
+    const JsValue versionV = source.value(JsText(u"version"));
+    if (!formatV.isUndefined()) {
+        if (!formatV.isString() || formatV.toString() != JsText(u"noisemaker-portable-effect")) {
+            errors.push_back("Unsupported Portable effect format '" + jsStringOf(formatV) + "'");
+        }
+    }
+    if (!versionV.isUndefined()) {
+        if (!isJsInteger(versionV) || (versionV.toDouble() != 1.0 && versionV.toDouble() != 2.0)) {
+            errors.push_back("Unsupported Portable effect version '" + jsStringOf(versionV)
+                             + "' (supported versions: 1, 2)");
         }
     }
 

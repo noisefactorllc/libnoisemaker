@@ -160,6 +160,8 @@ private:
     JsonArray namespaceImports_;
     JsonObject namespaceDefault_;
     bool hasNamespaceDefault_ = false;
+    bool hasShaders_ = false;
+    JsonObject shadersDirective_;
 
     // --- cursor helpers ---------------------------------------------
     bool inBounds(int idx) const { return idx >= 0 && idx < std::ssize(tokens_); }
@@ -279,6 +281,8 @@ private:
 
     JsonObject parseRenderDirective();
     void parseSearchDirective();
+    bool isShadersDirectiveStart() const;
+    void parseShadersDirective(bool hasOtherStatements);
     void validateNamespace(const Token& token);
     JsonArray parseBlock(JsonArray* trailing = nullptr);
     JsonObject parseStatement();
@@ -358,6 +362,10 @@ JsonObject Parser::parseProgram() {
             parseSearchDirective();
             continue;
         }
+        if (isShadersDirectiveStart()) {
+            parseShadersDirective(!plans.isEmpty() || !vars.isEmpty() || hasRender);
+            continue;
+        }
         if (peek().type == TokenType::RENDER) {
             // consumeRender() inlined: the reference's "Duplicate render()"
             // guard is unreachable given the unconditional `break` right
@@ -403,6 +411,7 @@ JsonObject Parser::parseProgram() {
     program.insert(LangString(u"plans"), plans);
     program.insert(LangString(u"render"), hasRender ? JsonValue(render) : JsonValue(JsonValue::Null));
     if (!vars.isEmpty()) program.insert(LangString(u"vars"), vars);
+    if (hasShaders_) program.insert(LangString(u"shaders"), shadersDirective_);
     if (!trailingComments.isEmpty()) program.insert(LangString(u"trailingComments"), trailingComments);
 
     JsonArray searchOrderJson;
@@ -463,6 +472,93 @@ void Parser::parseSearchDirective() {
     namespaceDefault_.insert(LangString(u"explicit"), true);
     hasNamespaceDefault_ = true;
 
+    while (peek().type == TokenType::SEMICOLON) advance();
+}
+
+namespace {
+bool isValidShaders1xVersion(const LangString& version) {
+    if (version.isEmpty()) return false;
+    int partIndex = 0;
+    int partStart = 0;
+    const int n = static_cast<int>(version.size());
+    for (int i = 0; i <= n; ++i) {
+        if (i < n && version.at(i) != u'.') continue;
+        const int len = i - partStart;
+        if (len <= 0 || partIndex >= 3) return false;
+        for (int j = partStart; j < i; ++j) {
+            const char16_t c = version.at(j);
+            if (c < u'0' || c > u'9') return false;
+        }
+        if (partIndex == 0) {
+            if (len != 1 || version.at(partStart) != u'1') return false;
+        } else if (len > 1 && version.at(partStart) == u'0') {
+            return false;
+        }
+        ++partIndex;
+        partStart = i + 1;
+    }
+    return partIndex >= 1 && partIndex <= 3;
+}
+}  // namespace
+
+bool Parser::isShadersDirectiveStart() const {
+    const Token& t = peek();
+    if (t.type != TokenType::IDENT || t.lexeme != LangString(u"shaders")) return false;
+    const Token* next = tokenAt(current_ + 1);
+    if (!next) return true;
+    return next->type != TokenType::LPAREN && next->type != TokenType::DOT;
+}
+
+void Parser::parseShadersDirective(bool hasOtherStatements) {
+    const Token t = advance(); // consume 'shaders'
+    if (hasShaders_) {
+        throw parserErrorAt(LangString(u"P014"),
+                            LangString(u"Only one shaders directive is allowed per program"), t);
+    }
+    if (hasOtherStatements) {
+        throw parserErrorAt(LangString(u"P014"),
+                            LangString(u"'shaders' directive must appear before other statements"), t);
+    }
+    if (!hasSearch_) {
+        throw parserErrorAt(LangString(u"P014"),
+                            LangString(u"'shaders' directive must follow the search directive"), t);
+    }
+    const Token first = peek();
+    if (first.type != TokenType::NUMBER || first.line != t.line) {
+        throw parserErrorAt(LangString(u"P014"),
+                            LangString(u"The shaders version must be a 1.x version (1, 1.0, or 1.0.353)"), first);
+    }
+    Token prev = advance();
+    LangString version = prev.lexeme;
+    while (peek().type == TokenType::NUMBER
+           && peek().lexeme.starts_with(u".")
+           && peek().line == prev.line
+           && peek().col == prev.col + static_cast<int>(prev.lexeme.size())) {
+        prev = advance();
+        version += prev.lexeme;
+    }
+    const Token trailing = peek();
+    if (trailing.line == t.line
+        && trailing.type != TokenType::EOF_
+        && trailing.type != TokenType::SEMICOLON
+        && trailing.type != TokenType::COMMENT) {
+        throw parserErrorAt(LangString(u"P014"),
+                            LangString(u"Unexpected token '%1' in shaders directive").arg(trailing.lexeme),
+                            trailing);
+    }
+    if (!isValidShaders1xVersion(version)) {
+        throw parserErrorAt(LangString(u"P014"),
+                            LangString(u"The shaders version '%1' must be a 1.x version (1, 1.0, or 1.0.353)")
+                                .arg(version),
+                            first);
+    }
+    JsonObject loc;
+    loc.insert(LangString(u"line"), t.line);
+    loc.insert(LangString(u"col"), t.col);
+    shadersDirective_ = JsonObject();
+    shadersDirective_.insert(LangString(u"value"), version);
+    shadersDirective_.insert(LangString(u"loc"), loc);
+    hasShaders_ = true;
     while (peek().type == TokenType::SEMICOLON) advance();
 }
 

@@ -45,6 +45,9 @@ function projectGlobal (spec) {
   if (spec.max !== undefined) out.max = spec.max
   if (spec.zero !== undefined) out.zero = spec.zero
   if (spec.choices !== undefined) out.choices = spec.choices
+  if (spec.displayOrder !== undefined) out.displayOrder = spec.displayOrder
+  if (spec.unset !== undefined) out.unset = spec.unset
+  if (spec.inheritsSeed !== undefined) out.inheritsSeed = spec.inheritsSeed
   if (spec.colorModeUniform !== undefined) out.colorModeUniform = spec.colorModeUniform
   if (spec.ui?.control !== undefined || spec.ui?.hidden === true || spec.ui?.format !== undefined) {
     out.ui = {}
@@ -135,13 +138,29 @@ function convertEffect (instance, namespace, name) {
     process.stderr.write(`[convert] WARN: ${mkey} not in manifest — starter defaults to false\n`)
   }
   def.starter = !!(mentry && mentry.starter)
+  if (instance.format !== undefined && instance.format !== 'noisemaker-portable-effect') {
+    throw new Error(`${namespace}/${name}: unsupported Portable format ${JSON.stringify(instance.format)}`)
+  }
+  if (instance.version !== undefined && instance.version !== 1 && instance.version !== 2) {
+    throw new Error(`${namespace}/${name}: unsupported Portable version ${JSON.stringify(instance.version)}`)
+  }
   if (instance.tags) def.tags = instance.tags
   if (instance.description) def.description = instance.description
+  if (instance.tiling !== undefined) def.tiling = instance.tiling
+  if (instance.tilingReason !== undefined) def.tilingReason = instance.tilingReason
+  if (instance.samplingRadius !== undefined) def.samplingRadius = instance.samplingRadius
+  if (instance.loopLevel !== undefined) def.loopLevel = instance.loopLevel
+  if (instance.cooperatingGroups !== undefined) def.cooperatingGroups = instance.cooperatingGroups
   // Deprecated parameter names of a built-in effect (renderer/canvas.js
   // registerParamAliases).
   if (instance.paramAliases) def.paramAliases = instance.paramAliases
   def.globals = projectGlobals(instance.globals)
-  def.passes = (instance.passes || []).map(projectPass)
+  const rawPasses = Array.isArray(instance.passes)
+    ? instance.passes
+    : (instance.passes && typeof instance.passes === 'object'
+        ? Object.entries(instance.passes).map(([passName, passSpec]) => ({ name: passName, ...passSpec }))
+        : [])
+  def.passes = rawPasses.map(projectPass)
   def.textures = projectTextures(instance.textures, false) || {}
 
   // Uniform packing layout (slot/components into the vec4[] UBO). The Godot port
@@ -214,6 +233,27 @@ async function loadInstance (bundlePath) {
   return typeof value === 'function' ? new value() : value
 }
 
+const INCLUDE_RE = /^[ \t]*#include[ \t]+"([^"]+)"[ \t]*$/gm
+
+function expandShaderIncludes (source, currentDir, seen = new Set()) {
+  if (!source.includes('#include')) return source
+  return source.replace(INCLUDE_RE, (_, relPath) => {
+    const resolved = resolve(currentDir, relPath)
+    if (seen.has(resolved)) {
+      throw new Error(`Cyclic shader include: ${resolved}`)
+    }
+    let body
+    try {
+      body = readFileSync(resolved, 'utf8')
+    } catch {
+      throw new Error(`Missing shader include: ${relPath} (resolved ${resolved})`)
+    }
+    const nextSeen = new Set(seen)
+    nextSeen.add(resolved)
+    return expandShaderIncludes(body, dirname(resolved), nextSeen)
+  })
+}
+
 async function main () {
   let written = 0
   for (const id of Object.keys(manifest).sort()) {
@@ -231,7 +271,10 @@ async function main () {
       for (const file of sourcePrograms) {
         const program = file.slice(0, -lang.length - 1)
         const attached = instance.shaders?.[program]?.[lang]
-        const bytes = typeof attached === 'string' ? attached : readFileSync(join(sourceDir, file))
+        const rawBytes = typeof attached === 'string' ? attached : readFileSync(join(sourceDir, file))
+        const bytes = typeof rawBytes === 'string'
+          ? expandShaderIncludes(rawBytes, sourceDir)
+          : (rawBytes.includes('#include') ? Buffer.from(expandShaderIncludes(rawBytes.toString('utf8'), sourceDir), 'utf8') : rawBytes)
         const shaderPath = join(outDir, lang, namespace, func, file)
         mkdirSync(dirname(shaderPath), { recursive: true })
         writeFileSync(shaderPath, bytes)

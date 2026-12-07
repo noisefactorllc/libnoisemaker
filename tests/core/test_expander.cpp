@@ -545,8 +545,8 @@ int main() {
             + big + libnoisemaker::JsText(u").write(o0)\nrender(o0)\n"));
         check(r.errors.isEmpty(), "overflowing bitEffects mode: no expand errors");
         const libnoisemaker::ExpandedPass* bitPass = findPass(r, libnoisemaker::JsText(u"node_1_pass_0"));
-        check(bitPass != nullptr && bitPass->program.endsWith(libnoisemaker::JsText(u"__MODE_Infinity")),
-              "overflowing literal in define-backed param produces __MODE_Infinity suffix");
+        check(bitPass != nullptr && bitPass->program.endsWith(libnoisemaker::JsText(u"__MODE_1")),
+              "overflowing literal in int define-backed param is refused (S016) and falls back to default __MODE_1");
     }
 
     {

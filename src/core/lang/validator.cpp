@@ -1,4 +1,5 @@
 #include "validator.h"
+#include "core/value/js_math.h"
 #include "core/value/js_number.h"
 
 #include "ast.h"
@@ -327,6 +328,82 @@ JsText nodeType(const JsValue& node) { return node.isObject() ? node.toObject().
 // declareVar below).
 std::optional<size_t> objectIdentity(const JsValue& nodeVal);
 
+constexpr double kDiscreteIntLimit = 16777216.0;
+
+struct DiscreteIntResult {
+    bool ok = false;
+    bool nonFinite = false;
+    double rounded = 0.0;
+    double value = 0.0;
+    bool outOfRange = false;
+};
+
+DiscreteIntResult coerceDiscreteInt(double raw, const JsValue& minValue, const JsValue& maxValue) {
+    DiscreteIntResult res;
+    if (!std::isfinite(raw)) {
+        res.nonFinite = true;
+        return res;
+    }
+    if (std::fabs(raw) >= kDiscreteIntLimit) return res;
+    double rounded = js::round(raw);
+    if (!std::isfinite(rounded) || std::fabs(rounded) >= kDiscreteIntLimit) return res;
+    if (rounded == 0.0) rounded = 0.0;
+
+    double clamped = rounded;
+    if (minValue.isDouble() && std::isfinite(minValue.toDouble()) && clamped < minValue.toDouble()) {
+        clamped = minValue.toDouble();
+    }
+    if (maxValue.isDouble() && std::isfinite(maxValue.toDouble()) && clamped > maxValue.toDouble()) {
+        clamped = maxValue.toDouble();
+    }
+    if (clamped == 0.0) clamped = 0.0;
+
+    res.ok = true;
+    res.rounded = rounded;
+    res.value = clamped;
+    res.outOfRange = (clamped != rounded);
+    return res;
+}
+
+bool isLegacy1xShadersVersion(const JsText& version) {
+    if (version.isEmpty()) return false;
+    int partIndex = 0;
+    int partStart = 0;
+    const int n = static_cast<int>(version.size());
+    for (int i = 0; i <= n; ++i) {
+        if (i < n && version.at(i) != u'.') continue;
+        const int len = i - partStart;
+        if (len <= 0 || partIndex >= 3) return false;
+        for (int j = partStart; j < i; ++j) {
+            const char16_t c = version.at(j);
+            if (c < u'0' || c > u'9') return false;
+        }
+        if (partIndex == 0) {
+            if (len != 1 || version.at(partStart) != u'1') return false;
+        } else if (len > 1 && version.at(partStart) == u'0') {
+            return false;
+        }
+        ++partIndex;
+        partStart = i + 1;
+    }
+    return partIndex >= 1 && partIndex <= 3;
+}
+
+bool isValidElementIdentity(const JsText& id) {
+    if (id.isEmpty()) return false;
+    const char16_t first = id.at(0);
+    if (!((first >= u'A' && first <= u'Z') || (first >= u'a' && first <= u'z') || first == u'_')) {
+        return false;
+    }
+    for (int i = 1; i < static_cast<int>(id.size()); ++i) {
+        const char16_t c = id.at(i);
+        if (!((c >= u'A' && c <= u'Z') || (c >= u'a' && c <= u'z') || (c >= u'0' && c <= u'9') || c == u'_')) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // ---------------------------------------------------------------- Validator
 
 class Validator {
@@ -342,6 +419,8 @@ private:
     JsSet<JsText> reportedAutomationCycles_;
     JsList programSearchOrder_;
     int tempIndex_ = 0;
+    bool isLegacy1x_ = false;
+    JsSet<JsText> seenElementIds_;
     // Identifier nodes that already have their S003 for a read before the let
     std::unordered_set<size_t> readsBeforeLet_;
     // The names of the top-level lets that come after the current statement
@@ -389,7 +468,8 @@ private:
     bool isOwnChoice(const ParamDef& def, const JsText& name);
     JsValue resolveArgs(JsArray& chain, const OpSpec& spec, const JsObject& call, const JsText& opName,
                             const JsObject& original, JsObject& args, const JsText& writeName,
-                            JsObject* resolvedKwargs);
+                            JsObject* resolvedKwargs, JsArray* authoredInputs = nullptr,
+                            bool* idDuplicate = nullptr);
     JsValue mirrorNestedMemberPaths(const JsValue& node);
     void resolveSurfaceArg(JsArray& chain, const ParamDef& def, const JsValue& node, const JsObject& call,
                             JsObject& args, const JsText& argKey, const JsText& writeName);
@@ -1396,13 +1476,18 @@ int Validator::processChain(JsArray& chain, const JsArray& calls, int input, boo
             continue;
         }
         const bool starterHasInput = starter && current != -1;
-        const int fromInput = starterHasInput ? -1 : current;
-        if (starterHasInput) pushDiag(JsText(u"S005"), originalVal);
+        const bool legacyStarterConflict = starterHasInput && isLegacy1x_;
+        const int fromInput = legacyStarterConflict ? -1 : current;
+        if (legacyStarterConflict) pushDiag(JsText(u"S005"), originalVal);
 
         JsObject args;
         JsObject resolvedKwargs;
+        JsArray authoredInputs;
+        bool idDuplicate = false;
         const JsValue argSources = resolveArgs(chain, *spec, call, opName, original, args, writeName,
-                                               &resolvedKwargs);
+                                               &resolvedKwargs,
+                                               (starterHasInput && !isLegacy1x_) ? &authoredInputs : nullptr,
+                                               &idDuplicate);
         // resolveCall spreads a stored Call's kwargs, retaining references
         // to nested argument objects in JS. Member-path normalization of an
         // inherited argument is therefore visible in a later `return var`.
@@ -1427,6 +1512,11 @@ int Validator::processChain(JsArray& chain, const JsArray& calls, int input, boo
         step.insert(JsText(u"args"), args);
         step.insert(JsText(u"from"), fromInput == -1 ? JsValue(JsValue::Null) : JsValue(fromInput));
         step.insert(JsText(u"temp"), idx);
+        if (starterHasInput && !isLegacy1x_) {
+            step.insert(JsText(u"inlineStarter"), true);
+            if (!authoredInputs.isEmpty()) step.insert(JsText(u"authoredInputs"), authoredInputs);
+        }
+        if (idDuplicate) step.insert(JsText(u"idDuplicate"), true);
         const JsValue nsSnap = buildNamespaceSnapshot(callNs);
         if (!nsSnap.isUndefined()) step.insert(JsText(u"namespace"), nsSnap);
         if (original.contains(JsText(u"leadingComments"))) {
@@ -1457,7 +1547,8 @@ bool matchesRefPattern(const JsText& name, const JsText& prefix) {
 
 JsValue Validator::resolveArgs(JsArray& chain, const OpSpec& spec, const JsObject& call,
                                    const JsText& opName, const JsObject& original, JsObject& args,
-                                   const JsText& writeName, JsObject* resolvedKwargs) {
+                                   const JsText& writeName, JsObject* resolvedKwargs,
+                                   JsArray* authoredInputs, bool* idDuplicate) {
     const bool hasKw = call.contains(JsText(u"kwargs"));
     JsObject kw = hasKw ? call.value(JsText(u"kwargs")).toObject() : JsObject();
     if (hasKw) {
@@ -1471,8 +1562,14 @@ JsValue Validator::resolveArgs(JsArray& chain, const OpSpec& spec, const JsObjec
 
     for (int i = 0; i < std::ssize(spec.args); ++i) {
         const ParamDef& def = spec.args.at(i);
-        JsValue node = (hasKw && kw.contains(def.name)) ? kw.value(def.name)
-                                                             : (i < std::ssize(callArgs) ? callArgs.at(i) : JsValue(JsValue::Undefined));
+        const bool suppliedByKw = hasKw && kw.contains(def.name);
+        const bool suppliedByPos = !suppliedByKw && i < std::ssize(callArgs);
+        if (authoredInputs && (suppliedByKw || suppliedByPos)
+            && (def.type == JsText(u"surface") || def.type == JsText(u"volume") || def.type == JsText(u"geometry"))) {
+            authoredInputs->append(def.name);
+        }
+        JsValue node = suppliedByKw ? kw.value(def.name)
+                                    : (suppliedByPos ? callArgs.at(i) : JsValue(JsValue::Undefined));
         node = substitute(node);
         const JsText argKey = def.name;
 
@@ -1581,6 +1678,31 @@ JsValue Validator::resolveArgs(JsArray& chain, const OpSpec& spec, const JsObjec
             // header).
             resolveNumericArg(def, node, call, spec, args, argKey);
         }
+    }
+
+    // _id meta-argument (element identity for persistent state keying).
+    if (hasKw && kw.contains(JsText(u"_id"))) {
+        const JsValue idNode = kw.value(JsText(u"_id"));
+        if (nodeType(idNode) == NodeKind::String) {
+            const JsText decoded = decodeJsonStringLiteralContent(idNode.toObject().value(JsText(u"value")).toString());
+            if (!isValidElementIdentity(decoded)) {
+                pushDiag(JsText(u"S001"), idNode,
+                         JsText(u"Invalid element _id '%1' for %2()").arg(decoded, call.value(JsText(u"name")).toString()));
+            } else {
+                if (seenElementIds_.contains(decoded)) {
+                    pushDiag(JsText(u"S010"), idNode,
+                             JsText(u"Duplicate element _id '%1'").arg(decoded));
+                    if (idDuplicate) *idDuplicate = true;
+                } else {
+                    seenElementIds_.insert(decoded);
+                }
+                args.insert(JsText(u"_id"), decoded);
+            }
+        } else {
+            pushDiag(JsText(u"S001"), idNode,
+                     JsText(u"Element _id for %1() must be a string").arg(call.value(JsText(u"name")).toString()));
+        }
+        seen.insert(JsText(u"_id"));
     }
 
     // _skip meta-argument (reference/02 SS6.14).
@@ -2091,10 +2213,46 @@ void Validator::resolveNumericArg(const ParamDef& def, const JsValue& node, cons
         args.insert(argKey, def.defaultValue);
         return;
     }
+    auto applyDiscreteInt = [&](double rawVal, JsValue& outVal) -> bool {
+        const DiscreteIntResult coerced = coerceDiscreteInt(rawVal, def.minValue, def.maxValue);
+        if (!coerced.ok) {
+            const JsText detail = coerced.nonFinite
+                ? JsText(u"Integer parameter '%1' in %2() requires a finite number (got %3)")
+                      .arg(def.name, call.value(JsText(u"name")).toString(), js::numberToString(rawVal))
+                : JsText(u"Integer parameter '%1' in %2() must round to an exact integer within |value| < 16777216 (got %3)")
+                      .arg(def.name, call.value(JsText(u"name")).toString(), js::numberToString(rawVal));
+            pushDiag(JsText(u"S016"), node, detail);
+            outVal = def.defaultValue;
+            return false;
+        }
+        if (coerced.outOfRange) {
+            pushDiag(JsText(u"S002"), node,
+                     JsText(u"Argument out of range for '%1' in %2() (got %3, clamped to %4)")
+                         .arg(def.name, call.value(JsText(u"name")).toString(),
+                              js::numberToString(coerced.rounded), js::numberToString(coerced.value)));
+        }
+        outVal = JsValue(coerced.value);
+        return true;
+    };
+
     if (t == NodeKind::Number || t == NodeKind::Boolean) {
         const JsObject n = node.toObject();
         const JsValue raw = n.value(JsText(u"value"));
         const JsValue value = (t == NodeKind::Boolean) ? JsValue(raw.toBool() ? 1.0 : 0.0) : raw;
+        if (def.type == JsText(u"int")) {
+            JsValue coercedVal;
+            const double rawNum = value.isDouble() ? value.toDouble() : std::numeric_limits<double>::quiet_NaN();
+            const bool ok = applyDiscreteInt(rawNum, coercedVal);
+            if (ok && n.contains(JsText(u"_varRef"))) {
+                JsObject wrapped;
+                wrapped.insert(JsText(u"_varRef"), n.value(JsText(u"_varRef")));
+                wrapped.insert(JsText(u"value"), coercedVal);
+                args.insert(argKey, wrapped);
+            } else {
+                args.insert(argKey, coercedVal);
+            }
+            return;
+        }
         // JSON cloning turns nonfinite Number values into null. JS compares
         // null numerically as zero but leaves it null when no bound clamps it.
         JsValue clamped = value;
@@ -2516,6 +2674,14 @@ JsValue Validator::compileAutomationDescriptor(const JsObject& node, int depth) 
 JsObject Validator::run(const JsObject& input) {
     size_t next_identity = 0;
     const JsObject ast(assignNodeIdentities(input.raw(), next_identity));
+    const JsValue shadersVal = ast.value(JsText(u"shaders"));
+    JsText shadersVersion;
+    if (shadersVal.isObject() && shadersVal.toObject().value(JsText(u"value")).isString()) {
+        shadersVersion = shadersVal.toObject().value(JsText(u"value")).toString();
+    } else if (shadersVal.isString()) {
+        shadersVersion = shadersVal.toString();
+    }
+    isLegacy1x_ = isLegacy1xShadersVersion(shadersVersion);
     const JsValue renderVal = ast.value(JsText(u"render"));
     const JsValue render = renderVal.isObject() ? renderVal.toObject().value(JsText(u"name")) : JsValue(JsValue::Null);
 
@@ -2577,6 +2743,9 @@ JsObject Validator::run(const JsObject& input) {
     JsArray searchNamespaces;
     for (const JsText& ns : programSearchOrder_) searchNamespaces.append(ns);
     result.insert(JsText(u"searchNamespaces"), searchNamespaces);
+    if (!shadersVersion.isEmpty()) {
+        result.insert(JsText(u"shaders"), shadersVersion);
+    }
     if (ast.contains(JsText(u"trailingComments"))) {
         result.insert(JsText(u"trailingComments"), ast.value(JsText(u"trailingComments")));
     }

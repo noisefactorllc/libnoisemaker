@@ -319,10 +319,64 @@ void test_recreate_texture_preserving_cleans_up_temp_texture_on_failure() {
     }
 }
 
+void test_element_id_scoped_uniforms_and_caps() {
+    PreserveTrackingDevice device;
+    WebGPUBackend backend(device);
+
+    Object passA;
+    passA.set(u"id", Value(u"pass_a"));
+    passA.set(u"type", Value(u"render"));
+    passA.set(u"program", Value(u"noop"));
+    Object uniformsA;
+    uniformsA.set(u"stateSize_id_a@render.pointsEmit", Value(64.0));
+    uniformsA.set(u"volumeSize_id_a@synth3d.noise3d", Value(16.0));
+    passA.set(u"uniforms", Value(std::move(uniformsA)));
+    passA.set(u"inputs", Value(Object{}));
+    passA.set(u"outputs", Value(Object{}));
+
+    Object passB;
+    passB.set(u"id", Value(u"pass_b"));
+    passB.set(u"type", Value(u"render"));
+    passB.set(u"program", Value(u"noop"));
+    Object uniformsB;
+    uniformsB.set(u"stateSize_id_b@render.pointsEmit", Value(128.0));
+    passB.set(u"uniforms", Value(std::move(uniformsB)));
+    passB.set(u"inputs", Value(Object{}));
+    passB.set(u"outputs", Value(Object{}));
+
+    Array passes;
+    passes.push_back(Value(std::move(passA)));
+    passes.push_back(Value(std::move(passB)));
+
+    Object graph;
+    graph.set(u"passes", Value(std::move(passes)));
+    graph.set(u"textures", Value(Object{}));
+    graph.set(u"programs", Value(Object{}));
+
+    Pipeline pipeline(Value(std::move(graph)), backend, Pipeline::Options{});
+
+    // volumeSize_id_* must clamp to sqrt(maxTextureSize) (RecordingDevice default 8192 -> 64),
+    // while an unrelated _id_ uniform stays unclamped.
+    pipeline.setUniform(u"volumeSize_id_a@synth3d.noise3d", Value(512.0));
+    NM_CHECK(pipeline.globalUniforms().as_object().find(u"volumeSize_id_a@synth3d.noise3d")->as_number() == 64.0);
+    pipeline.setUniform(u"otherUniform_id_a@synth3d.noise3d", Value(512.0));
+    NM_CHECK(pipeline.globalUniforms().as_object().find(u"otherUniform_id_a@synth3d.noise3d")->as_number() == 512.0);
+
+    // stateSize_id_* must clamp to maxStateSize (default 2048) and must NOT fan out to sibling _id_b.
+    pipeline.setUniform(u"stateSize_id_a@render.pointsEmit", Value(8192.0));
+    NM_CHECK(pipeline.globalUniforms().as_object().find(u"stateSize_id_a@render.pointsEmit")->as_number() == 2048.0);
+    const auto& outPasses = pipeline.graph().as_object().find(u"passes")->as_array();
+    NM_CHECK(outPasses[0].as_object().find(u"uniforms")->as_object()
+                 .find(u"stateSize_id_a@render.pointsEmit")->as_number() == 2048.0);
+    NM_CHECK(outPasses[1].as_object().find(u"uniforms")->as_object()
+                 .find(u"stateSize_id_b@render.pointsEmit")->as_number() == 128.0);
+}
+
 }  // namespace
 
 int main() {
     test_recreate_texture_preserving_cleans_up_temp_texture_on_failure();
+    test_element_id_scoped_uniforms_and_caps();
     std::printf("test_pipeline_lifecycle: ok\n");
     return 0;
 }

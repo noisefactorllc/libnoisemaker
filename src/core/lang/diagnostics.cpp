@@ -19,6 +19,7 @@ const std::unordered_map<JsString, DiagnosticInfo>& table() {
         {u"P008", {"Unknown subchain argument key", "warning", "parser"}},
         {u"P009", {"Duplicate subchain argument key", "warning", "parser"}},
         {u"P010", {"Missing ',' between subchain arguments", "warning", "parser"}},
+        {u"P014", {"Invalid shaders directive", "error", "parser"}},
         {u"S001", {"Unknown identifier", "error", "semantic"}},
         {u"S002", {"Argument out of range", "warning", "semantic"}},
         {u"S003", {"Variable used before assignment", "error", "semantic"}},
@@ -28,6 +29,8 @@ const std::unordered_map<JsString, DiagnosticInfo>& table() {
         {u"S007", {"Deprecated parameter alias", "warning", "semantic"}},
         {u"S008", {"Deprecated effect", "warning", "semantic"}},
         {u"S009", {"Too many positional arguments", "warning", "semantic"}},
+        {u"S010", {"Duplicate element id", "error", "semantic"}},
+        {u"S016", {"Integer argument out of exact range", "error", "semantic"}},
         {u"R001", {"Runtime error", "error", "runtime"}},
     };
     return t;

@@ -302,7 +302,8 @@ std::optional<JsString> Pipeline::parseGlobalName(const Value& texId) {
 }
 
 bool Pipeline::isVolumeSizeUniform(const JsString& name) {
-    return name == u"volumeSize" || startsWith(name, u"volumeSize_chain_") || startsWith(name, u"volumeSize_node_");
+    return name == u"volumeSize" || startsWith(name, u"volumeSize_chain_") || startsWith(name, u"volumeSize_node_") ||
+           startsWith(name, u"volumeSize_id_");
 }
 
 Value Pipeline::clampVolumeSize(const Value& value) {
@@ -951,12 +952,23 @@ void setPair(Object& g, const JsString& key, double a, double b) {
     }
 }
 
-// /^(xyz|vel|rgba|points_trail)_node_\d+$/
+bool isElementStateKey(const JsString& key) {
+    if (!startsWith(key, u"id_") || key.size() <= 4) return false;
+    const size_t at = key.find(u'@', 3);
+    if (at == JsString::npos || at == 3 || at + 1 >= key.size()) return false;
+    return key.find(u'@', at + 1) == JsString::npos;
+}
+
+// /^(xyz|vel|rgba|points_trail)_(node_\d+|id_[^@]+@[^@]+)$/
 bool isScopedParticleTexture(const JsString& name) {
-    for (const JsString prefix : {u"xyz_node_", u"vel_node_", u"rgba_node_", u"points_trail_node_"}) {
+    for (const JsString prefix : {u"xyz_", u"vel_", u"rgba_", u"points_trail_"}) {
         if (name.size() <= prefix.size() || name.compare(0, prefix.size(), prefix) != 0) continue;
-        return std::all_of(name.begin() + static_cast<std::ptrdiff_t>(prefix.size()), name.end(),
-                           [](char16_t c) { return c >= u'0' && c <= u'9'; });
+        const JsString suffix = name.substr(prefix.size());
+        if (startsWith(suffix, u"node_") && suffix.size() > 5) {
+            return std::all_of(suffix.begin() + 5, suffix.end(),
+                               [](char16_t c) { return c >= u'0' && c <= u'9'; });
+        }
+        return isElementStateKey(suffix);
     }
     return false;
 }
@@ -1450,8 +1462,12 @@ void Pipeline::render(double time) {
 // Parameters.
 
 namespace {
-// /_node_\d+$/ or /_chain_\d+$/
+// /_node_\d+$/, /_chain_\d+$/, or /_id_[^@]+@[^@]+$/
 bool isScopedName(const JsString& name) {
+    const size_t idPos = name.rfind(u"_id_");
+    if (idPos != JsString::npos && isElementStateKey(name.substr(idPos + 1))) {
+        return true;
+    }
     size_t end = name.size();
     while (end > 0 && name[end - 1] >= u'0' && name[end - 1] <= u'9') --end;
     if (end == name.size()) return false;
@@ -1462,7 +1478,8 @@ bool isScopedName(const JsString& name) {
 
 void Pipeline::setUniform(const JsString& name, Value value) {
     // The particle state cap of the device.
-    if ((name == u"stateSize" || startsWith(name, u"stateSize_node_")) && value.is_number()) {
+    if ((name == u"stateSize" || startsWith(name, u"stateSize_node_") || startsWith(name, u"stateSize_id_")) &&
+        value.is_number()) {
         const Value cap = jsv::member(backend_.capabilities(), u"maxStateSize");
         const double maxStateSize = jsv::truthy(cap) ? jsv::to_number(cap) : 2048;
         if (value.as_number() > maxStateSize) value = Value(maxStateSize);

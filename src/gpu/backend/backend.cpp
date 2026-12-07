@@ -30,8 +30,12 @@ JsString runtimeShader(const char16_t* name) { return jsv::member(runtimeShaders
 bool startsWith(const JsString& text, const char16_t* prefix) { return text.rfind(prefix, 0) == 0; }
 bool contains(const JsString& text, const char16_t* part) { return text.find(part) != JsString::npos; }
 
-// texId.replace(/_chain_\d+$/, '')
+// texId.replace(/(?:_chain_\d+|_id_.+)$/, '')
 JsString unscoped(const JsString& id) {
+    const size_t idMarker = id.rfind(u"_id_");
+    if (idMarker != JsString::npos && idMarker + 4 < id.size()) {
+        return id.substr(0, idMarker);
+    }
     size_t end = id.size();
     while (end > 0 && id[end - 1] >= u'0' && id[end - 1] <= u'9') --end;
     if (end == id.size()) return id;

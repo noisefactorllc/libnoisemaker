@@ -795,9 +795,15 @@ int main() {
         const libnoisemaker::JsText big(std::u16string(u"1") + std::u16string(309, u'0'));
 
         const libnoisemaker::JsObject clampOut = validateSrc(
+            libnoisemaker::JsText(u"search synth\nnoise(scaleX: ") + big + libnoisemaker::JsText(u").write(o0)\nrender(o0)\n"));
+        check(args(clampOut, 0, 0).value(libnoisemaker::JsText(u"scaleX")).toDouble() == 100.0,
+              "overflowing literal clamps float scaleX to max 100");
+
+        const libnoisemaker::JsObject intOverflowOut = validateSrc(
             libnoisemaker::JsText(u"search synth\nnoise(speed: ") + big + libnoisemaker::JsText(u").write(o0)\nrender(o0)\n"));
-        check(args(clampOut, 0, 0).value(libnoisemaker::JsText(u"speed")).toDouble() == 100.0,
-              "overflowing literal clamps speed to max 100");
+        check(anyDiagCode(intOverflowOut, libnoisemaker::JsText(u"S016"))
+                  && args(intOverflowOut, 0, 0).value(libnoisemaker::JsText(u"speed")).toDouble() == 25.0,
+              "overflowing literal on int param emits S016 and falls back to default");
 
         const libnoisemaker::JsObject divOut = validateSrc(
             libnoisemaker::JsText(u"search synth\nnoise(speed: 1 / ") + big + libnoisemaker::JsText(u").write(o0)\nrender(o0)\n"));
@@ -805,9 +811,9 @@ int main() {
               "1 / overflowing literal folds to 0 instead of clamping Infinity to 100");
 
         const libnoisemaker::JsObject mulOut = validateSrc(
-            libnoisemaker::JsText(u"search synth\nnoise(speed: ") + big + libnoisemaker::JsText(u" * 0).write(o0)\nrender(o0)\n"));
-        check(std::isnan(args(mulOut, 0, 0).value(libnoisemaker::JsText(u"speed")).toDouble()),
-              "overflowing literal * 0 produces NaN");
+            libnoisemaker::JsText(u"search synth\nnoise(scaleX: ") + big + libnoisemaker::JsText(u" * 0).write(o0)\nrender(o0)\n"));
+        check(std::isnan(args(mulOut, 0, 0).value(libnoisemaker::JsText(u"scaleX")).toDouble()),
+              "overflowing literal * 0 produces NaN on float param");
 
         const libnoisemaker::JsObject boolOut = validateSrc(
             libnoisemaker::JsText(u"search synth\nnoise(wrap: ") + big + libnoisemaker::JsText(u").write(o0)\nrender(o0)\n"));

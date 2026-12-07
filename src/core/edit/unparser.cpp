@@ -1091,9 +1091,15 @@ JsString unparse(const Value& compiled, const Value& override_input, const Unpar
     if (!jsv::truthy(options.enums)) options.enums = registry.enums().std().raw();
     std::vector<JsString> lines;
     Value search = fallback(jsv::get(compiled, u"searchNamespaces"), Value(Array{}));
+    Value shaders_pragma = jsv::get(compiled, u"shaders");
+    const bool has_shaders_pragma = shaders_pragma.is_string() && !shaders_pragma.as_string().empty();
     if (jsv::to_number(jsv::member(search, u"length")) > 0 && !jsv::truthy(options.omit_search_directive)) {
         if (!search.is_array()) throw jsv::not_a_function(u"searchNamespaces.join");
         lines.push_back(u"search " + jsv::join(search.as_array(), u", "));
+        if (has_shaders_pragma) lines.push_back(u"shaders " + shaders_pragma.as_string());
+        lines.emplace_back();
+    } else if (has_shaders_pragma) {
+        lines.push_back(u"shaders " + shaders_pragma.as_string());
         lines.emplace_back();
     }
     // Keep statement order: each let is written before the first remaining

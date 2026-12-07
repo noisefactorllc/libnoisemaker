@@ -378,20 +378,33 @@ JsList EffectRegistry::resolveParamAliases(const JsText& opName, JsObject& kwarg
 
 bool EffectRegistry::isStarterDef(const JsObject& def) {
     const JsValue passesVal = def.value(JsText(u"passes"));
-    if (!passesVal.isArray()) return true; // no passes => starter
     const JsSet<JsText>& sentinels = starterInputSentinels();
-    for (const JsValue& passVal : passesVal.toArray()) {
-        if (!passVal.isObject()) continue;
+    auto passConsumesSentinel = [&](const JsValue& passVal) -> bool {
+        if (!passVal.isObject()) return false;
         const JsValue inputsVal = passVal.toObject().value(JsText(u"inputs"));
-        if (!inputsVal.isObject()) continue;
+        if (!inputsVal.isObject()) return false;
         const JsObject inputs = inputsVal.toObject();
         for (auto iit = inputs.constBegin(); iit != inputs.constEnd(); ++iit) {
             if (iit.value().isString() && sentinels.contains(iit.value().toString())) {
-                return false;
+                return true;
             }
         }
+        return false;
+    };
+    if (passesVal.isArray()) {
+        for (const JsValue& passVal : passesVal.toArray()) {
+            if (passConsumesSentinel(passVal)) return false;
+        }
+        return true;
     }
-    return true;
+    if (passesVal.isObject()) {
+        const JsObject passesObj = passesVal.toObject();
+        for (auto it = passesObj.constBegin(); it != passesObj.constEnd(); ++it) {
+            if (passConsumesSentinel(it.value())) return false;
+        }
+        return true;
+    }
+    return true; // no passes => starter
 }
 
 JsObject EffectRegistry::opSpecToJson(const OpSpec& spec) {
