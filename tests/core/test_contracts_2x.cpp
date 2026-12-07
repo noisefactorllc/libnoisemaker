@@ -117,6 +117,33 @@ EffectRegistry makeTestRegistry() {
       ]
     })");
 
+    regJson(u"synth3d/volProbe", R"({
+      "name": "volProbe", "namespace": "synth3d", "func": "volProbe", "starter": true,
+      "globals": {
+        "volumeSize": { "type": "int", "default": 64, "min": 16, "max": 128, "uniform": "volumeSize" },
+        "seed": { "type": "int", "default": 1, "min": 0, "max": 100, "uniform": "seed" }
+      },
+      "textures": {
+        "volTex": {
+          "width": { "param": "volumeSize", "default": 64 },
+          "height": { "param": "volumeSize", "power": 2, "default": 64 },
+          "format": "rgba16f"
+        }
+      },
+      "outputTex3d": "volTex",
+      "passes": [
+        { "name": "gen", "program": "gen", "inputs": {}, "outputs": { "fragColor": "volTex" } }
+      ]
+    })");
+
+    regJson(u"render/volView", R"({
+      "name": "volView", "namespace": "render", "func": "volView",
+      "globals": {},
+      "passes": [
+        { "name": "view", "program": "view", "inputs": { "vol": "inputTex3d" }, "outputs": { "fragColor": "outputTex" } }
+      ]
+    })");
+
     regJson(u"synth/subdivide", R"({
       "name": "Subdivide", "namespace": "synth", "func": "subdivide", "starter": true,
       "globals": {
@@ -597,6 +624,27 @@ int main() {
         }
         check(hasMediaKey, "keyed media() emits id_photo@synth.media_imageTex in mediaSteps");
         check(hasTextKey, "keyed text() emits id_title@filter.text_textTex in mediaSteps");
+
+        // Keyed volume generator scopes volumeSize across write3d/read3d handoff and emits discrete-int uniformSpecs.type.
+        const JsText vSrc = JsText(
+            u"search synth3d, render\n"
+            u"volProbe(_id: \"volA\", volumeSize: 32).write3d(vol0, geo0)\n"
+            u"read3d(vol0, geo0).volView().write(o0)\n"
+            u"render(o0)\n");
+        const JsObject vv = libnoisemaker::validate(parseSrc(vSrc), reg);
+        check(vv.value(JsText(u"diagnostics")).toArray().isEmpty(), "keyed volProbe handoff validates");
+        const auto ve = libnoisemaker::expand(vv, reg);
+        check(ve.errors.isEmpty(), "keyed volProbe handoff expands");
+        check(ve.textureSpecs.contains(JsText(u"id_volA@synth3d.volProbe_volTex")),
+              "keyed node-local texture uses _id_ stateId prefix");
+        const JsText expectedVolParam = JsText(u"volumeSize_id_volA@synth3d.volProbe");
+        check(ve.textureSpecs.value(JsText(u"global_vol0")).toObject().value(JsText(u"width")).toObject()
+                  .value(JsText(u"param")).toString() == expectedVolParam,
+              "write3d/read3d handoff preserves _id_-keyed volumeSize param");
+        check(!ve.passes.isEmpty()
+                  && ve.passes[0].uniformSpecs.value(JsText(u"seed")).toObject().value(JsText(u"type")).toString()
+                         == JsText(u"int"),
+              "2.x uniformSpecs emits type:\"int\" for int globals");
     }
 
     if (g_failures > 0) {

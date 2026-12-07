@@ -1138,7 +1138,25 @@ Value* Pipeline::resolvePassUniforms(Value& pass, double time) {
         if (isAutomationValue(value)) {
             double result = evaluateAutomation(value, time, spec, external_, wallClock_());
             const bool isInt = !nullish(spec) && jsv::strict_equals(jsv::get(spec, u"type"), Value(u"int"));
-            if (isInt) result = js::round(result);
+            if (isInt) {
+                const bool legacy1x = !nullish(jsv::get(graph_, u"shaders"));
+                if (legacy1x) {
+                    if (jsv::strict_equals(jsv::get(spec, u"legacyRound"), Value(true))) {
+                        result = js::round(result);
+                    }
+                } else {
+                    result = js::round(result);
+                    if (result == 0.0) result = 0.0;
+                    const Value minVal = jsv::get(spec, u"min");
+                    const Value maxVal = jsv::get(spec, u"max");
+                    if (minVal.is_number() && std::isfinite(minVal.as_number()) && result < minVal.as_number()) {
+                        result = minVal.as_number();
+                    }
+                    if (maxVal.is_number() && std::isfinite(maxVal.as_number()) && result > maxVal.as_number()) {
+                        result = maxVal.as_number();
+                    }
+                }
+            }
             jsv::set_plain(resolved, name, Value(result));
             hasOscillators = true;
         } else {

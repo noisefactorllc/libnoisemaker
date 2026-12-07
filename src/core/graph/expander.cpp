@@ -202,6 +202,8 @@ private:
     GraphMap<JsText, JsObject> readVolumes_;
     GraphMap<JsText, JsText> exportedTextures_;
     JsText volumeSizeParam_;
+    JsText currentVolumeSizeParam_;
+    JsText stepVolumeSizeParam_;
 
     // per-plan state (reset in expandPlan)
     JsText currentInput_;
@@ -228,6 +230,8 @@ private:
     // 2.x state isolation and cooperating groups.
     bool legacy1x_ = false;
     bool currentCreatesParticleTextures_ = false;
+    bool inheritsUpstreamVolumeSize_ = false;
+    bool ownsVolumeSize_ = false;
     bool inheritsUpstreamStateSize_ = false;
     GraphMap<JsText, JsText> seenPrivateGlobals_;
     GraphMap<JsText, JsText> chainCooperatingGroupScopes_;
@@ -235,6 +239,7 @@ private:
     JsSet<JsText> ownedTextures_;
     JsText instanceScopeId_;
     JsText stepStateKey_;
+    JsText stepStateId_;
     JsObject currentEffectDef_;
     JsObject currentStep_;
     JsObject currentStepArgs_;
@@ -389,10 +394,10 @@ private:
 
     // The first node to size private state from a param keeps the legacy
     // chain-scoped name; any other node, of the same or another effect, gets
-    // its own (reference expander.js claimSizeParam). `volumeSize` and
-    // inherited dimensions bypass the claim.
+    // its own (reference expander.js claimSizeParam). Inherited dimensions
+    // bypass the claim.
     JsText claimSizeParam(const JsText& scopedParam, bool inherit, bool isPrivate, const JsText& nodeId) {
-        if (inherit || scopedParam == volumeSizeParam_) return scopedParam;
+        if (inherit) return scopedParam;
         const auto owner = sizeParamOwners_.find(scopedParam);
         const bool claimed = owner != sizeParamOwners_.end();
         if (!claimed) sizeParamOwners_.insert(scopedParam, nodeId);
@@ -661,6 +666,8 @@ private:
         pipelineUniforms_ = JsObject();
         chainScopeId_ = JsText(u"chain_%1").arg(planIndex);
         volumeSizeParam_ = JsText(u"volumeSize_") + chainScopeId_;
+        currentVolumeSizeParam_ = volumeSizeParam_;
+        stepVolumeSizeParam_ = volumeSizeParam_;
 
         const JsArray chain = plan.value(JsText(u"chain")).toArray();
         globalTextureUsers_ = collectGlobalTextureUsers(chain);
@@ -721,6 +728,7 @@ private:
                         read.insert(JsText(u"writer"), writer);
                         size = writer.value(JsText(u"value"));
                     }
+                    currentVolumeSizeParam_ = volumeSizeParam_;
                     readVolumes_.insert(volumeSizeParam_, read);
                     pipelineUniforms_.insert(JsText(u"volumeSize"), size);
                     pipelineUniforms_.insert(volumeSizeParam_, size);
@@ -763,7 +771,7 @@ private:
                         }
                         if (pipelineUniforms_.contains(JsText(u"volumeSize"))) {
                             JsObject writer;
-                            writer.insert(JsText(u"param"), volumeSizeParam_);
+                            writer.insert(JsText(u"param"), currentVolumeSizeParam_);
                             writer.insert(JsText(u"value"), pipelineUniforms_.value(JsText(u"volumeSize")));
                             writtenVolumes_.insert(targetVol, writer);
                         }
@@ -845,6 +853,7 @@ private:
         currentStep_ = step;
         currentStepArgs_ = stepArgs;
         stepStateKey_ = stepElementStateKey(step, stepArgs, effectName);
+        stepStateId_ = !stepStateKey_.isEmpty() ? stepStateKey_ : nodeId;
         nodePrivateScopes_.clear();
         inlineBoundInputs_.clear();
         stepColorModeUniforms_.clear();
@@ -939,6 +948,19 @@ private:
                 currentParticleDiffuseTex_ = dTex;
                 currentParticleDiffuseActive_ = 1;
             }
+        }
+        const bool declaresVolumeSize = effectDef.value(JsText(u"globals")).toObject().contains(JsText(u"volumeSize"));
+        inheritsUpstreamVolumeSize_ = declaresVolumeSize && !currentInput3d_.isEmpty()
+            && !isInlineStarter && pipelineUniforms_.contains(JsText(u"volumeSize"));
+        ownsVolumeSize_ = declaresVolumeSize && !inheritsUpstreamVolumeSize_;
+        stepVolumeSizeParam_ = currentVolumeSizeParam_;
+        if (ownsVolumeSize_) {
+            if (!stepStateKey_.isEmpty()) {
+                stepVolumeSizeParam_ = JsText(u"volumeSize_") + stepStateKey_;
+            } else {
+                stepVolumeSizeParam_ = claimSizeParam(volumeSizeParam_, false, true, nodeId);
+            }
+            currentVolumeSizeParam_ = stepVolumeSizeParam_;
         }
         inheritsUpstreamStateSize_ = !legacy1x_ && !currentParticlePipelineId_.isEmpty()
             && !currentCreatesParticleTextures_ && pipelineUniforms_.contains(JsText(u"stateSize"));
@@ -1060,7 +1082,7 @@ private:
             if (texName.startsWith(JsText(u"global_"))) {
                 virtualTexId = scopeChainTex(texName, nodeId);
             } else {
-                virtualTexId = nodeId + u'_' + texName;
+                virtualTexId = stepStateId_ + u'_' + texName;
             }
 
             const bool hasParamRef = dim::referencesParam(spec.value(JsText(u"width")))
@@ -1087,12 +1109,20 @@ private:
                 dim::SizeParamClaim claim;
                 if (!shouldScopeAsParticle) {
                     const bool isPrivateTex = !texName.startsWith(JsText(u"global_")) || isPrivateGlobal(texName);
-                    claim = [this, nodeId, isPrivateTex](const JsText& scopedParam, bool inherit) {
-                        return claimSizeParam(scopedParam, inherit, isPrivateTex, nodeId);
+                    claim = [this, nodeId, scopeSuffix, isPrivateTex](const JsText& scopedParam, bool inherit) {
+                        if (inherit) return scopedParam;
+                        if (!stepStateKey_.isEmpty() && isPrivateTex) {
+                            const JsText tail = JsText(u"_") + scopeSuffix;
+                            const JsText prefix = scopedParam.endsWith(tail)
+                                ? JsText(scopedParam.substr(0, scopedParam.size() - tail.size()))
+                                : scopedParam;
+                            return JsText(prefix + u'_' + stepStateKey_);
+                        }
+                        return claimSizeParam(scopedParam, false, isPrivateTex, nodeId);
                     };
                 }
-                resolvedSpec.insert(JsText(u"width"), dim::scope(spec.value(JsText(u"width")), scopeSuffix, scopedParamMap, stateSizeScope, claim, recordStateSizeParam));
-                resolvedSpec.insert(JsText(u"height"), dim::scope(spec.value(JsText(u"height")), scopeSuffix, scopedParamMap, stateSizeScope, claim, recordStateSizeParam));
+                resolvedSpec.insert(JsText(u"width"), dim::scope(spec.value(JsText(u"width")), scopeSuffix, scopedParamMap, stateSizeScope, claim, recordStateSizeParam, stepVolumeSizeParam_));
+                resolvedSpec.insert(JsText(u"height"), dim::scope(spec.value(JsText(u"height")), scopeSuffix, scopedParamMap, stateSizeScope, claim, recordStateSizeParam, stepVolumeSizeParam_));
             }
             textureSpecs_.insert(virtualTexId, resolvedSpec);
         }
@@ -1103,7 +1133,7 @@ private:
         for (auto it = textures3d.constBegin(); it != textures3d.constEnd(); ++it) {
             const JsText texName = it.key();
             const JsText virtualTexId = texName.startsWith(JsText(u"global_")) ? scopeChainTex(texName, nodeId)
-                                                                                        : (nodeId + u'_' + texName);
+                                                                                        : (stepStateId_ + u'_' + texName);
             JsObject spec = it.value().toObject();
             spec.insert(JsText(u"is3D"), true);
             textureSpecs_.insert(virtualTexId, spec);
@@ -1120,8 +1150,9 @@ private:
             const JsValue defaultVal = def.value(JsText(u"default"));
             if (uniformVal.isString() && !isMissing(defaultVal)) {
                 const JsText uniformName = uniformVal.toString();
+                const bool resetOwnVolume = !legacy1x_ && uniformName == JsText(u"volumeSize") && ownsVolumeSize_;
                 const bool resetOwnState = !legacy1x_ && uniformName == JsText(u"stateSize") && currentCreatesParticleTextures_;
-                if (resetOwnState || !pipelineUniforms_.contains(uniformName)) {
+                if (resetOwnVolume || resetOwnState || !pipelineUniforms_.contains(uniformName)) {
                     JsValue val = resolveMemberIfNeeded(std_(), def, defaultVal);
                     pipelineUniforms_.insert(uniformName, val);
                 }
@@ -1231,7 +1262,7 @@ private:
             } else {
                 const JsText virtualTexId = internalTexName.startsWith(JsText(u"global_"))
                                                   ? scopeChainTex(internalTexName, nodeId)
-                                                  : (nodeId + u'_' + internalTexName);
+                                                  : (stepStateId_ + u'_' + internalTexName);
                 textureMap_.insert(nodeId + JsText(u"_out"), virtualTexId);
                 currentInput_ = virtualTexId;
             }
@@ -1254,7 +1285,7 @@ private:
             } else {
                 const JsText virtualTexId = internalTexName.startsWith(JsText(u"global_"))
                                                   ? scopeChainTex(internalTexName, nodeId)
-                                                  : (nodeId + u'_' + internalTexName);
+                                                  : (stepStateId_ + u'_' + internalTexName);
                 textureMap_.insert(nodeId + JsText(u"_out3d"), virtualTexId);
                 currentInput3d_ = virtualTexId;
             }
@@ -1266,7 +1297,7 @@ private:
             if (geoTexName == JsText(u"inputGeo")) {
                 if (!currentInputGeo_.isEmpty()) textureMap_.insert(nodeId + JsText(u"_outGeo"), currentInputGeo_);
             } else {
-                const JsText virtualGeoId = nodeId + u'_' + geoTexName;
+                const JsText virtualGeoId = stepStateId_ + u'_' + geoTexName;
                 textureMap_.insert(nodeId + JsText(u"_outGeo"), virtualGeoId);
                 currentInputGeo_ = virtualGeoId;
             }
@@ -1291,7 +1322,7 @@ private:
             if (!cursor.isEmpty()) textureMap_.insert(nodeId + outSuffix, cursor);
         } else {
             const JsText virtualId = texName.startsWith(JsText(u"global_")) ? scopeChainTex(texName, nodeId)
-                                                                                     : (nodeId + u'_' + texName);
+                                                                                     : (stepStateId_ + u'_' + texName);
             textureMap_.insert(nodeId + outSuffix, virtualId);
             cursor = virtualId;
         }
@@ -1396,7 +1427,7 @@ private:
             pass.nodeId = nodeId;
             pass.stepIndex = temp;
 
-            if (!currentInput3d_.isEmpty() && pipelineUniforms_.contains(JsText(u"volumeSize"))) {
+            if (!currentInput3d_.isEmpty() && pipelineUniforms_.contains(JsText(u"volumeSize")) && !ownsVolumeSize_) {
                 pass.inheritsVolumeSize = true;
             }
             if (inheritsUpstreamStateSize_) {
@@ -1431,14 +1462,18 @@ private:
                 const bool hasChoices = def.value(JsText(u"choices")).isObject();
                 if ((type == JsText(u"float") || type == JsText(u"int")) && !hasChoices) {
                     JsObject range;
+                    if (!legacy1x_) range.insert(JsText(u"type"), type);
                     const JsValue minVal = def.value(JsText(u"min"));
                     const JsValue maxVal = def.value(JsText(u"max"));
                     range.insert(JsText(u"min"), minVal.isDouble() ? minVal : JsValue(0));
                     range.insert(JsText(u"max"), maxVal.isDouble() ? maxVal : JsValue(100));
                     pass.uniformSpecs.insert(uName, range);
-                } else if (type == JsText(u"int") && hasChoices && conditionalUniforms.contains(uName)) {
+                } else if (type == JsText(u"int") && hasChoices && (!legacy1x_ || conditionalUniforms.contains(uName))) {
                     JsObject spec;
                     spec.insert(JsText(u"type"), JsText(u"int"));
+                    if (!legacy1x_ && conditionalUniforms.contains(uName)) {
+                        spec.insert(JsText(u"legacyRound"), true);
+                    }
                     const JsValue minVal = def.value(JsText(u"min"));
                     const JsValue maxVal = def.value(JsText(u"max"));
                     if (minVal.isDouble() && maxVal.isDouble()) {
@@ -1469,8 +1504,7 @@ private:
                     }
                 }
                 if (isControlled) continue;
-                if (uniformName == JsText(u"volumeSize") && !currentInput3d_.isEmpty()
-                    && pipelineUniforms_.contains(JsText(u"volumeSize"))) {
+                if (uniformName == JsText(u"volumeSize") && inheritsUpstreamVolumeSize_) {
                     continue;
                 }
                 if (uniformName == JsText(u"stateSize") && inheritsUpstreamStateSize_) {
@@ -1499,6 +1533,17 @@ private:
                 // consumed by runtime/uniform-aliases.js).
                 if (!globalRef.isEmpty() && globalRef != uniformName) {
                     pass.uniformAliases.insert(uniformName, globalRef);
+                    if (globals.contains(globalRef)) {
+                        const JsObject gdef = globals.value(globalRef).toObject();
+                        if (gdef.value(JsText(u"type")).toString() == JsText(u"int")
+                            && !pass.uniformSpecs.contains(uniformName)) {
+                            const JsText gUniform = gdef.value(JsText(u"uniform")).isString()
+                                ? gdef.value(JsText(u"uniform")).toString() : globalRef;
+                            if (pass.uniformSpecs.contains(gUniform)) {
+                                pass.uniformSpecs.insert(uniformName, pass.uniformSpecs.value(gUniform));
+                            }
+                        }
+                    }
                 }
                 if (pipelineUniforms_.contains(uniformName)) {
                     pass.uniforms.insert(uniformName, pipelineUniforms_.value(uniformName));
@@ -1693,14 +1738,14 @@ private:
                     // (JS) only matches STRING defaults implicitly via the branches that
                     // follow (`defaultVal === 'none'` etc. all assume a string). A numeric
                     // default here is not a valid surface ref; fall through to node-local.
-                    resolved = nodeId + u'_' + texRef;
+                    resolved = stepStateId_ + u'_' + texRef;
                 }
             } else if (texRef.startsWith(JsText(u"global_"))) {
                 resolved = scopeChainTex(texRef, nodeId);
             } else if (texRef == JsText(u"outputTex")) {
                 resolved = nodeId + JsText(u"_out");
             } else {
-                resolved = nodeId + u'_' + texRef;
+                resolved = stepStateId_ + u'_' + texRef;
             }
 
             if (!resolved.isEmpty()) pass.inputs.append({uniformName, resolved});
@@ -1783,7 +1828,7 @@ private:
             } else if (texRef.startsWith(JsText(u"feedback_"))) {
                 virtualTex = texRef;
             } else {
-                virtualTex = nodeId + u'_' + texRef;
+                virtualTex = stepStateId_ + u'_' + texRef;
             }
 
             pass.outputs.append({attachment, virtualTex});

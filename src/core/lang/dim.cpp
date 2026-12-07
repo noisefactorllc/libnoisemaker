@@ -36,7 +36,7 @@ bool referencesParam(const JsValue& d) {
 
 JsValue scope(const JsValue& d, const JsText& scopeSuffix, JsMap<JsText, JsText>& scopedParamMap,
                   const JsText& stateSizeScope, const SizeParamClaim& claimSizeParam,
-                  bool recordStateSizeParam) {
+                  bool recordStateSizeParam, const JsText& volumeSizeParam) {
     if (!d.isObject()) return d;
     JsObject o = d.toObject();
     // `param` takes precedence, matching the reference's if/else-if chain
@@ -50,7 +50,9 @@ JsValue scope(const JsValue& d, const JsText& scopeSuffix, JsMap<JsText, JsText>
         // `chainSizeParam`.
         JsText scoped;
         bool usedStateSizeScope = false;
-        if (original == JsText(u"stateSize") && !stateSizeScope.isEmpty()) {
+        if (original == JsText(u"volumeSize") && !volumeSizeParam.isEmpty()) {
+            scoped = volumeSizeParam;
+        } else if (original == JsText(u"stateSize") && !stateSizeScope.isEmpty()) {
             scoped = original + u'_' + stateSizeScope;
             usedStateSizeScope = true;
         } else {

@@ -65,6 +65,6 @@ bool referencesParam(const JsValue& d);
 using SizeParamClaim = std::function<JsText(const JsText& scopedParam, bool inherit)>;
 JsValue scope(const JsValue& d, const JsText& scopeSuffix, JsMap<JsText, JsText>& scopedParamMap,
                   const JsText& stateSizeScope = JsText(), const SizeParamClaim& claimSizeParam = {},
-                  bool recordStateSizeParam = true);
+                  bool recordStateSizeParam = true, const JsText& volumeSizeParam = JsText());
 
 } // namespace libnoisemaker::dim
