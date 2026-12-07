@@ -1,5 +1,5 @@
 <!-- repo-hero -->
-<a href="https://noisemaker.app/"><img src="docs/hero.jpg" alt="libnoisemaker Native C++ and C library for Noisemaker" width="100%"></a>
+<a href="https://noisemaker.graphics/"><img src="docs/hero.jpg" alt="libnoisemaker Native C++ and C library for Noisemaker" width="100%"></a>
 
 <sub>Open source from <a href="https://noisefactor.io">Noise Factor</a> &middot; <a href="https://github.com/noisefactorllc">more projects</a></sub>
 
@@ -25,7 +25,7 @@ render(o0)
 That language is Noisemaker's **DSL**. The original engine runs in the browser at
 [noisedeck.app](https://noisedeck.app).
 
-**libnoisemaker** is a native C++ library, with a C API, that runs [Noisemaker](https://noisemaker.app)
+**libnoisemaker** is a native C++ library, with a C API, that runs [Noisemaker](https://noisemaker.graphics)
 programs on the GPU through [Dawn](https://dawn.googlesource.com/dawn). It tracks the Noisemaker version
 locked in `parity/reference.json`.
 
