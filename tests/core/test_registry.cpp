@@ -255,7 +255,7 @@ int main() {
             kwargs.insert(libnoisemaker::JsText(u"fieldTex"), 3.0);
             const libnoisemaker::JsList warnings = reg.resolveParamAliases(libnoisemaker::JsText(op), kwargs);
             check(warnings.size() == 1 && warnings.at(0) == libnoisemaker::JsText(
-                      u"param 'fieldTex' is deprecated, use 'heightTex' instead. Aliases will be removed on 2027-06-01."),
+                      u"param 'fieldTex' is deprecated, use 'heightTex' instead. Aliases will be removed on 2028-06-01."),
                   "resolveParamAliases warns once for fieldTex");
             check(!kwargs.contains(libnoisemaker::JsText(u"fieldTex")) && kwargs.contains(libnoisemaker::JsText(u"heightTex"))
                       && kwargs.value(libnoisemaker::JsText(u"heightTex")).toDouble() == 3.0,

@@ -370,7 +370,7 @@ JsList EffectRegistry::resolveParamAliases(const JsText& opName, JsObject& kwarg
         }
         kwargs.remove(oldName);
         warnings.append(
-            JsText(u"param '%1' is deprecated, use '%2' instead. Aliases will be removed on 2027-06-01.")
+            JsText(u"param '%1' is deprecated, use '%2' instead. Aliases will be removed on 2028-06-01.")
                 .arg(oldName, newName));
     }
     return warnings;
