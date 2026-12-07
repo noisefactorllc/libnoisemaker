@@ -84,6 +84,9 @@ PackedLayout parsePackedUniformLayout(const JsString& source);
 // sampler name -> the one texture it samples, or nullopt when it samples several.
 OrderedMap<JsString, std::optional<JsString>> parseSamplerTextureUses(const JsString& source);
 bool hasShaderBindings(const JsString& source);
+// preprocessIncludes: comment-aware expansion of `#include "shared/<name>.wgsl"`,
+// failing closed on malformed, undeclared/missing, duplicate, or non-WGSL includes.
+JsString preprocessIncludes(const JsString& source);
 // injectDefines: `const NAME: type = value;` lines before the source.
 JsString injectDefines(const JsString& source, const Value& defines);
 

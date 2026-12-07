@@ -1292,6 +1292,61 @@ void test_exception_paths_and_abandoned_frame_release_transient_handles() {
     }
 }
 
+void test_wgsl_shared_include_expansion_and_fail_closed() {
+    using libnoisemaker::wgsl::preprocessIncludes;
+
+    // 1. Active #include "shared/hash.wgsl" expands verbatim; commented includes stay untouched.
+    const JsString src =
+        u"// #include \"shared/missing.wgsl\"\n"
+        u"/* #include \"shared/also_missing.wgsl\" */\n"
+        u"#include \"shared/hash.wgsl\"\n"
+        u"@fragment fn main() -> @location(0) vec4<f32> {\n"
+        u"    return vec4<f32>(nm_hash_to_unorm(nm_hash_u32(42u)), 0.0, 0.0, 1.0);\n"
+        u"}\n";
+    const JsString expanded = preprocessIncludes(src);
+    NM_CHECK(expanded.find(u"fn nm_hash_u32(") != JsString::npos);
+    NM_CHECK(expanded.find(u"fn nm_pcg3d(") != JsString::npos);
+    NM_CHECK(expanded.find(u"fn nm_cell_hash3(") != JsString::npos);
+    NM_CHECK(expanded.find(u"#include \"shared/hash.wgsl\"") == JsString::npos);
+    NM_CHECK(expanded.find(u"// #include \"shared/missing.wgsl\"") != JsString::npos);
+
+    // 2. Backend compileProgram expands #include before creating the shader module.
+    RecordingDevice device;
+    WebGPUBackend backend(device);
+    backend.init();
+    Object spec;
+    spec.set(u"wgsl", Value(src));
+    backend.compileProgram(u"hash_probe", Value(std::move(spec)));
+    bool sawHashHelper = false;
+    for (const auto& call : device.takeLog()) {
+        if (libnoisemaker::jsv::strict_equals(libnoisemaker::jsv::get(call, u"call"), Value(u"createShaderModule"))) {
+            const Value code = libnoisemaker::jsv::get(call, u"code");
+            if (code.is_string() && code.as_string().find(u"fn nm_hash_u32(") != JsString::npos) {
+                sawHashHelper = true;
+            }
+        }
+    }
+    NM_CHECK(sawHashHelper);
+
+    // 3. Fail closed on missing, traversal, language mismatch, malformed, and duplicate includes.
+    const std::vector<JsString> badCases = {
+        u"#include \"shared/unknown.wgsl\"\n",
+        u"#include \"shared/../hash.wgsl\"\n",
+        u"#include \"shared/hash.glsl\"\n",
+        u"#include \"shared/hash.wgsl\" // trailing comment\n",
+        u"#include \"shared/hash.wgsl\"\n#include \"shared/hash.wgsl\"\n",
+    };
+    for (const JsString& bad : badCases) {
+        bool threw = false;
+        try {
+            (void)preprocessIncludes(bad);
+        } catch (const JsError&) {
+            threw = true;
+        }
+        NM_CHECK(threw);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1308,6 +1363,7 @@ int main() {
     test_backend_destructor_releases_live_programs_and_handles_outliving_snapshot();
     test_backend_destructor_releases_cached_device_resources_and_guards_retired_buffers();
     test_exception_paths_and_abandoned_frame_release_transient_handles();
+    test_wgsl_shared_include_expansion_and_fail_closed();
     std::printf("test_backend_compile: ok\n");
     return 0;
 }

@@ -606,7 +606,8 @@ const ProgramInfo& WebGPUBackend::compileProgram(const JsString& id, const Value
         throw JsError(u"ShaderDiagnostic", u"No WGSL shader source found for program '" + id + u"'. Available keys: " + keys);
     }
     const Value defines = jsv::get(spec, u"defines");
-    const JsString processed = wgsl::injectDefines(jsv::to_string(source), jsv::truthy(defines) ? defines : Value(Object{}));
+    const JsString expanded = wgsl::preprocessIncludes(jsv::to_string(source));
+    const JsString processed = wgsl::injectDefines(expanded, jsv::truthy(defines) ? defines : Value(Object{}));
     const bool hasCompute = wgsl::hasComputeEntry(processed);
     const bool hasFragment = wgsl::hasFragmentEntry(processed);
     const wgsl::EntryPoints detected = wgsl::detectEntryPoints(processed);

@@ -677,6 +677,187 @@ bool hasShaderBindings(const JsString& source) {
     return re.test(stripComments(source));
 }
 
+namespace {
+
+const char16_t kSharedHashWgsl[] =
+    u"// Bit-exact 32-bit unsigned integer hash, random, and lattice helpers (WGSL).\n"
+    u"// Shared module shared/hash.wgsl. Contains no enable or requires directive.\n"
+    u"\n"
+    u"fn nm_hash_u32(u: u32) -> u32 {\n"
+    u"    let state: u32 = u * 747796405u + 2891336453u;\n"
+    u"    let word: u32 = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;\n"
+    u"    return (word >> 22u) ^ word;\n"
+    u"}\n"
+    u"\n"
+    u"fn nm_hash_uvec2(v: vec2<u32>) -> u32 {\n"
+    u"    return nm_hash_u32(v.x ^ nm_hash_u32(v.y));\n"
+    u"}\n"
+    u"\n"
+    u"fn nm_hash_uvec3(v: vec3<u32>) -> u32 {\n"
+    u"    return nm_hash_u32(v.x ^ nm_hash_u32(v.y ^ nm_hash_u32(v.z)));\n"
+    u"}\n"
+    u"\n"
+    u"fn nm_hash_uvec4(v: vec4<u32>) -> u32 {\n"
+    u"    return nm_hash_u32(v.x ^ nm_hash_u32(v.y ^ nm_hash_u32(v.z ^ nm_hash_u32(v.w))));\n"
+    u"}\n"
+    u"\n"
+    u"fn nm_pcg3d(v_in: vec3<u32>) -> vec3<u32> {\n"
+    u"    var v: vec3<u32> = v_in * 1664525u + 1013904223u;\n"
+    u"    v.x = v.x + v.y * v.z;\n"
+    u"    v.y = v.y + v.z * v.x;\n"
+    u"    v.z = v.z + v.x * v.y;\n"
+    u"    v = v ^ (v >> vec3<u32>(16u));\n"
+    u"    v.x = v.x + v.y * v.z;\n"
+    u"    v.y = v.y + v.z * v.x;\n"
+    u"    v.z = v.z + v.x * v.y;\n"
+    u"    return v;\n"
+    u"}\n"
+    u"\n"
+    u"fn nm_hash_to_unorm(h: u32) -> f32 {\n"
+    u"    return f32(h >> 8u) * (1.0 / 16777216.0);\n"
+    u"}\n"
+    u"\n"
+    u"fn nm_seed_u32(seed: i32) -> u32 {\n"
+    u"    return bitcast<u32>(seed);\n"
+    u"}\n"
+    u"\n"
+    u"fn nm_rand_u32(seed: u32, index: u32) -> u32 {\n"
+    u"    return nm_hash_uvec2(vec2<u32>(seed, index));\n"
+    u"}\n"
+    u"\n"
+    u"fn nm_rand_f32(seed: u32, index: u32) -> f32 {\n"
+    u"    return nm_hash_to_unorm(nm_rand_u32(seed, index));\n"
+    u"}\n"
+    u"\n"
+    u"fn nm_lattice_i32(x: f32) -> i32 {\n"
+    u"    return i32(floor(x));\n"
+    u"}\n"
+    u"\n"
+    u"fn nm_lattice_ivec2(p: vec2<f32>) -> vec2<i32> {\n"
+    u"    return vec2<i32>(floor(p));\n"
+    u"}\n"
+    u"\n"
+    u"fn nm_lattice_ivec3(p: vec3<f32>) -> vec3<i32> {\n"
+    u"    return vec3<i32>(floor(p));\n"
+    u"}\n"
+    u"\n"
+    u"fn nm_cell_hash2(cell: vec2<i32>, seed: u32) -> u32 {\n"
+    u"    return nm_hash_uvec3(vec3<u32>(bitcast<u32>(cell.x), bitcast<u32>(cell.y), seed));\n"
+    u"}\n"
+    u"\n"
+    u"fn nm_cell_hash3(cell: vec3<i32>, seed: u32) -> u32 {\n"
+    u"    return nm_hash_uvec4(vec4<u32>(bitcast<u32>(cell.x), bitcast<u32>(cell.y), bitcast<u32>(cell.z), seed));\n"
+    u"}\n";
+
+bool is_valid_shared_wgsl_path(const JsString& path) {
+    const JsString prefix = u"shared/";
+    const JsString suffix = u".wgsl";
+    if (path.size() <= prefix.size() + suffix.size()) return false;
+    if (path.compare(0, prefix.size(), prefix) != 0) return false;
+    if (path.compare(path.size() - suffix.size(), suffix.size(), suffix) != 0) return false;
+    for (char16_t c : path) {
+        if (c < 0x20 || c == 0x7f || c == u'\\') return false;
+    }
+    size_t start = 0;
+    while (start <= path.size()) {
+        const size_t slash = path.find(u'/', start);
+        const JsString seg = slash == JsString::npos ? path.substr(start) : path.substr(start, slash - start);
+        if (seg.empty() || seg == u"." || seg == u"..") return false;
+        if (slash == JsString::npos) break;
+        start = slash + 1;
+    }
+    return true;
+}
+
+}  // namespace
+
+JsString preprocessIncludes(const JsString& source) {
+    static const Regex anyIncludeStart(u"^[ \\t]*#include(?:$|[^A-Za-z0-9_])");
+    static const Regex wholeIncludeLine(u"^[ \\t]*#include[ \\t]+\"([^\"]+)\"[ \\t]*$");
+    static const Regex wgslLeadingDirective(u"^[ \\t]*(?:enable|requires)\\b");
+
+    JsString output;
+    output.reserve(source.size());
+    std::set<JsString> included;
+    bool inBlockComment = false;
+    size_t pos = 0;
+    while (pos < source.size()) {
+        size_t end = pos;
+        while (end < source.size() && source[end] != u'\n' && source[end] != u'\r') ++end;
+        const JsString body = source.substr(pos, end - pos);
+        JsString eol;
+        if (end < source.size()) {
+            if (source[end] == u'\r' && end + 1 < source.size() && source[end + 1] == u'\n') {
+                eol = u"\r\n";
+                pos = end + 2;
+            } else {
+                eol.assign(1, source[end]);
+                pos = end + 1;
+            }
+        } else {
+            pos = end;
+        }
+
+        JsString active;
+        bool inString = false;
+        for (size_t i = 0; i < body.size();) {
+            if (inBlockComment) {
+                if (body[i] == u'*' && i + 1 < body.size() && body[i + 1] == u'/') {
+                    inBlockComment = false;
+                    i += 2;
+                } else {
+                    ++i;
+                }
+                continue;
+            }
+            if (!inString && body[i] == u'/' && i + 1 < body.size() && body[i + 1] == u'*') {
+                inBlockComment = true;
+                i += 2;
+                continue;
+            }
+            if (!inString && body[i] == u'/' && i + 1 < body.size() && body[i + 1] == u'/') {
+                break;
+            }
+            if (body[i] == u'"') inString = !inString;
+            active.push_back(body[i]);
+            ++i;
+        }
+
+        if (!anyIncludeStart.exec(active)) {
+            output += body;
+            output += eol;
+            continue;
+        }
+
+        const auto match = wholeIncludeLine.exec(body);
+        if (!match) {
+            throw JsError(u"ShaderDiagnostic",
+                          u"malformed #include directive; expected whole-line #include \"shared/<name>.wgsl\"");
+        }
+        const JsString target = match->str(body, 1);
+        if (!is_valid_shared_wgsl_path(target)) {
+            throw JsError(u"ShaderDiagnostic",
+                          u"invalid WGSL #include path '" + target + u"' (expected normalized shared/<name>.wgsl)");
+        }
+        if (!included.insert(target).second) {
+            throw JsError(u"ShaderDiagnostic",
+                          u"duplicate #include '" + target + u"' in WGSL stage");
+        }
+        if (target != u"shared/hash.wgsl") {
+            throw JsError(u"ShaderDiagnostic",
+                          u"missing shared WGSL shader '" + target + u"'");
+        }
+        const JsString dep(kSharedHashWgsl);
+        if (wgslLeadingDirective.exec(dep)) {
+            throw JsError(u"ShaderDiagnostic",
+                          u"included WGSL file '" + target + u"' may not contain enable/requires");
+        }
+        output += dep;
+        if (dep.empty() || dep.back() != u'\n') output += eol;
+    }
+    return output;
+}
+
 JsString injectDefines(const JsString& source, const Value& defines) {
     if (!jsv::truthy(defines)) return source;
     const auto entries = jsv::entries(defines);
