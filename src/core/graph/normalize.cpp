@@ -131,6 +131,7 @@ Value normalizePass(const Value& pass, const Value& programs, const Value& defin
     ordered.set(u"nodeId", nullish_to_null(field(pass, u"nodeId")));
     set_present(ordered, u"stepIndex", field(pass, u"stepIndex"));
     set_present(ordered, u"inheritsVolumeSize", field(pass, u"inheritsVolumeSize"));
+    set_present(ordered, u"inheritsStateSize", field(pass, u"inheritsStateSize"));
     ordered.set(u"scopedParams", or_value(field(pass, u"scopedParams"), Value::null()));
     ordered.set(u"uniformAliases", or_value(field(pass, u"uniformAliases"), Value::null()));
     return Value(ordered);

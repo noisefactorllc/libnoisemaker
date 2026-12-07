@@ -1587,7 +1587,8 @@ void Pipeline::broadcastChainScopedParam(size_t sourcePass, const JsString& unif
         const Value uniforms = jsv::get(other, u"uniforms");
         if (!jsv::truthy(uniforms) || !jsv::in_operator(Value(scopedName), uniforms)) continue;
         jsv::set_plain(other.as_object()[u"uniforms"].as_object(), scopedName, value);
-        if (uniformName == u"volumeSize" && jsv::truthy(jsv::get(other, u"inheritsVolumeSize")) &&
+        if (((uniformName == u"volumeSize" && jsv::truthy(jsv::get(other, u"inheritsVolumeSize"))) ||
+             (uniformName == u"stateSize" && jsv::truthy(jsv::get(other, u"inheritsStateSize")))) &&
             jsv::in_operator(Value(uniformName), other.as_object()[u"uniforms"])) {
             jsv::set_plain(other.as_object()[u"uniforms"].as_object(), uniformName, value);
         }
@@ -1665,8 +1666,9 @@ void Pipeline::applyStepParameterValues(const Value& stepParameterValues,
                 continue;
             }
             const JsString name = jsv::to_property_key(uniformName);
-            // Consumer passes inherit volumeSize from the upstream emitter.
-            if (name == u"volumeSize" && jsv::truthy(jsv::member(pass, u"inheritsVolumeSize"))) continue;
+            // Consumer passes inherit volumeSize/stateSize from the upstream emitter.
+            if ((name == u"volumeSize" && jsv::truthy(jsv::member(pass, u"inheritsVolumeSize"))) ||
+                (name == u"stateSize" && jsv::truthy(jsv::member(pass, u"inheritsStateSize")))) continue;
             const Value converted = convert(value, spec);
             jsv::set_plain(pass.as_object()[u"uniforms"].as_object(), name, sliceIfArray(converted));
             write_uniform_aliases(pass, paramName, uniformName, converted);

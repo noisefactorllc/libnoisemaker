@@ -35,7 +35,8 @@ bool referencesParam(const JsValue& d) {
 }
 
 JsValue scope(const JsValue& d, const JsText& scopeSuffix, JsMap<JsText, JsText>& scopedParamMap,
-                  const JsText& stateSizeScope, const SizeParamClaim& claimSizeParam) {
+                  const JsText& stateSizeScope, const SizeParamClaim& claimSizeParam,
+                  bool recordStateSizeParam) {
     if (!d.isObject()) return d;
     JsObject o = d.toObject();
     // `param` takes precedence, matching the reference's if/else-if chain
@@ -48,8 +49,10 @@ JsValue scope(const JsValue& d, const JsText& scopeSuffix, JsMap<JsText, JsText>
         // reference's inline `dimensionScope` ternary ahead of
         // `chainSizeParam`.
         JsText scoped;
+        bool usedStateSizeScope = false;
         if (original == JsText(u"stateSize") && !stateSizeScope.isEmpty()) {
             scoped = original + u'_' + stateSizeScope;
+            usedStateSizeScope = true;
         } else {
             const JsText candidate = original + u'_' + scopeSuffix;
             scoped = claimSizeParam ? claimSizeParam(candidate, truthy(o.value(JsText(u"inherit"))))
@@ -57,7 +60,9 @@ JsValue scope(const JsValue& d, const JsText& scopeSuffix, JsMap<JsText, JsText>
         }
         // An inherited dimension reads the scope's value and never writes
         // this effect's own value over it.
-        if (!truthy(o.value(JsText(u"inherit")))) scopedParamMap.insert(original, scoped);
+        if (!truthy(o.value(JsText(u"inherit"))) && (!usedStateSizeScope || recordStateSizeParam)) {
+            scopedParamMap.insert(original, scoped);
+        }
         o.insert(JsText(u"param"), scoped);
         return o;
     }

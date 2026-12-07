@@ -223,6 +223,8 @@ private:
     GraphMap<JsText, JsText> sizeParamOwners_;
     // 2.x state isolation and cooperating groups.
     bool legacy1x_ = false;
+    bool currentCreatesParticleTextures_ = false;
+    bool inheritsUpstreamStateSize_ = false;
     GraphMap<JsText, JsText> seenPrivateGlobals_;
     GraphMap<JsText, JsText> chainCooperatingGroupScopes_;
     // Per-step: the textures this effect's definition writes.
@@ -822,12 +824,15 @@ private:
 
         // 1. Particle-pipeline scope detection (§4.4 step 1).
         const JsObject textures = effectDef.value(JsText(u"textures")).toObject();
-        if (textures.contains(JsText(u"global_xyz"))) {
+        currentCreatesParticleTextures_ = textures.contains(JsText(u"global_xyz"));
+        if (currentCreatesParticleTextures_) {
             currentParticlePipelineId_ = !stepStateKey_.isEmpty() ? stepStateKey_ : nodeId;
             currentInputXyz_.clear();
             currentInputVel_.clear();
             currentInputRgba_.clear();
         }
+        inheritsUpstreamStateSize_ = !legacy1x_ && !currentParticlePipelineId_.isEmpty()
+            && !currentCreatesParticleTextures_ && pipelineUniforms_.contains(JsText(u"stateSize"));
 
         // 2. Compile-time defines (§4.5) — see file header for the
         // verified GLOBAL-name sort (not define-name).
@@ -961,9 +966,13 @@ private:
                 // still references `stateSize` (e.g. heightGrid's pass-through/agent programs)
                 // must scope THAT param to the particle pipeline id, not this texture's own
                 // chain scope — reference expander.js's inline `dimensionScope` ternary.
-                const JsText stateSizeScope = (!currentParticlePipelineId_.isEmpty() && !texName.startsWith(JsText(u"global_")))
+                const bool inheritsEmitterState = !currentParticlePipelineId_.isEmpty()
+                    && !currentCreatesParticleTextures_
+                    && (legacy1x_ ? !texName.startsWith(JsText(u"global_")) : true);
+                const JsText stateSizeScope = inheritsEmitterState
                                                     ? currentParticlePipelineId_
                                                     : JsText();
+                const bool recordStateSizeParam = legacy1x_ || !inheritsEmitterState;
                 // Reference expander.js's chainSizeParam: particle-scoped
                 // textures and inherited dimensions bypass the claim.
                 dim::SizeParamClaim claim;
@@ -973,8 +982,8 @@ private:
                         return claimSizeParam(scopedParam, inherit, isPrivateTex, nodeId);
                     };
                 }
-                resolvedSpec.insert(JsText(u"width"), dim::scope(spec.value(JsText(u"width")), scopeSuffix, scopedParamMap, stateSizeScope, claim));
-                resolvedSpec.insert(JsText(u"height"), dim::scope(spec.value(JsText(u"height")), scopeSuffix, scopedParamMap, stateSizeScope, claim));
+                resolvedSpec.insert(JsText(u"width"), dim::scope(spec.value(JsText(u"width")), scopeSuffix, scopedParamMap, stateSizeScope, claim, recordStateSizeParam));
+                resolvedSpec.insert(JsText(u"height"), dim::scope(spec.value(JsText(u"height")), scopeSuffix, scopedParamMap, stateSizeScope, claim, recordStateSizeParam));
             }
             textureSpecs_.insert(virtualTexId, resolvedSpec);
         }
@@ -1002,7 +1011,8 @@ private:
             const JsValue defaultVal = def.value(JsText(u"default"));
             if (uniformVal.isString() && !isMissing(defaultVal)) {
                 const JsText uniformName = uniformVal.toString();
-                if (!pipelineUniforms_.contains(uniformName)) {
+                const bool resetOwnState = !legacy1x_ && uniformName == JsText(u"stateSize") && currentCreatesParticleTextures_;
+                if (resetOwnState || !pipelineUniforms_.contains(uniformName)) {
                     JsValue val = resolveMemberIfNeeded(std_(), def, defaultVal);
                     pipelineUniforms_.insert(uniformName, val);
                 }
@@ -1051,6 +1061,9 @@ private:
             if (colorModeControlled.contains(uniformName)) continue;
             if (uniformName == JsText(u"volumeSize") && !currentInput3d_.isEmpty()
                 && pipelineUniforms_.contains(JsText(u"volumeSize"))) {
+                continue;
+            }
+            if (uniformName == JsText(u"stateSize") && inheritsUpstreamStateSize_) {
                 continue;
             }
             pipelineUniforms_.insert(uniformName, resolveArgValue(arg));
@@ -1246,6 +1259,9 @@ private:
             if (!currentInput3d_.isEmpty() && pipelineUniforms_.contains(JsText(u"volumeSize"))) {
                 pass.inheritsVolumeSize = true;
             }
+            if (inheritsUpstreamStateSize_) {
+                pass.inheritsStateSize = true;
+            }
 
             pass.uniforms = pipelineUniforms_;
 
@@ -1312,6 +1328,9 @@ private:
                 if (isControlled) continue;
                 if (uniformName == JsText(u"volumeSize") && !currentInput3d_.isEmpty()
                     && pipelineUniforms_.contains(JsText(u"volumeSize"))) {
+                    continue;
+                }
+                if (uniformName == JsText(u"stateSize") && inheritsUpstreamStateSize_) {
                     continue;
                 }
                 const JsValue resolved = resolveArgValue(arg);
@@ -1773,6 +1792,7 @@ Value toRawPassJson(const ExpandedPass& pass) {
         out.insert(JsText(u"nodeId"), pass.nodeId);
         out.insert(JsText(u"stepIndex"), pass.stepIndex);
         if (pass.inheritsVolumeSize) out.insert(JsText(u"inheritsVolumeSize"), true);
+        if (pass.inheritsStateSize) out.insert(JsText(u"inheritsStateSize"), true);
         if (pass.hasUniformSpecs) out.insert(JsText(u"uniformSpecs"), pass.uniformSpecs);
         if (!pass.uniformAliases.isEmpty()) out.insert(JsText(u"uniformAliases"), pass.uniformAliases);
         if (!pass.scopedParams.isEmpty()) out.insert(JsText(u"scopedParams"), pass.scopedParams);

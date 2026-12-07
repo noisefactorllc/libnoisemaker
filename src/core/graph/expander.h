@@ -117,6 +117,7 @@ struct ExpandedPass {
     JsValue stepIndex = JsValue(JsValue::Undefined);       // undefined ONLY for the final-chain blit
 
     bool inheritsVolumeSize = false;  // emitted only if true (both raw + normalized shapes)
+    bool inheritsStateSize = false;   // emitted only if true (both raw + normalized shapes)
 
     JsObject uniformSpecs;  // effect passes only; absent (empty + not emitted) on blit
     bool hasUniformSpecs = false;

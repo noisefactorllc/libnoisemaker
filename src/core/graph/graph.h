@@ -64,6 +64,7 @@ struct Pass {
                               // pipeline.js shouldSkipPass mirror; see Backend::shouldSkipPass).
     int stepIndex = -1;      // DSL step (node) index; -1 when the graph omits it (final-chain blit)
     bool inheritsVolumeSize = false; // consumer pass: volumeSize comes from the upstream emitter
+    bool inheritsStateSize = false;  // consumer pass: stateSize comes from the upstream particle emitter
     JsObject scopedParams; // uniform -> chain/node-scoped uniform name (e.g. zoom -> zoom_chain_0)
     // Pass-level uniform aliases (reference bd773801 expander.js uniformAliases,
     // runtime/uniform-aliases.js): { shaderUniform: globalName } recorded when a

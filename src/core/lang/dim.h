@@ -64,6 +64,7 @@ bool referencesParam(const JsValue& d);
 // pipeline scopes; a null callback keeps the unclaimed name.
 using SizeParamClaim = std::function<JsText(const JsText& scopedParam, bool inherit)>;
 JsValue scope(const JsValue& d, const JsText& scopeSuffix, JsMap<JsText, JsText>& scopedParamMap,
-                  const JsText& stateSizeScope = JsText(), const SizeParamClaim& claimSizeParam = {});
+                  const JsText& stateSizeScope = JsText(), const SizeParamClaim& claimSizeParam = {},
+                  bool recordStateSizeParam = true);
 
 } // namespace libnoisemaker::dim

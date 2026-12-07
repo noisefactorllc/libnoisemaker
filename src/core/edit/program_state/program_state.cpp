@@ -734,7 +734,8 @@ void ProgramStateCore::apply_to_pipeline() {
                 const JsString uniform_key = jsv::to_property_key(uniform_name);
                 const Value uniforms = field(pass, u"uniforms");
                 if (jsv::in_operator(Value(uniform_key), uniforms)) {
-                    if (!(jsv::strict_equals(uniform_name, Value(u"volumeSize")) && jsv::truthy(field(pass, u"inheritsVolumeSize")))) {
+                    if (!((jsv::strict_equals(uniform_name, Value(u"volumeSize")) && jsv::truthy(field(pass, u"inheritsVolumeSize"))) ||
+                          (jsv::strict_equals(uniform_name, Value(u"stateSize")) && jsv::truthy(field(pass, u"inheritsStateSize"))))) {
                         jsv::set_plain(pass.as_object()[u"uniforms"].as_object(), uniform_key, converted);
                         const Value scoped = field(field(pass, u"scopedParams"), uniform_key);
                         if (jsv::truthy(scoped)) {

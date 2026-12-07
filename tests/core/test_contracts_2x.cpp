@@ -4,6 +4,8 @@
 
 #include "core/edit/unparser.h"
 #include "core/graph/expander.h"
+#include "core/graph/graph.h"
+#include "core/graph/normalize.h"
 #include "core/lang/ast.h"
 #include "core/lang/diagnostics.h"
 #include "core/lang/effect_registry.h"
@@ -122,6 +124,49 @@ EffectRegistry makeTestRegistry() {
       "globals": {},
       "passes": [
         { "name": "main", "program": "coopReader", "inputs": { "sharedTex": "global_shared" }, "outputs": { "fragColor": "outputTex" } }
+      ]
+    })");
+
+    regJson(u"points/emitSt", R"({
+      "name": "EmitSt", "namespace": "points", "func": "emitSt",
+      "textures": {
+        "global_xyz": { "width": { "param": "stateSize" }, "height": { "param": "stateSize" }, "persistent": true },
+        "global_vel": { "width": { "param": "stateSize" }, "height": { "param": "stateSize" }, "persistent": true }
+      },
+      "outputXyz": "global_xyz",
+      "outputVel": "global_vel",
+      "globals": {
+        "stateSize": { "type": "int", "default": 256, "min": 16, "max": 2048, "uniform": "stateSize" }
+      },
+      "passes": [
+        { "name": "emit", "program": "emitSt", "inputs": { "inputTex": "inputTex" }, "outputs": { "fragColor": "global_xyz" } }
+      ]
+    })");
+
+    regJson(u"points/behSt", R"({
+      "name": "BehSt", "namespace": "points", "func": "behSt",
+      "textures": {
+        "global_life_data": { "width": { "param": "stateSize" }, "height": { "param": "stateSize" }, "persistent": true }
+      },
+      "outputXyz": "inputXyz",
+      "globals": {
+        "stateSize": { "type": "int", "default": 256, "min": 16, "max": 2048, "uniform": "stateSize" }
+      },
+      "passes": [
+        { "name": "beh", "program": "behSt", "inputs": { "inputTex": "inputTex", "xyzTex": "inputXyz", "lifeTex": "global_life_data" }, "outputs": { "fragColor": "global_life_data" } }
+      ]
+    })");
+
+    regJson(u"render/renSt", R"({
+      "name": "RenSt", "namespace": "render", "func": "renSt",
+      "textures": {
+        "depthOrderA": { "width": { "param": "stateSize" }, "height": { "param": "stateSize" } }
+      },
+      "globals": {
+        "stateSize": { "type": "int", "default": 512, "min": 16, "max": 2048, "uniform": "stateSize" }
+      },
+      "passes": [
+        { "name": "ren", "program": "renSt", "inputs": { "xyzTex": "inputXyz", "orderTex": "depthOrderA" }, "outputs": { "fragColor": "outputTex" } }
       ]
     })");
 
@@ -375,6 +420,72 @@ int main() {
         })"));
         check(!libnoisemaker::validateEffectDefinition(badFormat).empty(),
               "Portable definition with unknown format is refused");
+    }
+
+    // 6. Dual-edition particle emitter stateSize preservation + normalization/Graph round-trip.
+    {
+        const JsText src2 = JsText(
+            u"search synth, points, render\n"
+            u"solid().emitSt(stateSize: 64).behSt().renSt().emitSt().behSt().renSt().write(o0)\n"
+            u"render(o0)\n");
+        const JsObject val2 = libnoisemaker::validate(parseSrc(src2), reg);
+        check(val2.value(JsText(u"diagnostics")).toArray().isEmpty(), "2.x multi-emitter chain validates cleanly");
+        const auto exp2 = libnoisemaker::expand(val2, reg);
+        check(exp2.errors.isEmpty(), "2.x multi-emitter chain expands cleanly");
+        libnoisemaker::JsVector<const libnoisemaker::ExpandedPass*> emits, behs, rens;
+        for (const auto& p : exp2.passes) {
+            if (p.effectFunc.toString() == JsText(u"emitSt")) emits.append(&p);
+            if (p.effectFunc.toString() == JsText(u"behSt")) behs.append(&p);
+            if (p.effectFunc.toString() == JsText(u"renSt")) rens.append(&p);
+        }
+        check(emits.size() == 2 && behs.size() == 2 && rens.size() == 2, "two emitters/behaviors/renderers expanded");
+        const JsText emit0Node = emits[0]->nodeId.toString();
+        const JsText emit1Node = emits[1]->nodeId.toString();
+        check(!emits[0]->inheritsStateSize && !emits[1]->inheritsStateSize, "emitters do not set inheritsStateSize");
+        check(behs[0]->inheritsStateSize && behs[0]->uniforms.value(JsText(u"stateSize")).toDouble() == 64.0
+                  && behs[0]->uniforms.value(JsText(u"stateSize_") + emit0Node).toDouble() == 64.0
+                  && !behs[0]->scopedParams.contains(JsText(u"stateSize")),
+              "2.x first behavior preserves emitter stateSize 64 without clobbering scopedParams");
+        check(rens[0]->inheritsStateSize && rens[0]->uniforms.value(JsText(u"stateSize")).toDouble() == 64.0
+                  && rens[0]->uniforms.value(JsText(u"stateSize_") + emit0Node).toDouble() == 64.0
+                  && !rens[0]->scopedParams.contains(JsText(u"stateSize")),
+              "2.x first renderer preserves emitter stateSize 64");
+        check(behs[1]->inheritsStateSize && behs[1]->uniforms.value(JsText(u"stateSize")).toDouble() == 256.0
+                  && behs[1]->uniforms.value(JsText(u"stateSize_") + emit1Node).toDouble() == 256.0,
+              "2.x second emitter resets own default stateSize 256");
+        check(rens[1]->inheritsStateSize && rens[1]->uniforms.value(JsText(u"stateSize")).toDouble() == 256.0
+                  && rens[1]->uniforms.value(JsText(u"stateSize_") + emit1Node).toDouble() == 256.0,
+              "2.x second renderer inherits second emitter stateSize 256");
+
+        // Verify raw -> normalizeGraphJson -> Graph::fromJson round-trips inheritsStateSize.
+        libnoisemaker::Object rawGraph;
+        libnoisemaker::Array rawPasses;
+        rawPasses.push_back(libnoisemaker::toRawPassJson(*behs[0]));
+        rawGraph.set(u"passes", libnoisemaker::Value(std::move(rawPasses)));
+        rawGraph.set(u"programs", exp2.programs.raw());
+        rawGraph.set(u"textures", libnoisemaker::Value(libnoisemaker::Object{}));
+        const libnoisemaker::Value normGraph =
+            libnoisemaker::normalizeGraphJson(libnoisemaker::Value(std::move(rawGraph)), reg.defineMap().raw());
+        const auto& normPass0 = normGraph.as_object().find(u"passes")->as_array()[0].as_object();
+        check(normPass0.has(u"inheritsStateSize") && normPass0.find(u"inheritsStateSize")->as_bool(),
+              "normalizeGraphJson preserves inheritsStateSize");
+        const libnoisemaker::Graph parsedGraph = libnoisemaker::Graph::fromJson(libnoisemaker::json::stringify(normGraph));
+        check(parsedGraph.passes.size() == 1 && parsedGraph.passes[0].inheritsStateSize,
+              "Graph::fromJson preserves inheritsStateSize");
+
+        const JsText src1 = JsText(
+            u"search synth, points, render\n"
+            u"shaders 1\n"
+            u"solid().emitSt(stateSize: 64).behSt().renSt().write(o0)\n"
+            u"render(o0)\n");
+        const JsObject val1 = libnoisemaker::validate(parseSrc(src1), reg);
+        const auto exp1 = libnoisemaker::expand(val1, reg);
+        const libnoisemaker::ExpandedPass* legBeh = nullptr;
+        for (const auto& p : exp1.passes) {
+            if (p.effectFunc.toString() == JsText(u"behSt")) legBeh = &p;
+        }
+        check(legBeh && !legBeh->inheritsStateSize && legBeh->uniforms.value(JsText(u"stateSize")).toDouble() == 256.0,
+              "shaders 1 preserves 1.x downstream stateSize overwrite");
     }
 
     if (g_failures > 0) {

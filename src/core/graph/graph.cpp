@@ -108,6 +108,7 @@ Pass parsePass(const JsValue& value, int index, const JsObject& programs) {
         pass.stepIndex = stepIndex.toInt();
     }
     pass.inheritsVolumeSize = obj.value(JsText(u"inheritsVolumeSize")).toBool(false);
+    pass.inheritsStateSize = obj.value(JsText(u"inheritsStateSize")).toBool(false);
     pass.scopedParams = obj.value(JsText(u"scopedParams")).toObject();
     pass.uniformAliases = obj.value(JsText(u"uniformAliases")).toObject();
     return pass;

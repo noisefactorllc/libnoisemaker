@@ -372,11 +372,87 @@ void test_element_id_scoped_uniforms_and_caps() {
                  .find(u"stateSize_id_b@render.pointsEmit")->as_number() == 128.0);
 }
 
+void test_inherits_state_size_runtime_updates() {
+    PreserveTrackingDevice device;
+    WebGPUBackend backend(device);
+
+    Object emitPass;
+    emitPass.set(u"id", Value(u"node_1_pass_0"));
+    emitPass.set(u"type", Value(u"render"));
+    emitPass.set(u"program", Value(u"noop"));
+    emitPass.set(u"stepIndex", Value(1.0));
+    emitPass.set(u"effectKey", Value(u"points.emitSt"));
+    Object emitUniforms;
+    emitUniforms.set(u"stateSize", Value(64.0));
+    emitUniforms.set(u"stateSize_node_1", Value(64.0));
+    emitPass.set(u"uniforms", Value(std::move(emitUniforms)));
+    Object emitScoped;
+    emitScoped.set(u"stateSize", Value(u"stateSize_node_1"));
+    emitPass.set(u"scopedParams", Value(std::move(emitScoped)));
+    emitPass.set(u"inputs", Value(Object{}));
+    emitPass.set(u"outputs", Value(Object{}));
+
+    Object behPass;
+    behPass.set(u"id", Value(u"node_2_pass_0"));
+    behPass.set(u"type", Value(u"render"));
+    behPass.set(u"program", Value(u"noop"));
+    behPass.set(u"stepIndex", Value(2.0));
+    behPass.set(u"effectKey", Value(u"points.behSt"));
+    behPass.set(u"inheritsStateSize", Value(true));
+    Object behUniforms;
+    behUniforms.set(u"stateSize", Value(64.0));
+    behUniforms.set(u"stateSize_node_1", Value(64.0));
+    behPass.set(u"uniforms", Value(std::move(behUniforms)));
+    behPass.set(u"inputs", Value(Object{}));
+    behPass.set(u"outputs", Value(Object{}));
+
+    Array passes;
+    passes.push_back(Value(std::move(emitPass)));
+    passes.push_back(Value(std::move(behPass)));
+
+    Object graph;
+    graph.set(u"passes", Value(std::move(passes)));
+    graph.set(u"textures", Value(Object{}));
+    graph.set(u"programs", Value(Object{}));
+
+    Pipeline pipeline(Value(std::move(graph)), backend, Pipeline::Options{});
+
+    // applyStepParameterValues must NOT let downstream behavior's default 256 clobber emitter's 64,
+    // and updating emitter's stateSize to 128 must broadcast to downstream inheritsStateSize pass.
+    Object stateSizeSpec;
+    stateSizeSpec.set(u"type", Value(u"int"));
+    stateSizeSpec.set(u"uniform", Value(u"stateSize"));
+    Object globals;
+    globals.set(u"stateSize", Value(std::move(stateSizeSpec)));
+    Object effectDef;
+    effectDef.set(u"globals", Value(std::move(globals)));
+
+    Object stepParams;
+    Object step1;
+    step1.set(u"stateSize", Value(128.0));
+    Object step2;
+    step2.set(u"stateSize", Value(256.0));
+    stepParams.set(u"step_1", Value(std::move(step1)));
+    stepParams.set(u"step_2", Value(std::move(step2)));
+
+    pipeline.applyStepParameterValues(
+        Value(std::move(stepParams)),
+        [&](const JsString&) { return Value(effectDef); },
+        [](const Value& v, const Value&) { return v; });
+
+    const auto& outPasses = pipeline.graph().as_object().find(u"passes")->as_array();
+    NM_CHECK(outPasses[0].as_object().find(u"uniforms")->as_object().find(u"stateSize")->as_number() == 128.0);
+    NM_CHECK(outPasses[0].as_object().find(u"uniforms")->as_object().find(u"stateSize_node_1")->as_number() == 128.0);
+    NM_CHECK(outPasses[1].as_object().find(u"uniforms")->as_object().find(u"stateSize")->as_number() == 128.0);
+    NM_CHECK(outPasses[1].as_object().find(u"uniforms")->as_object().find(u"stateSize_node_1")->as_number() == 128.0);
+}
+
 }  // namespace
 
 int main() {
     test_recreate_texture_preserving_cleans_up_temp_texture_on_failure();
     test_element_id_scoped_uniforms_and_caps();
+    test_inherits_state_size_runtime_updates();
     std::printf("test_pipeline_lifecycle: ok\n");
     return 0;
 }
