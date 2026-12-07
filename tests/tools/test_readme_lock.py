@@ -17,7 +17,7 @@ LOCK_ONLY = "It tracks the Noisemaker release locked in `parity/reference.json`.
 
 class SentenceTests(unittest.TestCase):
     def test_the_sentence_may_span_a_line_break(self):
-        text = ("runs [Noisemaker](https://noisemaker.app) programs.\n\n"
+        text = ("runs [Noisemaker](https://noisemaker.graphics) programs.\n\n"
                 "It tracks Noisemaker 1.0.295,\nthe version locked in "
                 "`parity/reference.json`.\n\n## Requirements")
         self.assertEqual(
