@@ -1525,7 +1525,9 @@ void Pipeline::setUniform(const JsString& name, Value value) {
             const Value current = jsv::get(pass, u"uniforms");
             if (!isScoped && jsv::truthy(current)) {
                 for (const JsString& key : jsv::keys(current)) {
-                    if (!startsWith(key, (name + u"_node_").c_str()) && !startsWith(key, (name + u"_chain_").c_str())) continue;
+                    if (!startsWith(key, (name + u"_node_").c_str()) &&
+                        !startsWith(key, (name + u"_chain_").c_str()) &&
+                        !startsWith(key, (name + u"_id_").c_str())) continue;
                     if (isAutomationValue(jsv::get(jsv::get(pass, u"uniforms"), key))) continue;
                     jsv::set_plain(pass.as_object()[u"uniforms"].as_object(), key, value);
                     jsv::set_plain(globalUniforms_.as_object(), key, value);
@@ -1823,7 +1825,7 @@ bool Pipeline::dimensionReferencesParam(const Value& spec, const JsString& param
            jsv::strict_equals(jsv::get(spec, u"screenDivide"), Value(paramName));
 }
 
-// A param or screenDivide naming a _node_ or _chain_ variant of the parameter.
+// A param or screenDivide naming a _node_, _chain_, or _id_ variant of the parameter.
 bool Pipeline::dimensionReferencesScopedParam(const Value& spec, const JsString& paramName) {
     if (!spec.is_object() && !spec.is_array() && !spec.is_float32_array()) return false;
     const Value param = jsv::get(spec, u"param");
@@ -1831,7 +1833,8 @@ bool Pipeline::dimensionReferencesScopedParam(const Value& spec, const JsString&
     const Value ref = param.is_string() ? param : screenDivide.is_string() ? screenDivide : Value();
     if (!ref.is_string() || ref.as_string().empty()) return false;
     return startsWith(ref.as_string(), (paramName + u"_node_").c_str()) ||
-           startsWith(ref.as_string(), (paramName + u"_chain_").c_str());
+           startsWith(ref.as_string(), (paramName + u"_chain_").c_str()) ||
+           startsWith(ref.as_string(), (paramName + u"_id_").c_str());
 }
 
 }  // namespace libnoisemaker::backend

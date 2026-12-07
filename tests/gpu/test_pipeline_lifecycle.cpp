@@ -370,6 +370,23 @@ void test_element_id_scoped_uniforms_and_caps() {
                  .find(u"stateSize_id_a@render.pointsEmit")->as_number() == 2048.0);
     NM_CHECK(outPasses[1].as_object().find(u"uniforms")->as_object()
                  .find(u"stateSize_id_b@render.pointsEmit")->as_number() == 128.0);
+
+    // Unscoped setUniform must fan out to all _id_ variants in passes and globalUniforms.
+    pipeline.setUniform(u"stateSize", Value(512.0));
+    NM_CHECK(pipeline.globalUniforms().as_object().find(u"stateSize_id_a@render.pointsEmit")->as_number() == 512.0);
+    NM_CHECK(pipeline.globalUniforms().as_object().find(u"stateSize_id_b@render.pointsEmit")->as_number() == 512.0);
+    NM_CHECK(outPasses[0].as_object().find(u"uniforms")->as_object()
+                 .find(u"stateSize_id_a@render.pointsEmit")->as_number() == 512.0);
+    NM_CHECK(outPasses[1].as_object().find(u"uniforms")->as_object()
+                 .find(u"stateSize_id_b@render.pointsEmit")->as_number() == 512.0);
+
+    // dimensionReferencesScopedParam must match _id_ variants for param and screenDivide.
+    Object dimParam;
+    dimParam.set(u"param", Value(u"stateSize_id_a@render.pointsEmit"));
+    NM_CHECK(Pipeline::dimensionReferencesScopedParam(Value(std::move(dimParam)), u"stateSize"));
+    Object dimDiv;
+    dimDiv.set(u"screenDivide", Value(u"zoom_id_pond@synth.reactionDiffusion"));
+    NM_CHECK(Pipeline::dimensionReferencesScopedParam(Value(std::move(dimDiv)), u"zoom"));
 }
 
 void test_inherits_state_size_runtime_updates() {
