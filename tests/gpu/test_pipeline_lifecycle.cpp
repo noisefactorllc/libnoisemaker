@@ -380,13 +380,17 @@ void test_element_id_scoped_uniforms_and_caps() {
     NM_CHECK(outPasses[1].as_object().find(u"uniforms")->as_object()
                  .find(u"stateSize_id_b@render.pointsEmit")->as_number() == 512.0);
 
-    // dimensionReferencesScopedParam must match _id_ variants for param and screenDivide.
+    // dimensionReferencesScopedParam must match _id_ variants for param and screenDivide,
+    // including element identities whose own name contains "_id_".
     Object dimParam;
     dimParam.set(u"param", Value(u"stateSize_id_a@render.pointsEmit"));
     NM_CHECK(Pipeline::dimensionReferencesScopedParam(Value(std::move(dimParam)), u"stateSize"));
     Object dimDiv;
     dimDiv.set(u"screenDivide", Value(u"zoom_id_pond@synth.reactionDiffusion"));
     NM_CHECK(Pipeline::dimensionReferencesScopedParam(Value(std::move(dimDiv)), u"zoom"));
+    Object dimEmbedded;
+    dimEmbedded.set(u"param", Value(u"stateSize_id_foo_id_bar@render.pointsEmit"));
+    NM_CHECK(Pipeline::dimensionReferencesScopedParam(Value(std::move(dimEmbedded)), u"stateSize"));
 }
 
 void test_inherits_state_size_runtime_updates() {

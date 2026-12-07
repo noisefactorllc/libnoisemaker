@@ -98,8 +98,12 @@ if (!sourceReady) {
   // Paths and blobs at the commit: `git ls-tree` lists them, and one
   // `git cat-file --batch` reads them ("<sha> blob <size>\n<bytes>\n" each).
   const listed = execFileSync('git', ['-C', reference, 'ls-tree', '-r', '-z', '--name-only', lock.commit, '--',
-    'shaders/effects', 'shaders/src'], { encoding: 'utf8', maxBuffer: 1 << 28 }).split('\0').filter(Boolean)
-  const wanted = listed.filter(path => path.startsWith('shaders/effects/') ? /\.(wgsl|glsl)$/.test(path) : path.endsWith('.js'))
+    'shaders/effects', 'shaders/shared', 'shaders/src'], { encoding: 'utf8', maxBuffer: 1 << 28 }).split('\0').filter(Boolean)
+  const wanted = listed.filter(path =>
+    (path.startsWith('shaders/effects/') || path.startsWith('shaders/shared/'))
+      ? /\.(wgsl|glsl)$/.test(path)
+      : path.endsWith('.js')
+  )
   // cat-file --batch reads one request per line.
   const unsafe = wanted.find(path => /[\n\r]/.test(path))
   if (unsafe) throw new Error(`reference path with a line break cannot be read: ${JSON.stringify(unsafe)}`)

@@ -392,7 +392,7 @@ bool isLegacy1xShadersVersion(const JsText& version) {
 bool isValidElementIdentity(const JsText& id) {
     if (id.isEmpty()) return false;
     const char16_t first = id.at(0);
-    if (!((first >= u'A' && first <= u'Z') || (first >= u'a' && first <= u'z') || first == u'_')) {
+    if (!((first >= u'A' && first <= u'Z') || (first >= u'a' && first <= u'z'))) {
         return false;
     }
     for (int i = 1; i < static_cast<int>(id.size()); ++i) {

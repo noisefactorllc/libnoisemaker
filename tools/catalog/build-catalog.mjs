@@ -4,6 +4,7 @@
 import { mkdirSync, writeFileSync, readFileSync, readdirSync } from 'node:fs'
 import { join, dirname, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { expandShaderIncludes } from './shader-includes.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const argv = process.argv.slice(2)
@@ -20,6 +21,7 @@ const manifest = JSON.parse(readFileSync(join(effectsDir, 'manifest.json'), 'utf
 // fetch-catalog caches shader files omitted from published bundles at the
 // reference commit. Generation reads no source checkout or network resource.
 const sourceEffects = join(cache, lock.version, 'source', lock.commit, 'shaders/effects')
+const sourceShared = join(cache, lock.version, 'source', lock.commit, 'shaders/shared')
 
 // ---------------------------------------------------------------------------
 // Field projection. We copy only the fields the C++ definition loader reads, in a
@@ -233,27 +235,6 @@ async function loadInstance (bundlePath) {
   return typeof value === 'function' ? new value() : value
 }
 
-const INCLUDE_RE = /^[ \t]*#include[ \t]+"([^"]+)"[ \t]*$/gm
-
-function expandShaderIncludes (source, currentDir, seen = new Set()) {
-  if (!source.includes('#include')) return source
-  return source.replace(INCLUDE_RE, (_, relPath) => {
-    const resolved = resolve(currentDir, relPath)
-    if (seen.has(resolved)) {
-      throw new Error(`Cyclic shader include: ${resolved}`)
-    }
-    let body
-    try {
-      body = readFileSync(resolved, 'utf8')
-    } catch {
-      throw new Error(`Missing shader include: ${relPath} (resolved ${resolved})`)
-    }
-    const nextSeen = new Set(seen)
-    nextSeen.add(resolved)
-    return expandShaderIncludes(body, dirname(resolved), nextSeen)
-  })
-}
-
 async function main () {
   let written = 0
   for (const id of Object.keys(manifest).sort()) {
@@ -273,8 +254,8 @@ async function main () {
         const attached = instance.shaders?.[program]?.[lang]
         const rawBytes = typeof attached === 'string' ? attached : readFileSync(join(sourceDir, file))
         const bytes = typeof rawBytes === 'string'
-          ? expandShaderIncludes(rawBytes, sourceDir)
-          : (rawBytes.includes('#include') ? Buffer.from(expandShaderIncludes(rawBytes.toString('utf8'), sourceDir), 'utf8') : rawBytes)
+          ? expandShaderIncludes(rawBytes, sourceShared)
+          : (rawBytes.includes('#include') ? Buffer.from(expandShaderIncludes(rawBytes.toString('utf8'), sourceShared), 'utf8') : rawBytes)
         const shaderPath = join(outDir, lang, namespace, func, file)
         mkdirSync(dirname(shaderPath), { recursive: true })
         writeFileSync(shaderPath, bytes)

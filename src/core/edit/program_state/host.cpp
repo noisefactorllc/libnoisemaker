@@ -195,8 +195,41 @@ Value convert_parameter_for_uniform(const Value& value, const Value& spec, const
     const JsString type_name = type.is_string() ? type.as_string() : JsString();
     if (type_name == u"boolean" || type_name == u"button") return Value(jsv::truthy(value));
     if (type_name == u"int") {
-        if (value.is_bool()) return Value(value.as_bool() ? 1 : 0);
-        return Value(value.is_number() ? js_round(value.as_number()) : parse_js_int_value(value, 10));
+        constexpr double kDiscreteIntLimit = 16777216.0;
+        double raw = std::numeric_limits<double>::quiet_NaN();
+        if (value.is_bool()) {
+            raw = value.as_bool() ? 1.0 : 0.0;
+        } else if (value.is_number()) {
+            raw = value.as_number();
+        } else if (value.is_string()) {
+            const JsString& text = value.as_string();
+            std::size_t first = 0;
+            while (first < text.size() && js_space(text[first])) ++first;
+            if (first < text.size()) raw = jsv::to_number(value);
+        }
+        if (!std::isfinite(raw) || std::fabs(raw) >= kDiscreteIntLimit) {
+            throw JsError(u"RangeError",
+                          u"Integer parameter must be a finite number with |round(value)| < 16777216 (got " +
+                              jsv::to_string(value) + u")");
+        }
+        double rounded = js_round(raw);
+        if (!std::isfinite(rounded) || std::fabs(rounded) >= kDiscreteIntLimit) {
+            throw JsError(u"RangeError",
+                          u"Integer parameter must be a finite number with |round(value)| < 16777216 (got " +
+                              jsv::to_string(value) + u")");
+        }
+        if (rounded == 0.0) rounded = 0.0;
+        const Value min_v = field(spec, u"min");
+        const Value max_v = field(spec, u"max");
+        double clamped = rounded;
+        if (min_v.is_number() && std::isfinite(min_v.as_number()) && clamped < min_v.as_number()) {
+            clamped = min_v.as_number();
+        }
+        if (max_v.is_number() && std::isfinite(max_v.as_number()) && clamped > max_v.as_number()) {
+            clamped = max_v.as_number();
+        }
+        if (clamped == 0.0) clamped = 0.0;
+        return Value(clamped);
     }
     if (type_name == u"float") return value.is_number() ? value : Value(parse_js_float_value(value));
     if (type_name == u"color") {

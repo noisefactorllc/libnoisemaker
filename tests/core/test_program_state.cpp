@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -108,6 +109,55 @@ void test_validate_value_negative_zero_and_unicode_hex() {
     }
 }
 
+void test_convert_parameter_for_uniform_discrete_int() {
+    libnoisemaker::Object specObj;
+    specObj.set(u"type", libnoisemaker::Value(u"int"));
+    specObj.set(u"min", libnoisemaker::Value(-10.0));
+    specObj.set(u"max", libnoisemaker::Value(10.0));
+    const libnoisemaker::Value spec(std::move(specObj));
+    const libnoisemaker::Value emptyEnums(libnoisemaker::Object{});
+
+    // Rounding (ties toward +Infinity), -0 canonicalization, clamping, bool & string admission.
+    check(libnoisemaker::convert_parameter_for_uniform(libnoisemaker::Value(2.5), spec, emptyEnums).as_number() == 3.0,
+          "int uniform rounds +2.5 toward +Infinity");
+    check(libnoisemaker::convert_parameter_for_uniform(libnoisemaker::Value(-2.5), spec, emptyEnums).as_number() == -2.0,
+          "int uniform rounds -2.5 toward +Infinity");
+    const double negZero = libnoisemaker::convert_parameter_for_uniform(libnoisemaker::Value(-0.4), spec, emptyEnums).as_number();
+    check(negZero == 0.0 && !std::signbit(negZero), "int uniform canonicalizes -0 to +0");
+    check(libnoisemaker::convert_parameter_for_uniform(libnoisemaker::Value(42.0), spec, emptyEnums).as_number() == 10.0,
+          "int uniform clamps above max");
+    check(libnoisemaker::convert_parameter_for_uniform(libnoisemaker::Value(-42.0), spec, emptyEnums).as_number() == -10.0,
+          "int uniform clamps below min");
+    check(libnoisemaker::convert_parameter_for_uniform(libnoisemaker::Value(true), spec, emptyEnums).as_number() == 1.0,
+          "int uniform converts true to 1");
+    check(libnoisemaker::convert_parameter_for_uniform(libnoisemaker::Value(false), spec, emptyEnums).as_number() == 0.0,
+          "int uniform converts false to 0");
+    check(libnoisemaker::convert_parameter_for_uniform(libnoisemaker::Value(u" 3.5 "), spec, emptyEnums).as_number() == 4.0,
+          "int uniform converts numeric string");
+
+    // Non-finite, out-of-f32-exact-range (|raw| >= 2^24), and malformed strings throw RangeError.
+    const std::vector<libnoisemaker::Value> invalid{
+        libnoisemaker::Value(std::numeric_limits<double>::quiet_NaN()),
+        libnoisemaker::Value(std::numeric_limits<double>::infinity()),
+        libnoisemaker::Value(-std::numeric_limits<double>::infinity()),
+        libnoisemaker::Value(16777216.0),
+        libnoisemaker::Value(-16777216.0),
+        libnoisemaker::Value(16777215.5),
+        libnoisemaker::Value(u""),
+        libnoisemaker::Value(u"   "),
+        libnoisemaker::Value(u"12px"),
+    };
+    for (const auto& bad : invalid) {
+        bool threw = false;
+        try {
+            (void)libnoisemaker::convert_parameter_for_uniform(bad, spec, emptyEnums);
+        } catch (const libnoisemaker::JsError& e) {
+            threw = (e.name() == u"RangeError");
+        }
+        check(threw, "int uniform rejects non-finite, out-of-precision, and invalid values with RangeError");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -115,6 +165,7 @@ int main() {
     test_once_registration_can_be_removed_by_id();
     test_runtime_error_does_not_stop_dispatch();
     test_validate_value_negative_zero_and_unicode_hex();
+    test_convert_parameter_for_uniform_discrete_int();
     if (failures) return 1;
     std::puts("PASS: ProgramState event listeners");
     return 0;

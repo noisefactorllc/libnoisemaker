@@ -1482,7 +1482,7 @@ void Pipeline::render(double time) {
 namespace {
 // /_node_\d+$/, /_chain_\d+$/, or /_id_[^@]+@[^@]+$/
 bool isScopedName(const JsString& name) {
-    const size_t idPos = name.rfind(u"_id_");
+    const size_t idPos = name.find(u"_id_");
     if (idPos != JsString::npos && isElementStateKey(name.substr(idPos + 1))) {
         return true;
     }

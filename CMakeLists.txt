@@ -41,6 +41,7 @@ add_custom_command(
   DEPENDS "${PROJECT_SOURCE_DIR}/parity/reference.json"
           "${PROJECT_SOURCE_DIR}/tools/catalog/fetch-catalog.mjs"
           "${PROJECT_SOURCE_DIR}/tools/catalog/build-catalog.mjs"
+          "${PROJECT_SOURCE_DIR}/tools/catalog/shader-includes.mjs"
           "${PROJECT_SOURCE_DIR}/tools/catalog/extract-runtime-shaders.mjs"
           "${PROJECT_SOURCE_DIR}/tools/catalog/embed.py"
   VERBATIM)

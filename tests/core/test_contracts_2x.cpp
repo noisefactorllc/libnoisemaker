@@ -413,6 +413,14 @@ int main() {
               "3D CA with _id keys global_state by id_hero3d@synth3d.ca3d");
     }
     {
+        // _id grammar is ^[A-Za-z][A-Za-z0-9_]*$: leading underscore or digit is rejected with S001.
+        for (const char16_t* badId : {u"_leadingUnderscore", u"9digitStart", u"bad-dash"}) {
+            const JsText src = JsText(u"search synth\nca2d(_id: \"") + badId + u"\").write(o0)\nrender(o0)\n";
+            const JsObject validated = libnoisemaker::validate(parseSrc(src), reg);
+            check(hasDiagCode(validated, u"S001"), "_id rejecting leading underscore/digit/dash emits S001");
+        }
+    }
+    {
         // Without _id:, 2D CA and 3D CA in one chain still isolate their private global_state on 2.x!
         const JsText src = JsText(
             u"search synth, synth3d\n"

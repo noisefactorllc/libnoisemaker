@@ -32,7 +32,7 @@ bool contains(const JsString& text, const char16_t* part) { return text.find(par
 
 // texId.replace(/(?:_chain_\d+|_id_.+)$/, '')
 JsString unscoped(const JsString& id) {
-    const size_t idMarker = id.rfind(u"_id_");
+    const size_t idMarker = id.find(u"_id_");
     if (idMarker != JsString::npos && idMarker + 4 < id.size()) {
         return id.substr(0, idMarker);
     }
