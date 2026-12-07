@@ -212,6 +212,10 @@ private:
     JsText currentInputRgba_;
     JsValue lastInlineWriteTarget_ = JsValue(JsValue::Null);
     JsText currentParticlePipelineId_;
+    JsText currentParticleHeightTex_;
+    JsText currentParticleDiffuseTex_;
+    int currentParticleFieldActive_ = 0;
+    int currentParticleDiffuseActive_ = 0;
     JsObject pipelineUniforms_;
     JsText chainScopeId_;
     // Private-state scoping (reference expander.js collectGlobalTextureUsers):
@@ -232,8 +236,11 @@ private:
     JsText instanceScopeId_;
     JsText stepStateKey_;
     JsObject currentEffectDef_;
+    JsObject currentStep_;
+    JsObject currentStepArgs_;
     GraphMap<JsText, JsText> nodePrivateScopes_;
     GraphMap<JsText, JsText> inlineBoundInputs_;
+    GraphMap<JsText, int> stepColorModeUniforms_;
 
     static JsText nodeIdOf(int temp) { return JsText(u"node_%1").arg(temp); }
 
@@ -501,6 +508,79 @@ private:
         return texName;
     }
 
+    bool isParticleForwardedFlag(const JsText& globalName, const JsText& uniformName) const {
+        return !currentParticlePipelineId_.isEmpty()
+            && ((globalName == JsText(u"heightTex") && uniformName == JsText(u"fieldActive"))
+                || (globalName == JsText(u"diffuseTex") && uniformName == JsText(u"diffuseActive")));
+    }
+
+    bool isExplicitSurfaceArg(const JsText& paramName) const {
+        if (inlineBoundInputs_.contains(paramName)) return true;
+        if (!currentStepArgs_.contains(paramName)) return false;
+        const JsObject rawKw = currentStep_.value(JsText(u"rawKwargs")).toObject();
+        if (rawKw.contains(paramName)) return true;
+        const JsObject aliases = currentEffectDef_.value(JsText(u"paramAliases")).toObject();
+        for (auto it = aliases.constBegin(); it != aliases.constEnd(); ++it) {
+            if (it.value().toString() == paramName && rawKw.contains(it.key())) return true;
+        }
+        const JsObject globalDef = currentEffectDef_.value(JsText(u"globals")).toObject()
+                                       .value(paramName).toObject();
+        const JsValue arg = currentStepArgs_.value(paramName);
+        const JsText defVal = globalDef.value(JsText(u"default")).toString();
+        auto argName = [&]() -> JsText {
+            if (arg.isString()) return arg.toString();
+            if (arg.isObject()) return arg.toObject().value(JsText(u"name")).toString();
+            return JsText();
+        };
+        if (defVal == JsText(u"none")) {
+            return argName() != JsText(u"none");
+        }
+        if (defVal == JsText(u"inputTex") || defVal == JsText(u"inputColor")) {
+            const bool isPipelineDefault = (arg.isString() && arg.toString() == defVal)
+                || (arg.isObject() && arg.toObject().value(JsText(u"kind")).toString() == JsText(u"pipeline")
+                    && arg.toObject().value(JsText(u"name")).toString() == defVal);
+            return !isPipelineDefault;
+        }
+        return true;
+    }
+
+    bool shouldInheritParticleSurface(const JsText& paramName) const {
+        if (currentParticlePipelineId_.isEmpty() || currentCreatesParticleTextures_) return false;
+        if (paramName != JsText(u"heightTex") && paramName != JsText(u"diffuseTex")) return false;
+        const JsObject gdef = currentEffectDef_.value(JsText(u"globals")).toObject()
+                                  .value(paramName).toObject();
+        return gdef.value(JsText(u"type")).toString() == JsText(u"surface")
+            && !isExplicitSurfaceArg(paramName);
+    }
+
+    JsText resolveSurfaceArgValue(const JsValue& arg) const {
+        if (arg.isNull() || arg.isUndefined()) return JsText();
+        if (arg.isObject()) {
+            const JsObject a = arg.toObject();
+            const JsText kind = a.value(JsText(u"kind")).toString();
+            const JsText name = a.value(JsText(u"name")).toString();
+            if (kind == JsText(u"temp")) {
+                return textureMap_.value(nodeIdOf(a.value(JsText(u"index")).toInt()) + JsText(u"_out"));
+            }
+            if (kind == JsText(u"pipeline")
+                && (name == JsText(u"inputTex") || name == JsText(u"inputColor"))) {
+                return !currentInput_.isEmpty() ? currentInput_ : name;
+            }
+            if (kind == JsText(u"output") || kind == JsText(u"source")
+                || kind == JsText(u"vol") || kind == JsText(u"geo")
+                || kind == JsText(u"xyz") || kind == JsText(u"vel")
+                || kind == JsText(u"rgba")) {
+                return name == JsText(u"none") ? JsText() : (JsText(u"global_") + name);
+            }
+            return JsText();
+        }
+        if (arg.isString()) {
+            const JsText s = arg.toString();
+            return s == JsText(u"none") ? JsText() : resolveGlobalSurfaceRef(s);
+        }
+        return JsText();
+    }
+
     JsText scopeChainTex(const JsText& texName, const JsText& nodeId = JsText()) {
         if (legacy1x_) {
             const JsText particleResult = scopeParticleTex(texName);
@@ -574,6 +654,10 @@ private:
         currentInputRgba_.clear();
         lastInlineWriteTarget_ = JsValue(JsValue::Null);
         currentParticlePipelineId_.clear();
+        currentParticleHeightTex_.clear();
+        currentParticleDiffuseTex_.clear();
+        currentParticleFieldActive_ = 0;
+        currentParticleDiffuseActive_ = 0;
         pipelineUniforms_ = JsObject();
         chainScopeId_ = JsText(u"chain_%1").arg(planIndex);
         volumeSizeParam_ = JsText(u"volumeSize_") + chainScopeId_;
@@ -758,9 +842,12 @@ private:
         GraphMap<JsText, JsText> scopedParamMap;
 
         currentEffectDef_ = effectDef;
+        currentStep_ = step;
+        currentStepArgs_ = stepArgs;
         stepStateKey_ = stepElementStateKey(step, stepArgs, effectName);
         nodePrivateScopes_.clear();
         inlineBoundInputs_.clear();
+        stepColorModeUniforms_.clear();
 
         // Preserve legacy IDs for the first instance. Repeated private state
         // gets a node suffix; cooperating effects retain the shared chain
@@ -830,6 +917,28 @@ private:
             currentInputXyz_.clear();
             currentInputVel_.clear();
             currentInputRgba_.clear();
+            currentParticleHeightTex_.clear();
+            currentParticleDiffuseTex_.clear();
+            currentParticleFieldActive_ = 0;
+            currentParticleDiffuseActive_ = 0;
+            pipelineUniforms_.remove(JsText(u"fieldActive"));
+            pipelineUniforms_.remove(JsText(u"diffuseActive"));
+
+            auto resolveEmitterSurface = [&](const JsText& paramName) -> JsText {
+                if (inlineBoundInputs_.contains(paramName)) return inlineBoundInputs_.value(paramName);
+                if (stepArgs.contains(paramName)) return resolveSurfaceArgValue(stepArgs.value(paramName));
+                return JsText();
+            };
+            const JsText hTex = resolveEmitterSurface(JsText(u"heightTex"));
+            if (!hTex.isEmpty()) {
+                currentParticleHeightTex_ = hTex;
+                currentParticleFieldActive_ = 1;
+            }
+            const JsText dTex = resolveEmitterSurface(JsText(u"diffuseTex"));
+            if (!dTex.isEmpty()) {
+                currentParticleDiffuseTex_ = dTex;
+                currentParticleDiffuseActive_ = 1;
+            }
         }
         inheritsUpstreamStateSize_ = !legacy1x_ && !currentParticlePipelineId_.isEmpty()
             && !currentCreatesParticleTextures_ && pipelineUniforms_.contains(JsText(u"stateSize"));
@@ -1020,9 +1129,25 @@ private:
             if (def.value(JsText(u"type")).toString() == JsText(u"surface")) {
                 const JsValue cmu = def.value(JsText(u"colorModeUniform"));
                 if (cmu.isString()) {
-                    if (!stepArgs.contains(globalName)) {
+                    const JsText cmuName = cmu.toString();
+                    if (inlineBoundInputs_.contains(globalName)) {
+                        stepColorModeUniforms_.insert(cmuName, 1);
+                        if (!isParticleForwardedFlag(globalName, cmuName)) {
+                            pipelineUniforms_.insert(cmuName, 1);
+                        }
+                    } else if (shouldInheritParticleSurface(globalName)) {
+                        if (globalName == JsText(u"heightTex") && cmuName == JsText(u"fieldActive")) {
+                            stepColorModeUniforms_.insert(JsText(u"fieldActive"), currentParticleFieldActive_);
+                        } else if (globalName == JsText(u"diffuseTex") && cmuName == JsText(u"diffuseActive")) {
+                            stepColorModeUniforms_.insert(JsText(u"diffuseActive"), currentParticleDiffuseActive_);
+                        }
+                    } else if (!stepArgs.contains(globalName)) {
                         const bool isNone = defaultVal.isString() && defaultVal.toString() == JsText(u"none");
-                        pipelineUniforms_.insert(cmu.toString(), isNone ? 0 : 1);
+                        const int activeVal = isNone ? 0 : 1;
+                        stepColorModeUniforms_.insert(cmuName, activeVal);
+                        if (!isParticleForwardedFlag(globalName, cmuName)) {
+                            pipelineUniforms_.insert(cmuName, activeVal);
+                        }
                     }
                 }
             }
@@ -1032,15 +1157,30 @@ private:
     // reference/03 §4.8 first pass.
     void argsFirstPass(const JsObject& effectDef, const JsObject& stepArgs, JsSet<JsText>& colorModeControlled) {
         const JsObject globals = effectDef.value(JsText(u"globals")).toObject();
+        for (auto it = inlineBoundInputs_.constBegin(); it != inlineBoundInputs_.constEnd(); ++it) {
+            const JsValue cmu = globals.value(it.key()).toObject().value(JsText(u"colorModeUniform"));
+            if (cmu.isString()) colorModeControlled.insert(cmu.toString());
+        }
         for (auto it = stepArgs.constBegin(); it != stepArgs.constEnd(); ++it) {
+            if (inlineBoundInputs_.contains(it.key())) continue;
+            if (shouldInheritParticleSurface(it.key())) {
+                const JsValue cmu = globals.value(it.key()).toObject().value(JsText(u"colorModeUniform"));
+                if (cmu.isString()) colorModeControlled.insert(cmu.toString());
+                continue;
+            }
             const JsValue arg = it.value();
             if (!isTextureArg(arg)) continue;
             const JsObject globalDef = globals.value(it.key()).toObject();
             const JsValue cmu = globalDef.value(JsText(u"colorModeUniform"));
             if (cmu.isString()) {
+                const JsText cmuName = cmu.toString();
                 const bool isNone = arg.toObject().value(JsText(u"name")).toString() == JsText(u"none");
-                pipelineUniforms_.insert(cmu.toString(), isNone ? 0 : 1);
-                colorModeControlled.insert(cmu.toString());
+                const int activeVal = isNone ? 0 : 1;
+                stepColorModeUniforms_.insert(cmuName, activeVal);
+                if (!isParticleForwardedFlag(it.key(), cmuName)) {
+                    pipelineUniforms_.insert(cmuName, activeVal);
+                }
+                colorModeControlled.insert(cmuName);
             }
         }
     }
@@ -1264,6 +1404,9 @@ private:
             }
 
             pass.uniforms = pipelineUniforms_;
+            for (auto scIt = stepColorModeUniforms_.constBegin(); scIt != stepColorModeUniforms_.constEnd(); ++scIt) {
+                pass.uniforms.insert(scIt.key(), scIt.value());
+            }
 
             // step 5: defaults fill
             for (const JsText& gk : orderedGlobals) {
@@ -1478,7 +1621,9 @@ private:
                 }
             } else if (effectDef.value(JsText(u"externalTexture")).isString()
                        && texRef == effectDef.value(JsText(u"externalTexture")).toString()) {
-                resolved = texRef + JsText(u"_step_") + JsText::fromLatin1(std::to_string(step.value(u"temp").toInt()).c_str());
+                resolved = !stepStateKey_.isEmpty()
+                    ? (stepStateKey_ + u'_' + texRef)
+                    : (texRef + JsText(u"_step_") + JsText::fromLatin1(std::to_string(step.value(u"temp").toInt()).c_str()));
                 if (!mediaStepIds_.contains(resolved)) {
                     mediaStepIds_.insert(resolved);
                     JsObject media;
@@ -1490,6 +1635,12 @@ private:
                 }
             } else if (inlineBoundInputs_.contains(texRef)) {
                 resolved = inlineBoundInputs_.value(texRef);
+            } else if (shouldInheritParticleSurface(texRef)
+                       && ((texRef == JsText(u"heightTex") && !currentParticleHeightTex_.isEmpty())
+                           || (texRef == JsText(u"diffuseTex") && !currentParticleDiffuseTex_.isEmpty()))) {
+                resolved = (texRef == JsText(u"heightTex"))
+                    ? currentParticleHeightTex_
+                    : currentParticleDiffuseTex_;
             } else if (stepArgs.contains(texRef)) {
                 const JsValue arg = stepArgs.value(texRef);
                 if (arg.isNull() || arg.isUndefined()) {

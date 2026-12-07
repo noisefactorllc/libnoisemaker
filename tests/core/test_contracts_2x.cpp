@@ -68,6 +68,55 @@ EffectRegistry makeTestRegistry() {
       ]
     })");
 
+    regJson(u"synth/media", R"({
+      "name": "Media", "namespace": "synth", "func": "media", "starter": true,
+      "externalTexture": "imageTex",
+      "globals": {},
+      "passes": [
+        { "name": "main", "program": "media", "inputs": { "imageTex": "imageTex" }, "outputs": { "fragColor": "outputTex" } }
+      ]
+    })");
+
+    regJson(u"filter/text", R"({
+      "name": "Text", "namespace": "filter", "func": "text",
+      "externalTexture": "textTex",
+      "globals": {},
+      "passes": [
+        { "name": "main", "program": "text", "inputs": { "inputTex": "inputTex", "textTex": "textTex" }, "outputs": { "fragColor": "outputTex" } }
+      ]
+    })");
+
+    regJson(u"render/pointsEmit", R"({
+      "name": "PointsEmit", "namespace": "render", "func": "pointsEmit",
+      "globals": {
+        "heightTex": { "type": "surface", "default": "none", "colorModeUniform": "fieldActive" },
+        "diffuseTex": { "type": "surface", "default": "none", "colorModeUniform": "diffuseActive" }
+      },
+      "textures": {
+        "global_xyz": { "width": 16, "height": 16, "format": "rgba32f" },
+        "global_vel": { "width": 16, "height": 16, "format": "rgba32f" },
+        "global_rgba": { "width": 16, "height": 16, "format": "rgba16f" }
+      },
+      "outputXyz": "global_xyz",
+      "outputVel": "global_vel",
+      "outputRgba": "global_rgba",
+      "passes": [
+        { "name": "emit", "program": "emit", "inputs": { "heightTex": "heightTex", "diffuseTex": "diffuseTex" }, "outputs": { "fragColor": "global_xyz" } }
+      ]
+    })");
+
+    regJson(u"points/behave", R"({
+      "name": "PointsBehave", "namespace": "points", "func": "behave",
+      "globals": {
+        "heightTex": { "type": "surface", "default": "none", "colorModeUniform": "fieldActive" },
+        "diffuseTex": { "type": "surface", "default": "none", "colorModeUniform": "diffuseActive" }
+      },
+      "outputXyz": "global_xyz",
+      "passes": [
+        { "name": "step", "program": "step", "inputs": { "inputTex": "inputTex", "xyz": "inputXyz", "heightTex": "heightTex", "diffuseTex": "diffuseTex" }, "outputs": { "fragColor": "outputTex" } }
+      ]
+    })");
+
     regJson(u"synth/subdivide", R"({
       "name": "Subdivide", "namespace": "synth", "func": "subdivide", "starter": true,
       "globals": {
@@ -486,6 +535,68 @@ int main() {
         }
         check(legBeh && !legBeh->inheritsStateSize && legBeh->uniforms.value(JsText(u"stateSize")).toDouble() == 256.0,
               "shaders 1 preserves 1.x downstream stateSize overwrite");
+    }
+
+    // 7. particle surface forwarding + _id: externalTexture keying.
+    {
+        const JsText pSrc = JsText(
+            u"search synth, render, points\n"
+            u"solid().pointsEmit(heightTex: o1, diffuseTex: o2)"
+            u".behave()"
+            u".behave(heightTex: o3)"
+            u".behave()"
+            u".pointsEmit(heightTex: none, diffuseTex: none)"
+            u".behave()"
+            u".write(o0)\nrender(o0)\n");
+        const JsObject pv = libnoisemaker::validate(parseSrc(pSrc), reg);
+        check(pv.value(JsText(u"diagnostics")).toArray().isEmpty(), "particle surface forwarding chain validates");
+        const auto pe = libnoisemaker::expand(pv, reg);
+        check(pe.errors.isEmpty(), "particle surface forwarding chain expands");
+        libnoisemaker::JsVector<const libnoisemaker::ExpandedPass*> behPasses;
+        for (const auto& p : pe.passes) {
+            if (p.effectFunc.toString() == JsText(u"behave")) behPasses.append(&p);
+        }
+        auto inputOf = [](const libnoisemaker::ExpandedPass* p, const char16_t* key) -> JsText {
+            for (const auto& kv : p->inputs) {
+                if (kv.first == JsText(key)) return kv.second;
+            }
+            return JsText();
+        };
+        check(behPasses.size() == 4, "four behave passes expanded");
+        if (behPasses.size() == 4) {
+            check(inputOf(behPasses[0], u"heightTex") == JsText(u"global_o1")
+                      && inputOf(behPasses[0], u"diffuseTex") == JsText(u"global_o2")
+                      && behPasses[0]->uniforms.value(JsText(u"fieldActive")).toInt() == 1
+                      && behPasses[0]->uniforms.value(JsText(u"diffuseActive")).toInt() == 1,
+                  "behave 0 inherits emitter heightTex/diffuseTex and active flags");
+            check(inputOf(behPasses[1], u"heightTex") == JsText(u"global_o3")
+                      && inputOf(behPasses[1], u"diffuseTex") == JsText(u"global_o2"),
+                  "behave 1 overrides heightTex while inheriting diffuseTex");
+            check(inputOf(behPasses[2], u"heightTex") == JsText(u"global_o1")
+                      && inputOf(behPasses[2], u"diffuseTex") == JsText(u"global_o2"),
+                  "behave 2 inherits original emitter heightTex after sibling override");
+            check(inputOf(behPasses[3], u"heightTex") != JsText(u"global_o1")
+                      && behPasses[3]->uniforms.value(JsText(u"fieldActive")).toInt() == 0
+                      && behPasses[3]->uniforms.value(JsText(u"diffuseActive")).toInt() == 0,
+                  "second emitter resets forwarded surfaces and active flags");
+        }
+
+        const JsText mSrc = JsText(
+            u"search synth, filter\n"
+            u"media(_id: \"photo\").text(_id: \"title\").write(o0)\n"
+            u"render(o0)\n");
+        const JsObject mv = libnoisemaker::validate(parseSrc(mSrc), reg);
+        check(mv.value(JsText(u"diagnostics")).toArray().isEmpty(), "keyed media/text validates");
+        const auto me = libnoisemaker::expand(mv, reg);
+        check(me.errors.isEmpty(), "keyed media/text expands");
+        bool hasMediaKey = false, hasTextKey = false;
+        for (const auto& entry : me.mediaSteps) {
+            const JsText tid = entry.toObject().value(JsText(u"textureId")).toString();
+            if (tid == JsText(u"id_photo@synth.media_imageTex")) hasMediaKey = true;
+            if (tid == JsText(u"id_title@filter.text_textTex")) hasTextKey = true;
+        }
+        check(hasMediaKey, "keyed media() emits id_photo@synth.media_imageTex in mediaSteps");
+        check(hasTextKey, "keyed text() emits id_title@filter.text_textTex in mediaSteps");
     }
 
     if (g_failures > 0) {

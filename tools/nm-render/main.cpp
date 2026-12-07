@@ -855,7 +855,13 @@ std::vector<nm::JsString> apply_demo_step_values(be::Pipeline& pipeline, be::Web
             if (!nm::jsv::truthy(external) || nm::jsv::strict_equals(external, nm::Value(u"textTex"))) continue;
             seenSteps.push_back(step.as_number());
             const nm::JsString stepKey = u"step_" + nm::jsv::to_string(step);
-            const nm::JsString texId = nm::jsv::to_string(external) + u"_" + stepKey;
+            const nm::JsString extName = nm::jsv::to_string(external);
+            nm::JsString texId = extName + u"_" + stepKey;
+            const nm::Value passInputs = nm::jsv::member(pass, u"inputs");
+            if (passInputs.is_object()) {
+                const nm::Value bound = nm::jsv::member(passInputs, extName);
+                if (bound.is_string() && !bound.as_string().empty()) texId = bound.as_string();
+            }
             std::string path;
             for (const auto& [id, png] : fixture.hostTextures) {
                 if (nm::utf8_to_js(id) == texId) path = png;
@@ -893,7 +899,12 @@ std::vector<nm::JsString> apply_demo_step_values(be::Pipeline& pipeline, be::Web
             if (!nm::jsv::strict_equals(nm::jsv::member(def, u"externalTexture"), nm::Value(u"textTex"))) continue;
             textSteps.push_back(step.as_number());
             const nm::JsString stepKey = u"step_" + nm::jsv::to_string(step);
-            const nm::JsString texId = u"textTex_" + stepKey;
+            nm::JsString texId = u"textTex_" + stepKey;
+            const nm::Value passInputs = nm::jsv::member(pass, u"inputs");
+            if (passInputs.is_object()) {
+                const nm::Value bound = nm::jsv::member(passInputs, u"textTex");
+                if (bound.is_string() && !bound.as_string().empty()) texId = bound.as_string();
+            }
             if (std::any_of(fixture.hostTextures.begin(), fixture.hostTextures.end(),
                             [&](const auto& host) { return nm::utf8_to_js(host.first) == texId; })) {
                 continue;
