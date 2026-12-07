@@ -18,6 +18,12 @@ WORKFLOWS = pathlib.Path(__file__).resolve().parents[2] / ".github" / "workflows
 TEST_WORKFLOWS = ["ci.yml"]
 # Workflows whose jobs release, notify or dispatch, and must run only for main.
 RELEASE_WORKFLOWS = ["export-kit.yml", "release.yml"]
+# Manual-only 2.x export-kit dispatch jobs: never triggered by push, schedule,
+# or workflow_run, gated on refs/heads/2.x + workflow_dispatch + ci.yml, and
+# pinned to series=2.0.
+MANUAL_2X_DISPATCH_JOBS = {
+    "export-kit.yml": ["dispatch-2x"],
+}
 
 MAIN_ONLY_CONDITIONS = (
     re.compile(r"github\.ref\s*==\s*'refs/heads/main'"),
@@ -139,13 +145,28 @@ class WorkflowContractTests(unittest.TestCase):
 
     def test_every_release_notice_or_dispatch_job_runs_only_for_main(self):
         for name in RELEASE_WORKFLOWS:
+            manual_2x = set(MANUAL_2X_DISPATCH_JOBS.get(name, []))
             with self.subTest(workflow=name):
-                found = jobs(name)
-                self.assertTrue(found, f"{name} has no jobs")
+                found = {job: cond for job, cond in jobs(name).items() if job not in manual_2x}
+                self.assertTrue(found, f"{name} has no main-only release jobs")
                 for job, condition in found.items():
                     self.assertTrue(
                         runs_only_for_main(name, condition),
                         f"{name} job {job} can run outside main")
+
+    def test_manual_2x_dispatch_jobs_run_only_on_2x_workflow_dispatch(self):
+        for name, job_names in MANUAL_2X_DISPATCH_JOBS.items():
+            found = jobs(name)
+            text = (WORKFLOWS / name).read_text(encoding="utf-8")
+            for job in job_names:
+                with self.subTest(workflow=name, job=job):
+                    self.assertIn(job, found, f"{name} has no job {job}")
+                    cond = found[job]
+                    self.assertNotIn("||", cond, f"{name} job {job} condition has alternative: {cond}")
+                    self.assertRegex(cond, r"github\.event_name\s*==\s*'workflow_dispatch'")
+                    self.assertRegex(cond, r"github\.ref\s*==\s*'refs/heads/2\.x'")
+                    self.assertIn("ci.yml/runs", text)
+                    self.assertIn("-f series=2.0", text)
 
     def test_the_contract_reader_finds_every_workflow_trigger_and_job(self):
         for name in TEST_WORKFLOWS + RELEASE_WORKFLOWS:
@@ -153,6 +174,7 @@ class WorkflowContractTests(unittest.TestCase):
                 self.assertTrue(triggers(name), f"no triggers read from {name}")
                 self.assertTrue(jobs(name), f"no jobs read from {name}")
         self.assertIn("dispatch", jobs("export-kit.yml"))
+        self.assertIn("dispatch-2x", jobs("export-kit.yml"))
         self.assertIn("build", jobs("release.yml"))
         self.assertIn("publish", jobs("release.yml"))
         self.assertIn("push", triggers("ci.yml"))
