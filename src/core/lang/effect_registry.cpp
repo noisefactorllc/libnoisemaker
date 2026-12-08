@@ -22,8 +22,11 @@ namespace {
 // exactly this one effect across the whole 210-effect catalog).
 const JsSet<JsText>& starterInputSentinels() {
     static const JsSet<JsText> s = {
-        JsText(u"inputTex"), JsText(u"inputTex3d"), JsText(u"src"),
-        JsText(u"o0"), JsText(u"o1"),
+        JsText(u"inputTex"), JsText(u"inputTex3d"), JsText(u"inputGeo"),
+        JsText(u"inputXyz"), JsText(u"inputVel"),   JsText(u"inputRgba"),
+        JsText(u"src"),
+        JsText(u"o0"), JsText(u"o1"), JsText(u"o2"), JsText(u"o3"),
+        JsText(u"o4"), JsText(u"o5"), JsText(u"o6"), JsText(u"o7"),
     };
     return s;
 }

@@ -462,7 +462,9 @@ int main() {
           "tiling": "exact",
           "samplingRadius": 0,
           "loopLevel": "exact",
-          "cooperatingGroups": [],
+          "cooperatingGroups": [
+            { "group": "demoGroup", "role": "owner", "resources": { "global_demo": "write" } }
+          ],
           "globals": {
             "mode": {
               "type": "int",
@@ -991,6 +993,64 @@ int main() {
                           && specs.value(JsText(u"blend")).toObject().value(JsText(u"legacyRound")).toBool(false),
                       "uniformSpecs emits choice-int legacyRound:true when conditional in both editions");
             }
+        }
+    }
+
+    // 12. Portable v2 object-keyed passes, capabilities/includes/inputColor, unset rules,
+    //     ui.control:"surface" guard, cooperatingGroups grammar, and starterInputSentinels parity.
+    {
+        const auto validPkg = libnoisemaker::json::parse(R"({
+          "format": "noisemaker-portable-effect",
+          "version": 2,
+          "name": "SurfacePkg",
+          "namespace": "user",
+          "func": "surfacePkg",
+          "feature": "effects",
+          "includes": ["shared/hash.glsl"],
+          "capabilities": [],
+          "cooperatingGroups": [
+            { "group": "bus_a", "role": "owner", "resources": { "global_bus": "write" } }
+          ],
+          "globals": {
+            "blendTex": { "type": "surface", "default": "none", "unset": "black", "ui": { "label": "Blend", "control": "surface" } },
+            "chainTex": { "type": "surface", "default": "inputTex", "unset": "chain" },
+            "flagTex": { "type": "surface", "default": "none", "colorModeUniform": "useTex", "unset": "chain" },
+            "namedTex": { "type": "surface", "default": "tex0", "unset": "named" }
+          },
+          "passes": {
+            "main": { "program": "main", "inputs": { "src": "inputColor" }, "outputs": { "fragColor": "outputTex" } }
+          }
+        })");
+        const auto errs = libnoisemaker::validateEffectDefinition(validPkg);
+        check(errs.empty(), "Portable v2 object-keyed passes/capabilities/includes/inputColor/unset/cooperatingGroups validates cleanly");
+
+        const char* badCases[] = {
+            R"({"format":"noisemaker-portable-effect","version":2,"name":"B","globals":{"x":{"type":"float","default":0,"ui":{"control":"surface"}}},"passes":[{"program":"p"}]})",
+            R"({"format":"noisemaker-portable-effect","version":2,"name":"B","globals":{"x":{"type":"float","default":0,"unset":"black"}},"passes":[{"program":"p"}]})",
+            R"({"format":"noisemaker-portable-effect","version":2,"name":"B","globals":{"t":{"type":"surface","default":"none","unset":"transparent"}},"passes":[{"program":"p"}]})",
+            R"({"format":"noisemaker-portable-effect","version":2,"name":"B","globals":{"t":{"type":"surface","default":"none","unset":"named"}},"passes":[{"program":"p"}]})",
+            R"({"format":"noisemaker-portable-effect","version":2,"name":"B","globals":{"t":{"type":"surface","default":"tex0","unset":"black"}},"passes":[{"program":"p"}]})",
+            R"({"format":"noisemaker-portable-effect","version":2,"name":"B","globals":{"t":{"type":"surface","default":"none","unset":"chain"}},"passes":[{"program":"p"}]})",
+            R"({"format":"noisemaker-portable-effect","version":2,"name":"B","cooperatingGroups":[],"passes":[{"program":"p"}]})",
+            R"({"format":"noisemaker-portable-effect","version":2,"name":"B","cooperatingGroups":[{"group":"1bad","role":"owner","resources":{"global_x":"write"}}],"passes":[{"program":"p"}]})",
+            R"({"format":"noisemaker-portable-effect","version":2,"name":"B","cooperatingGroups":[{"group":"g","role":"owner","resources":{"global_a":"write"}},{"group":"g","role":"reader","resources":{"global_b":"read"}}],"passes":[{"program":"p"}]})",
+            R"({"format":"noisemaker-portable-effect","version":2,"name":"B","cooperatingGroups":[{"group":"g","role":"owner","resources":{"local_x":"write"}}],"passes":[{"program":"p"}]})",
+            R"({"format":"noisemaker-portable-effect","version":2,"name":"B","cooperatingGroups":[{"group":"g","role":"owner","resources":{"global_x":"owner"}}],"passes":[{"program":"p"}]})"
+        };
+        for (const char* raw : badCases) {
+            check(!libnoisemaker::validateEffectDefinition(libnoisemaker::json::parse(raw)).empty(),
+                  "invalid unset / ui.control:surface / cooperatingGroups declaration must be refused");
+        }
+
+        for (const char* sentinel : {"inputGeo", "inputXyz", "inputVel", "inputRgba", "o2", "o7"}) {
+            EffectRegistry probeReg;
+            JsObject defs;
+            const std::string raw = std::string(R"({"name":"NonStarter","namespace":"user","func":"nonStarter","passes":{"main":{"program":"p","inputs":{"a":")")
+                + sentinel + R"("}}}})";
+            defs.insert(JsText(u"user/nonStarter"), JsValue(libnoisemaker::json::parse(raw)));
+            probeReg.loadDefinitions(defs.raw());
+            check(!probeReg.isStarterOp(JsText(u"user.nonStarter")),
+                  "pass consuming full starter sentinel set is classified as non-starter");
         }
     }
 

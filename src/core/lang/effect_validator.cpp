@@ -218,6 +218,7 @@ const JsList& topLevelKeys() {
         JsText(u"outputGeo"), JsText(u"outputXyz"), JsText(u"outputVel"),
         JsText(u"outputRgba"), JsText(u"cooperatingGroups"),
         JsText(u"tiling"), JsText(u"tilingReason"), JsText(u"samplingRadius"),
+        JsText(u"capabilities"), JsText(u"includes"),
         JsText(u"state"), JsText(u"uniforms"),
         JsText(u"onInit"), JsText(u"onUpdate"), JsText(u"onDestroy"),
         JsText(u"asyncInit"),
@@ -225,12 +226,63 @@ const JsList& topLevelKeys() {
     return keys;
 }
 
+const JsList& inputTextureTypes() {
+    static const JsList types = {
+        JsText(u"surface"), JsText(u"volume"), JsText(u"geometry"),
+    };
+    return types;
+}
+
+const JsList& unsetBehaviors() {
+    static const JsList behaviors = {
+        JsText(u"chain"), JsText(u"black"), JsText(u"own"), JsText(u"named"),
+    };
+    return behaviors;
+}
+
+const JsList& cooperatingGroupKeys() {
+    static const JsList keys = {
+        JsText(u"group"), JsText(u"role"), JsText(u"resources"),
+    };
+    return keys;
+}
+
+const JsList& cooperatingGroupRoles() {
+    static const JsList roles = {
+        JsText(u"owner"), JsText(u"writer"), JsText(u"reader"),
+        JsText(u"reader-writer"), JsText(u"host-filled"),
+    };
+    return roles;
+}
+
+const JsList& cooperatingResourceRoles() {
+    static const JsList roles = {
+        JsText(u"read"), JsText(u"write"), JsText(u"read-write"), JsText(u"host-filled"),
+    };
+    return roles;
+}
+
+bool isDslIdentifier(const JsText& s) {
+    if (s.isEmpty()) return false;
+    const char16_t first = s.at(0);
+    const bool firstOk = (first >= u'A' && first <= u'Z') || (first >= u'a' && first <= u'z') || first == u'_';
+    if (!firstOk) return false;
+    for (std::size_t i = 1; i < s.size(); ++i) {
+        const char16_t c = s.at(i);
+        const bool ok = (c >= u'A' && c <= u'Z') || (c >= u'a' && c <= u'z')
+            || (c >= u'0' && c <= u'9') || c == u'_';
+        if (!ok) return false;
+    }
+    return true;
+}
+
 const JsList& pipelineInputs() {
     static const JsList inputs = {
         JsText(u"inputTex"), JsText(u"inputTex3d"), JsText(u"inputGeo"),
         JsText(u"inputXyz"), JsText(u"inputVel"),  JsText(u"inputRgba"),
-        JsText(u"noise"),    JsText(u"midiNoteGrid"), JsText(u"feedback"),
-        JsText(u"selfTex"),  JsText(u"outputTex"), JsText(u"none"),
+        JsText(u"inputColor"), JsText(u"noise"),   JsText(u"midiNoteGrid"),
+        JsText(u"feedback"), JsText(u"selfTex"),   JsText(u"outputTex"),
+        JsText(u"none"),
     };
     return inputs;
 }
@@ -239,6 +291,8 @@ const JsList& pipelineOutputs() {
     static const JsList outputs = {
         JsText(u"outputTex"), JsText(u"outputTex3d"), JsText(u"outputXyz"),
         JsText(u"outputVel"), JsText(u"outputRgba"),
+        JsText(u"inputTex3d"), JsText(u"inputGeo"), JsText(u"inputXyz"),
+        JsText(u"inputVel"), JsText(u"inputRgba"),
     };
     return outputs;
 }
@@ -1252,6 +1306,48 @@ void validateGlobals(const JsValue& globals, Errors& errors, const ValidatorCont
             errors.push_back(label + ": \"colorModeUniform\" must be a non-empty string");
         }
 
+        const JsValue unsetV = spec.value(JsText(u"unset"));
+        if (!unsetV.isUndefined()) {
+            const JsText typeStr = typeV.isString() ? typeV.toString() : JsText();
+            if (!inputTextureTypes().contains(typeStr)) {
+                errors.push_back(label + ": \"unset\" is only valid for surface, volume, or geometry globals");
+            } else if (!unsetV.isString() || !unsetBehaviors().contains(unsetV.toString())) {
+                errors.push_back(label + ": \"unset\" must be one of chain, black, own, named");
+            } else {
+                const JsText unsetStr = unsetV.toString();
+                const JsValue dflt = spec.value(JsText(u"default"));
+                if (unsetStr == JsText(u"named")) {
+                    if (!isNonEmptyString(dflt) || dflt.toString() == JsText(u"none")
+                        || dflt.toString() == JsText(u"inputTex")) {
+                        errors.push_back(label + ": unset \"named\" requires a named default resource (not \"none\" or \"inputTex\")");
+                    }
+                } else if (unsetStr == JsText(u"black") || unsetStr == JsText(u"own")) {
+                    if (!dflt.isUndefined() && (!dflt.isString() || dflt.toString() != JsText(u"none"))) {
+                        errors.push_back(label + ": unset \"" + toStd(unsetStr)
+                                         + "\" requires default \"none\" (got '" + jsStringOf(dflt) + "')");
+                    }
+                } else if (unsetStr == JsText(u"chain")) {
+                    const bool directChain = dflt.isString() && dflt.toString() == JsText(u"inputTex");
+                    const bool activeFlagChain = (dflt.isUndefined()
+                        || (dflt.isString() && dflt.toString() == JsText(u"none")))
+                        && isNonEmptyString(colorModeUniform);
+                    if (!directChain && !activeFlagChain) {
+                        errors.push_back(label + ": unset \"chain\" requires default \"inputTex\" or default \"none\" with colorModeUniform");
+                    }
+                }
+            }
+        }
+
+        const JsValue uiCheck = spec.value(JsText(u"ui"));
+        if (uiCheck.isObject()) {
+            const JsValue ctrlV = uiCheck.toObject().value(JsText(u"control"));
+            const JsText typeStr = typeV.isString() ? typeV.toString() : JsText();
+            if (ctrlV.isString() && ctrlV.toString() == JsText(u"surface")
+                && !inputTextureTypes().contains(typeStr)) {
+                errors.push_back(label + ": ui.control \"surface\" is only valid for surface, volume, or geometry globals");
+            }
+        }
+
         const JsValue choices = spec.value(JsText(u"choices"));
         if (!choices.isUndefined()) {
             if (!choices.isObject()) {
@@ -1661,6 +1757,7 @@ void validatePass(const JsObject& source, const JsObject& pass, int index, Error
                 }
                 const JsText ref = texRef.toString();
                 if (pipelineOutputs().contains(ref)) continue;
+                if (ref.startsWith(JsText(u"feedback_")) && ref.size() > 9) continue;
                 if (ref.startsWith(JsText(u"global_"))) continue;
                 if (declaredTextures.contains(ref)) continue;
                 errors.push_back(label + ": outputs['" + toStd(it.key())
@@ -1873,7 +1970,26 @@ std::vector<std::string> validateEffectDefinition(const JsValue& def) {
 
     // --- passes ---
     const JsValue passes = source.value(JsText(u"passes"));
-    if (!passes.isArray() || passes.toArray().isEmpty()) {
+    const bool isPortableV2 = formatV.isString() && formatV.toString() == JsText(u"noisemaker-portable-effect");
+    if (isPortableV2 && passes.isObject()) {
+        const JsObject passesObj = passes.toObject();
+        if (passesObj.isEmpty()) {
+            errors.push_back("Missing or empty \"passes\" object");
+        } else {
+            int index = 0;
+            for (auto it = passesObj.constBegin(); it != passesObj.constEnd(); ++it, ++index) {
+                if (it.value().isObject()) {
+                    JsObject passObj = it.value().toObject();
+                    if (passObj.value(JsText(u"name")).isUndefined()) {
+                        passObj.insert(JsText(u"name"), it.key());
+                    }
+                    validatePass(source, passObj, index, errors, context);
+                } else {
+                    errors.push_back("Pass " + numToStd(index) + ": must be an object");
+                }
+            }
+        }
+    } else if (!passes.isArray() || passes.toArray().isEmpty()) {
         errors.push_back("Missing or empty \"passes\" array");
     } else {
         const JsArray passesArr = passes.toArray();
@@ -1890,6 +2006,62 @@ std::vector<std::string> validateEffectDefinition(const JsValue& def) {
     // --- textures ---
     validateTextureMap(source.value(JsText(u"textures")), errors, "textures");
     validateTextureMap(source.value(JsText(u"textures3d")), errors, "textures3d");
+
+    // --- cooperating groups ---
+    const JsValue coopV = source.value(JsText(u"cooperatingGroups"));
+    if (!coopV.isUndefined()) {
+        if (!coopV.isArray() || coopV.toArray().isEmpty()) {
+            errors.push_back("\"cooperatingGroups\" must be a non-empty array");
+        } else {
+            const JsArray coopArr = coopV.toArray();
+            JsSet<JsText> seenGroups;
+            for (std::size_t i = 0; i < coopArr.size(); ++i) {
+                const std::string label = "cooperatingGroups[" + std::to_string(i) + "]";
+                const JsValue entryV = coopArr.at(static_cast<int>(i));
+                if (!entryV.isObject()) {
+                    errors.push_back(label + ": must be an object");
+                    continue;
+                }
+                const JsObject entry = entryV.toObject();
+                for (const JsText& key : entry.keys()) {
+                    if (!cooperatingGroupKeys().contains(key)) {
+                        errors.push_back(label + ": unknown field '" + toStd(key) + "'");
+                    }
+                }
+                const JsValue groupV = entry.value(JsText(u"group"));
+                if (!groupV.isString() || !isDslIdentifier(groupV.toString())) {
+                    errors.push_back(label + ": \"group\" must be a DSL identifier");
+                } else if (seenGroups.contains(groupV.toString())) {
+                    errors.push_back(label + ": duplicate group '" + toStd(groupV.toString()) + "'");
+                } else {
+                    seenGroups.insert(groupV.toString());
+                }
+                const JsValue roleV = entry.value(JsText(u"role"));
+                if (!roleV.isString() || !cooperatingGroupRoles().contains(roleV.toString())) {
+                    errors.push_back(label + ": \"role\" must be one of owner, writer, reader, reader-writer, host-filled");
+                }
+                const JsValue resV = entry.value(JsText(u"resources"));
+                if (!resV.isObject() || resV.toObject().isEmpty()) {
+                    errors.push_back(label + ": \"resources\" must be a non-empty object");
+                } else {
+                    const JsObject resObj = resV.toObject();
+                    for (auto rit = resObj.constBegin(); rit != resObj.constEnd(); ++rit) {
+                        const JsText texName = rit.key();
+                        if (!texName.startsWith(JsText(u"global_")) || texName.size() <= 7) {
+                            errors.push_back(label + ": resource '" + toStd(texName)
+                                             + "' must be a global_* texture name");
+                        }
+                        if (!rit.value().isString()
+                            || !cooperatingResourceRoles().contains(rit.value().toString())) {
+                            errors.push_back(label + ": resource '" + toStd(texName) + "' role '"
+                                             + jsStringOf(rit.value())
+                                             + "' must be one of read, write, read-write, host-filled");
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     // --- shaders ---
     const JsValue shaders = source.value(JsText(u"shaders"));
