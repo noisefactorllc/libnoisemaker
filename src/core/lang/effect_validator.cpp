@@ -1563,22 +1563,21 @@ std::vector<std::string> validateEffectDefinition(const JsValue& def) {
     if (!tilingV.isUndefined()) {
         const bool ok = tilingV.isString()
             && (tilingV.toString() == JsText(u"exact")
-                || tilingV.toString() == JsText(u"approximate")
+                || tilingV.toString() == JsText(u"overlap")
                 || tilingV.toString() == JsText(u"none"));
         if (!ok) {
             errors.push_back("Invalid \"tiling\" value '" + jsStringOf(tilingV)
-                             + "' (expected 'exact', 'approximate', or 'none')");
+                             + "' (expected 'exact', 'overlap', or 'none')");
         }
     }
     const JsValue loopLevelV = source.value(JsText(u"loopLevel"));
     if (!loopLevelV.isUndefined()) {
         const bool ok = loopLevelV.isString()
-            && (loopLevelV.toString() == JsText(u"exact")
-                || loopLevelV.toString() == JsText(u"approximate")
-                || loopLevelV.toString() == JsText(u"none"));
+            && (loopLevelV.toString() == JsText(u"noise")
+                || loopLevelV.toString() == JsText(u"exact"));
         if (!ok) {
             errors.push_back("Invalid \"loopLevel\" value '" + jsStringOf(loopLevelV)
-                             + "' (expected 'exact', 'approximate', or 'none')");
+                             + "' (expected 'noise' or 'exact')");
         }
     }
 

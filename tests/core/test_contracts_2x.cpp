@@ -685,31 +685,35 @@ int main() {
         check(libnoisemaker::validateEffectDefinition(formatlessLegacy).empty(),
               "Format-less legacy definition carrying version field is admitted");
 
-        const JsObject badTiling(libnoisemaker::json::parse(R"({
+        const JsObject validOverlapNoise(libnoisemaker::json::parse(R"({
           "format": "noisemaker-portable-effect",
           "version": 2,
-          "name": "BadTiling",
+          "name": "OverlapNoise",
           "namespace": "user",
-          "func": "badTiling",
-          "tiling": "seamless",
+          "func": "overlapNoise",
+          "tiling": "overlap",
+          "loopLevel": "noise",
           "globals": {},
-          "passes": [{ "name": "main", "program": "badTiling", "inputs": {}, "outputs": { "fragColor": "outputTex" } }]
+          "passes": [{ "name": "main", "program": "overlapNoise", "inputs": {}, "outputs": { "fragColor": "outputTex" } }]
         })"));
-        check(!libnoisemaker::validateEffectDefinition(badTiling).empty(),
-              "Invalid tiling mode 'seamless' is rejected");
+        check(libnoisemaker::validateEffectDefinition(validOverlapNoise).empty(),
+              "Authoritative tiling 'overlap' and loopLevel 'noise' are admitted");
 
-        const JsObject badLoopLevel(libnoisemaker::json::parse(R"({
-          "format": "noisemaker-portable-effect",
-          "version": 2,
-          "name": "BadLoop",
-          "namespace": "user",
-          "func": "badLoop",
-          "loopLevel": "periodic",
-          "globals": {},
-          "passes": [{ "name": "main", "program": "badLoop", "inputs": {}, "outputs": { "fragColor": "outputTex" } }]
-        })"));
-        check(!libnoisemaker::validateEffectDefinition(badLoopLevel).empty(),
-              "Invalid loopLevel value is rejected");
+        for (const char* badTilingVal : {"seamless", "approximate"}) {
+            const std::string json = std::string(R"({"format":"noisemaker-portable-effect","version":2,"name":"BadTiling","namespace":"user","func":"badTiling","tiling":")")
+                + badTilingVal + R"(","globals":{},"passes":[{"name":"main","program":"badTiling","inputs":{},"outputs":{"fragColor":"outputTex"}}]})";
+            const JsObject badTiling(libnoisemaker::json::parse(json));
+            check(!libnoisemaker::validateEffectDefinition(badTiling).empty(),
+                  "Invalid tiling mode is rejected");
+        }
+
+        for (const char* badLoopVal : {"periodic", "approximate", "none"}) {
+            const std::string json = std::string(R"({"format":"noisemaker-portable-effect","version":2,"name":"BadLoop","namespace":"user","func":"badLoop","loopLevel":")")
+                + badLoopVal + R"(","globals":{},"passes":[{"name":"main","program":"badLoop","inputs":{},"outputs":{"fragColor":"outputTex"}}]})";
+            const JsObject badLoopLevel(libnoisemaker::json::parse(json));
+            check(!libnoisemaker::validateEffectDefinition(badLoopLevel).empty(),
+                  "Invalid loopLevel value is rejected");
+        }
     }
 
     // 9. Bundled immutable legacy 1.x edition store routing, isolation, fail-closed errors,
