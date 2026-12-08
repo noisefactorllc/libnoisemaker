@@ -426,7 +426,7 @@ void validateSamplingRadius(const JsValue& spec,
         return;
     }
     const JsArray items = itemsV.toArray();
-    for (int i = 0; i < items.size(); ++i) {
+    for (std::size_t i = 0; i < items.size(); ++i) {
         validateSamplingRadius(items.at(i), globalsV,
                                basePath + "." + combineStr + "." + std::to_string(i),
                                depth + 1, errors);
