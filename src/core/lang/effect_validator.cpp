@@ -311,6 +311,186 @@ std::string jsStringOf(const JsValue& value) {
     return toStd(value.toVariant());
 }
 
+void validateSamplingRadius(const JsValue& spec,
+                            const JsValue& globalsV,
+                            const std::string& basePath,
+                            int depth,
+                            Errors& errors) {
+    if (depth > 8) {
+        errors.push_back(basePath + " exceeds maximum nesting depth");
+        return;
+    }
+    if (spec.isDouble()) {
+        if (!isFiniteNumber(spec) || spec.toDouble() < 0.0) {
+            errors.push_back(basePath + " must be a non-negative finite number");
+        }
+        return;
+    }
+    if (!spec.isObject()) {
+        errors.push_back(basePath + " must be a non-negative number or a radius expression object");
+        return;
+    }
+    const JsObject obj = spec.toObject();
+    if (obj.isEmpty()) {
+        errors.push_back(basePath + " must not be empty");
+        return;
+    }
+    const bool hasPx = obj.contains(JsText(u"px"));
+    const bool hasParam = obj.contains(JsText(u"param"));
+    JsText combineKey;
+    if (!hasPx && !hasParam) {
+        for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
+            const JsText k = it.key();
+            if (k == JsText(u"max") || k == JsText(u"sum") || k == JsText(u"prod")) {
+                combineKey = k;
+                break;
+            }
+        }
+    }
+    const int formCount = (hasPx ? 1 : 0) + (hasParam ? 1 : 0) + (!combineKey.isEmpty() ? 1 : 0);
+    if (formCount != 1) {
+        errors.push_back(basePath + " must specify exactly one of px, param, max, sum, or prod");
+        return;
+    }
+    if (hasPx) {
+        for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
+            const JsText k = it.key();
+            if (k != JsText(u"px") && k != JsText(u"renderScale")) {
+                errors.push_back(basePath + "." + toStd(k) + " is not a recognized pixel-radius field");
+            }
+        }
+        const JsValue pxV = obj.value(JsText(u"px"));
+        if (!isFiniteNumber(pxV) || pxV.toDouble() < 0.0) {
+            errors.push_back(basePath + ".px must be a non-negative finite number");
+        }
+        const JsValue rsV = obj.value(JsText(u"renderScale"));
+        if (!rsV.isUndefined() && !rsV.isBool()) {
+            errors.push_back(basePath + ".renderScale must be a boolean");
+        }
+        return;
+    }
+    if (hasParam) {
+        for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
+            const JsText k = it.key();
+            if (k != JsText(u"param") && k != JsText(u"scale") && k != JsText(u"add")
+                && k != JsText(u"min") && k != JsText(u"max")
+                && k != JsText(u"abs") && k != JsText(u"renderScale")) {
+                errors.push_back(basePath + "." + toStd(k) + " is not a recognized parameter-radius field");
+            }
+        }
+        const JsValue paramV = obj.value(JsText(u"param"));
+        if (!isNonEmptyString(paramV)) {
+            errors.push_back(basePath + ".param must be a non-empty parameter name");
+        } else if (globalsV.isObject() && !globalsV.toObject().contains(paramV.toString())) {
+            errors.push_back(basePath + ".param names '" + toStd(paramV.toString())
+                             + "', which is not declared in globals");
+        }
+        for (const char16_t* numKey : {u"scale", u"add", u"min", u"max"}) {
+            const JsText k(numKey);
+            const JsValue v = obj.value(k);
+            if (!v.isUndefined() && !isFiniteNumber(v)) {
+                errors.push_back(basePath + "." + toStd(k) + " must be a finite number");
+            }
+        }
+        const JsValue minV = obj.value(JsText(u"min"));
+        const JsValue maxV = obj.value(JsText(u"max"));
+        if (isFiniteNumber(minV) && minV.toDouble() < 0.0) {
+            errors.push_back(basePath + ".min must be non-negative");
+        }
+        if (isFiniteNumber(maxV) && maxV.toDouble() < 0.0) {
+            errors.push_back(basePath + ".max must be non-negative");
+        }
+        if (isFiniteNumber(minV) && isFiniteNumber(maxV) && minV.toDouble() > maxV.toDouble()) {
+            errors.push_back(basePath + ".min (" + numToStd(minV.toDouble())
+                             + ") must not exceed max (" + numToStd(maxV.toDouble()) + ")");
+        }
+        for (const char16_t* boolKey : {u"abs", u"renderScale"}) {
+            const JsText k(boolKey);
+            const JsValue v = obj.value(k);
+            if (!v.isUndefined() && !v.isBool()) {
+                errors.push_back(basePath + "." + toStd(k) + " must be a boolean");
+            }
+        }
+        return;
+    }
+    const std::string combineStr = toStd(combineKey);
+    for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
+        if (it.key() != combineKey) {
+            errors.push_back(basePath + "." + toStd(it.key())
+                             + " is not allowed alongside '" + combineStr + "'");
+        }
+    }
+    const JsValue itemsV = obj.value(combineKey);
+    if (!itemsV.isArray() || itemsV.toArray().isEmpty()) {
+        errors.push_back(basePath + "." + combineStr + " must be a non-empty array of radius expressions");
+        return;
+    }
+    const JsArray items = itemsV.toArray();
+    for (int i = 0; i < items.size(); ++i) {
+        validateSamplingRadius(items.at(i), globalsV,
+                               basePath + "." + combineStr + "." + std::to_string(i),
+                               depth + 1, errors);
+    }
+}
+
+void validateTilingDeclaration(const JsObject& source, const JsValue& globalsV, Errors& errors) {
+    const JsValue tilingV = source.value(JsText(u"tiling"));
+    const JsValue reasonV = source.value(JsText(u"tilingReason"));
+    const JsValue radiusV = source.value(JsText(u"samplingRadius"));
+    if (tilingV.isUndefined()) {
+        if (!reasonV.isUndefined()) {
+            errors.push_back("tilingReason requires tiling: \"none\"");
+        }
+        if (!radiusV.isUndefined()) {
+            errors.push_back("samplingRadius requires a tiling declaration");
+        }
+        return;
+    }
+    if (!tilingV.isString()
+        || (tilingV.toString() != JsText(u"exact")
+            && tilingV.toString() != JsText(u"overlap")
+            && tilingV.toString() != JsText(u"none"))) {
+        errors.push_back("Invalid \"tiling\" value '" + jsStringOf(tilingV)
+                         + "' (expected 'exact', 'overlap', or 'none')");
+        return;
+    }
+    const JsText mode = tilingV.toString();
+    if (mode == JsText(u"exact")) {
+        if (!reasonV.isUndefined()) {
+            errors.push_back("tilingReason is only allowed when tiling is \"none\"");
+        }
+        if (!radiusV.isUndefined() && (!isFiniteNumber(radiusV) || radiusV.toDouble() != 0.0)) {
+            errors.push_back("samplingRadius must be 0 or omitted when tiling is \"exact\"");
+        }
+    } else if (mode == JsText(u"overlap")) {
+        if (!reasonV.isUndefined()) {
+            errors.push_back("tilingReason is only allowed when tiling is \"none\"");
+        }
+        if (radiusV.isUndefined()) {
+            errors.push_back("samplingRadius is required when tiling is \"overlap\"");
+        } else {
+            validateSamplingRadius(radiusV, globalsV, "samplingRadius", 0, errors);
+        }
+    } else if (mode == JsText(u"none")) {
+        bool nonEmptyTrimmed = false;
+        if (reasonV.isString()) {
+            const std::string s = toStd(reasonV.toString());
+            for (unsigned char c : s) {
+                if (c != ' ' && c != '\t' && c != '\n' && c != '\r') {
+                    nonEmptyTrimmed = true;
+                    break;
+                }
+            }
+        }
+        if (!nonEmptyTrimmed) {
+            errors.push_back("tilingReason must be a non-empty string when tiling is \"none\"");
+        }
+        if (!radiusV.isUndefined()) {
+            errors.push_back("samplingRadius must be omitted when tiling is \"none\"");
+        }
+    }
+}
+
 // --- std enum resolution (reference resolveStdEnum over std_enums.js) ---
 
 // Injectable std-enum tree, stored BY VALUE (setEffectValidatorStdEnums
@@ -1559,17 +1739,7 @@ std::vector<std::string> validateEffectDefinition(const JsValue& def) {
                              + "' (supported versions: 2)");
         }
     }
-    const JsValue tilingV = source.value(JsText(u"tiling"));
-    if (!tilingV.isUndefined()) {
-        const bool ok = tilingV.isString()
-            && (tilingV.toString() == JsText(u"exact")
-                || tilingV.toString() == JsText(u"overlap")
-                || tilingV.toString() == JsText(u"none"));
-        if (!ok) {
-            errors.push_back("Invalid \"tiling\" value '" + jsStringOf(tilingV)
-                             + "' (expected 'exact', 'overlap', or 'none')");
-        }
-    }
+    validateTilingDeclaration(source, globalsV, errors);
     const JsValue loopLevelV = source.value(JsText(u"loopLevel"));
     if (!loopLevelV.isUndefined()) {
         const bool ok = loopLevelV.isString()

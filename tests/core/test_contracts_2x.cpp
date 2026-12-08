@@ -692,19 +692,69 @@ int main() {
           "namespace": "user",
           "func": "overlapNoise",
           "tiling": "overlap",
+          "samplingRadius": 1,
           "loopLevel": "noise",
           "globals": {},
           "passes": [{ "name": "main", "program": "overlapNoise", "inputs": {}, "outputs": { "fragColor": "outputTex" } }]
         })"));
         check(libnoisemaker::validateEffectDefinition(validOverlapNoise).empty(),
-              "Authoritative tiling 'overlap' and loopLevel 'noise' are admitted");
+              "Authoritative tiling 'overlap' with scalar samplingRadius and loopLevel 'noise' are admitted");
 
-        for (const char* badTilingVal : {"seamless", "approximate"}) {
-            const std::string json = std::string(R"({"format":"noisemaker-portable-effect","version":2,"name":"BadTiling","namespace":"user","func":"badTiling","tiling":")")
-                + badTilingVal + R"(","globals":{},"passes":[{"name":"main","program":"badTiling","inputs":{},"outputs":{"fragColor":"outputTex"}}]})";
-            const JsObject badTiling(libnoisemaker::json::parse(json));
-            check(!libnoisemaker::validateEffectDefinition(badTiling).empty(),
-                  "Invalid tiling mode is rejected");
+        const JsObject validOverlapExpr(libnoisemaker::json::parse(R"({
+          "format": "noisemaker-portable-effect",
+          "version": 2,
+          "name": "OverlapExpr",
+          "namespace": "user",
+          "func": "overlapExpr",
+          "tiling": "overlap",
+          "samplingRadius": {
+            "max": [
+              { "px": 4, "renderScale": true },
+              { "param": "radius", "scale": 1.5, "add": 1, "min": 0, "max": 16, "abs": true, "renderScale": true },
+              { "sum": [{ "px": 1 }, { "prod": [{ "param": "radius" }, { "px": 2 }] }] }
+            ]
+          },
+          "loopLevel": "noise",
+          "globals": { "radius": { "type": "float", "default": 2.0 } },
+          "passes": [{ "name": "main", "program": "overlapExpr", "inputs": {}, "outputs": { "fragColor": "outputTex" } }]
+        })"));
+        check(libnoisemaker::validateEffectDefinition(validOverlapExpr).empty(),
+              "Authoritative tiling 'overlap' with expression samplingRadius (px/param/max/sum/prod) is admitted");
+
+        const JsObject validTilingNone(libnoisemaker::json::parse(R"({
+          "format": "noisemaker-portable-effect",
+          "version": 2,
+          "name": "TilingNone",
+          "namespace": "user",
+          "func": "tilingNone",
+          "tiling": "none",
+          "tilingReason": "reads frame history",
+          "globals": {},
+          "passes": [{ "name": "main", "program": "tilingNone", "inputs": {}, "outputs": { "fragColor": "outputTex" } }]
+        })"));
+        check(libnoisemaker::validateEffectDefinition(validTilingNone).empty(),
+              "Authoritative tiling 'none' with tilingReason is admitted");
+
+        for (const char* badJson : {
+            R"({"format":"noisemaker-portable-effect","version":2,"name":"Bad","namespace":"user","func":"bad","tiling":"seamless","globals":{},"passes":[{"name":"main","program":"bad","inputs":{},"outputs":{"fragColor":"outputTex"}}]})",
+            R"({"format":"noisemaker-portable-effect","version":2,"name":"Bad","namespace":"user","func":"bad","tiling":"approximate","globals":{},"passes":[{"name":"main","program":"bad","inputs":{},"outputs":{"fragColor":"outputTex"}}]})",
+            R"({"format":"noisemaker-portable-effect","version":2,"name":"Bad","namespace":"user","func":"bad","tiling":"overlap","loopLevel":"noise","globals":{},"passes":[{"name":"main","program":"bad","inputs":{},"outputs":{"fragColor":"outputTex"}}]})",
+            R"({"format":"noisemaker-portable-effect","version":2,"name":"Bad","namespace":"user","func":"bad","tiling":"overlap","samplingRadius":1,"tilingReason":"not allowed","globals":{},"passes":[{"name":"main","program":"bad","inputs":{},"outputs":{"fragColor":"outputTex"}}]})",
+            R"({"format":"noisemaker-portable-effect","version":2,"name":"Bad","namespace":"user","func":"bad","tiling":"overlap","samplingRadius":-1,"globals":{},"passes":[{"name":"main","program":"bad","inputs":{},"outputs":{"fragColor":"outputTex"}}]})",
+            R"({"format":"noisemaker-portable-effect","version":2,"name":"Bad","namespace":"user","func":"bad","tiling":"overlap","samplingRadius":{},"globals":{},"passes":[{"name":"main","program":"bad","inputs":{},"outputs":{"fragColor":"outputTex"}}]})",
+            R"({"format":"noisemaker-portable-effect","version":2,"name":"Bad","namespace":"user","func":"bad","tiling":"overlap","samplingRadius":{"px":2,"param":"r"},"globals":{"r":{"type":"float","default":1}},"passes":[{"name":"main","program":"bad","inputs":{},"outputs":{"fragColor":"outputTex"}}]})",
+            R"({"format":"noisemaker-portable-effect","version":2,"name":"Bad","namespace":"user","func":"bad","tiling":"overlap","samplingRadius":{"param":"missing"},"globals":{"r":{"type":"float","default":1}},"passes":[{"name":"main","program":"bad","inputs":{},"outputs":{"fragColor":"outputTex"}}]})",
+            R"({"format":"noisemaker-portable-effect","version":2,"name":"Bad","namespace":"user","func":"bad","tiling":"overlap","samplingRadius":{"param":"r","min":5,"max":2},"globals":{"r":{"type":"float","default":1}},"passes":[{"name":"main","program":"bad","inputs":{},"outputs":{"fragColor":"outputTex"}}]})",
+            R"({"format":"noisemaker-portable-effect","version":2,"name":"Bad","namespace":"user","func":"bad","tiling":"overlap","samplingRadius":{"max":[]},"globals":{},"passes":[{"name":"main","program":"bad","inputs":{},"outputs":{"fragColor":"outputTex"}}]})",
+            R"({"format":"noisemaker-portable-effect","version":2,"name":"Bad","namespace":"user","func":"bad","tiling":"exact","samplingRadius":2,"globals":{},"passes":[{"name":"main","program":"bad","inputs":{},"outputs":{"fragColor":"outputTex"}}]})",
+            R"({"format":"noisemaker-portable-effect","version":2,"name":"Bad","namespace":"user","func":"bad","tiling":"exact","tilingReason":"nope","globals":{},"passes":[{"name":"main","program":"bad","inputs":{},"outputs":{"fragColor":"outputTex"}}]})",
+            R"({"format":"noisemaker-portable-effect","version":2,"name":"Bad","namespace":"user","func":"bad","tiling":"none","globals":{},"passes":[{"name":"main","program":"bad","inputs":{},"outputs":{"fragColor":"outputTex"}}]})",
+            R"({"format":"noisemaker-portable-effect","version":2,"name":"Bad","namespace":"user","func":"bad","tiling":"none","tilingReason":"stateful","samplingRadius":1,"globals":{},"passes":[{"name":"main","program":"bad","inputs":{},"outputs":{"fragColor":"outputTex"}}]})",
+            R"({"format":"noisemaker-portable-effect","version":2,"name":"Bad","namespace":"user","func":"bad","samplingRadius":1,"globals":{},"passes":[{"name":"main","program":"bad","inputs":{},"outputs":{"fragColor":"outputTex"}}]})"
+        }) {
+            const JsObject badDef(libnoisemaker::json::parse(badJson));
+            check(!libnoisemaker::validateEffectDefinition(badDef).empty(),
+                  "Invalid tiling/samplingRadius declaration is rejected");
         }
 
         for (const char* badLoopVal : {"periodic", "approximate", "none"}) {
