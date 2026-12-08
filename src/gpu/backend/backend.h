@@ -153,7 +153,8 @@ public:
     static JsString getName() { return u"WebGPU"; }
 
     // compileProgram(id, spec), spec being the graph's program spec.
-    const ProgramInfo& compileProgram(const JsString& id, const Value& spec);
+    // Pass allowIncludes = false for built-in legacy 1.x shaders so they never expand 2.x shared headers.
+    const ProgramInfo& compileProgram(const JsString& id, const Value& spec, bool allowIncludes = true);
     const ProgramInfo* program(const JsString& id) const;
     // this.programs, copied for the pipeline's compilePrograms before it
     // compiles, and restored by restorePrograms(accepted) when a program

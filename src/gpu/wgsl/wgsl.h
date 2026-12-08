@@ -13,7 +13,9 @@
 
 #include "core/value/value.h"
 
+#include <functional>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -84,9 +86,15 @@ PackedLayout parsePackedUniformLayout(const JsString& source);
 // sampler name -> the one texture it samples, or nullopt when it samples several.
 OrderedMap<JsString, std::optional<JsString>> parseSamplerTextureUses(const JsString& source);
 bool hasShaderBindings(const JsString& source);
-// preprocessIncludes: comment-aware expansion of `#include "shared/<name>.wgsl"`,
-// failing closed on malformed, undeclared/missing, duplicate, or non-WGSL includes.
-JsString preprocessIncludes(const JsString& source);
+using IncludeResolver = std::function<std::optional<JsString>(const JsString&)>;
+// preprocessIncludes: comment-aware recursive expansion of `#include "shared/<name>.wgsl"`
+// (max depth 8), failing closed on malformed, undeclared/missing, duplicate, cyclic,
+// depth-exceeded, or non-WGSL includes. Default resolver reads tracked embedded shared WGSL.
+JsString preprocessIncludes(const JsString& source, const IncludeResolver& resolver = {});
+// digestIncludes: canonical `nm-include-v1` SHA-256 hex digest over stagePath, raw source,
+// and sorted direct/transitive shared include dependencies.
+std::string digestIncludes(const JsString& source, const JsString& stagePath = u"",
+                           const IncludeResolver& resolver = {});
 // injectDefines: `const NAME: type = value;` lines before the source.
 JsString injectDefines(const JsString& source, const Value& defines);
 

@@ -156,8 +156,12 @@ struct ExpandResult {
 //
 // Records "The runtime does not yet execute control flow ('if')" in errors
 // for a plan with no chain (control flow), as expander.js does.
+struct Legacy1xEdition;
+
 ExpandResult expand(const JsObject& validated, const EffectRegistry& registry,
                     const JsObject& options = {});
+ExpandResult expand(const JsObject& validated, const EffectRegistry& registry,
+                    const JsObject& options, const Legacy1xEdition* legacyEdition);
 
 // Serializes one ExpandedPass to the exact RAW shape expander.js's own
 // object literals produce for that pass kind (reference/03 §2.1 effect /

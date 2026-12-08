@@ -1554,11 +1554,31 @@ std::vector<std::string> validateEffectDefinition(const JsValue& def) {
         if (!formatV.isString() || formatV.toString() != JsText(u"noisemaker-portable-effect")) {
             errors.push_back("Unsupported Portable effect format '" + jsStringOf(formatV) + "'");
         }
-    }
-    if (!versionV.isUndefined()) {
-        if (!isJsInteger(versionV) || (versionV.toDouble() != 1.0 && versionV.toDouble() != 2.0)) {
+        if (!isJsInteger(versionV) || versionV.toDouble() != 2.0) {
             errors.push_back("Unsupported Portable effect version '" + jsStringOf(versionV)
-                             + "' (supported versions: 1, 2)");
+                             + "' (supported versions: 2)");
+        }
+    }
+    const JsValue tilingV = source.value(JsText(u"tiling"));
+    if (!tilingV.isUndefined()) {
+        const bool ok = tilingV.isString()
+            && (tilingV.toString() == JsText(u"exact")
+                || tilingV.toString() == JsText(u"approximate")
+                || tilingV.toString() == JsText(u"none"));
+        if (!ok) {
+            errors.push_back("Invalid \"tiling\" value '" + jsStringOf(tilingV)
+                             + "' (expected 'exact', 'approximate', or 'none')");
+        }
+    }
+    const JsValue loopLevelV = source.value(JsText(u"loopLevel"));
+    if (!loopLevelV.isUndefined()) {
+        const bool ok = loopLevelV.isString()
+            && (loopLevelV.toString() == JsText(u"exact")
+                || loopLevelV.toString() == JsText(u"approximate")
+                || loopLevelV.toString() == JsText(u"none"));
+        if (!ok) {
+            errors.push_back("Invalid \"loopLevel\" value '" + jsStringOf(loopLevelV)
+                             + "' (expected 'exact', 'approximate', or 'none')");
         }
     }
 

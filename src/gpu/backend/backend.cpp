@@ -579,7 +579,7 @@ std::optional<BlendState> WebGPUBackend::resolveBlendState(const Value& blend) c
     return state;
 }
 
-const ProgramInfo& WebGPUBackend::compileProgram(const JsString& id, const Value& spec) {
+const ProgramInfo& WebGPUBackend::compileProgram(const JsString& id, const Value& spec, bool allowIncludes) {
     // resolveWGSLSource
     Value source = jsv::get(spec, u"wgsl");
     if (!jsv::truthy(source)) source = jsv::get(spec, u"source");
@@ -606,7 +606,10 @@ const ProgramInfo& WebGPUBackend::compileProgram(const JsString& id, const Value
         throw JsError(u"ShaderDiagnostic", u"No WGSL shader source found for program '" + id + u"'. Available keys: " + keys);
     }
     const Value defines = jsv::get(spec, u"defines");
-    const JsString expanded = wgsl::preprocessIncludes(jsv::to_string(source));
+    const wgsl::IncludeResolver resolver = allowIncludes
+        ? wgsl::IncludeResolver{}
+        : wgsl::IncludeResolver([](const JsString&) { return std::optional<JsString>{}; });
+    const JsString expanded = wgsl::preprocessIncludes(jsv::to_string(source), resolver);
     const JsString processed = wgsl::injectDefines(expanded, jsv::truthy(defines) ? defines : Value(Object{}));
     const bool hasCompute = wgsl::hasComputeEntry(processed);
     const bool hasFragment = wgsl::hasFragmentEntry(processed);

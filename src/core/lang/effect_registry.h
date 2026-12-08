@@ -47,6 +47,9 @@ public:
     // order, as loadEmbedded() registers the catalog's files.
     void loadDefinitions(const Value& definitions);
     void applySetup(const Value& action);
+    // Overlay only caller-registered user.* effects/ops/starters/enums from `source`
+    // onto this registry without mutating `source`.
+    void overlayUserEffectsFrom(const EffectRegistry& source);
     const OpSpec* getOp(const JsText& opName) const;
     JsObject getEffect(const JsText& key) const;
     Value getEffectValue(const JsString& key) const { return getEffect(JsText(key)).raw(); }

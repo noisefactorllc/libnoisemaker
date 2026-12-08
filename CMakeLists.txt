@@ -47,6 +47,19 @@ add_custom_command(
   VERBATIM)
 add_custom_target(noisemaker_catalog_generated DEPENDS "${_nm_catalog_cpp}" "${_nm_catalog_header}")
 
+set(_nm_legacy_1x_cpp "${CMAKE_CURRENT_BINARY_DIR}/generated/legacy_1x_data.cpp")
+add_custom_command(
+  OUTPUT "${_nm_legacy_1x_cpp}"
+  COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/catalog/embed_legacy_1x.py"
+          "${PROJECT_SOURCE_DIR}/data" "${_nm_legacy_1x_cpp}"
+  DEPENDS "${PROJECT_SOURCE_DIR}/tools/catalog/embed_legacy_1x.py"
+          "${PROJECT_SOURCE_DIR}/data/legacy_1x/editions.json"
+          "${PROJECT_SOURCE_DIR}/data/legacy_1x/catalog.json"
+          "${PROJECT_SOURCE_DIR}/data/legacy_1x/shaders.json"
+          "${PROJECT_SOURCE_DIR}/data/shared/hash.wgsl"
+  VERBATIM)
+add_custom_target(noisemaker_legacy_1x_generated DEPENDS "${_nm_legacy_1x_cpp}")
+
 if(NM_BUILD_GPU)
   include(cmake/Dawn.cmake)
 endif()
@@ -76,7 +89,9 @@ add_library(noisemaker_core_objects OBJECT
   src/capi/error.cpp
   src/capi/facade.cpp
   src/core/catalog/catalog.cpp
+  src/core/catalog/legacy_1x.cpp
   ${_nm_catalog_cpp}
+  ${_nm_legacy_1x_cpp}
   src/core/edit/error_formatter.cpp
   src/core/edit/jsv.cpp
   src/core/edit/transform.cpp
@@ -112,7 +127,7 @@ add_library(noisemaker_core_objects OBJECT
 target_include_directories(noisemaker_core_objects
   PUBLIC $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
   PRIVATE ${PROJECT_SOURCE_DIR}/src "${CMAKE_CURRENT_BINARY_DIR}/generated")
-add_dependencies(noisemaker_core_objects noisemaker_catalog_generated)
+add_dependencies(noisemaker_core_objects noisemaker_catalog_generated noisemaker_legacy_1x_generated)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
   target_compile_options(noisemaker_core_objects PRIVATE -ffp-contract=off)
 endif()

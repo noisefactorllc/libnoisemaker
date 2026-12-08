@@ -184,6 +184,8 @@ void Pipeline::compilePrograms(const Value* graph) {
     // graph renders with.
     std::unordered_map<JsString, ProgramInfo> accepted = backend_.programsSnapshot();
     try {
+        const bool isLegacy1xGraph = !nullish(jsv::get(source, u"shaders"))
+            || !nullish(jsv::get(source, u"shadersEdition"));
         std::vector<Value> compiled;
         for (const Value& pass : *list) {
             const Value program = jsv::get(pass, u"program");
@@ -199,7 +201,12 @@ void Pipeline::compilePrograms(const Value* graph) {
                 throw ThrownValue(Value(std::move(thrown)));
             }
             if (!program.is_string()) throw JsError(u"Error", u"a program id other than a string is outside the port");
-            backend_.compileProgram(program.as_string(), spec);
+            const Value nsVal = jsv::get(pass, u"effectNamespace");
+            const Value keyVal = jsv::get(pass, u"effectKey");
+            const bool isUserPass = (nsVal.is_string() && nsVal.as_string() == u"user")
+                || (keyVal.is_string() && (startsWith(keyVal.as_string(), u"user.") || startsWith(keyVal.as_string(), u"user/")));
+            const bool allowIncludes = !(isLegacy1xGraph && !isUserPass);
+            backend_.compileProgram(program.as_string(), spec, allowIncludes);
             compiled.push_back(program);
         }
     } catch (...) {
@@ -1139,7 +1146,8 @@ Value* Pipeline::resolvePassUniforms(Value& pass, double time) {
             double result = evaluateAutomation(value, time, spec, external_, wallClock_());
             const bool isInt = !nullish(spec) && jsv::strict_equals(jsv::get(spec, u"type"), Value(u"int"));
             if (isInt) {
-                const bool legacy1x = !nullish(jsv::get(graph_, u"shaders"));
+                const bool legacy1x = !nullish(jsv::get(graph_, u"shaders"))
+                    || !nullish(jsv::get(graph_, u"shadersEdition"));
                 if (legacy1x) {
                     if (jsv::strict_equals(jsv::get(spec, u"legacyRound"), Value(true))) {
                         result = js::round(result);

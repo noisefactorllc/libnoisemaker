@@ -5,6 +5,7 @@
 #include "core/lang/effect_registry.h"
 #include "core/lang/dim.h"
 #include "core/catalog/catalog.h"
+#include "core/catalog/legacy_1x.h"
 
 
 #include <algorithm>
@@ -151,8 +152,11 @@ namespace {
 
 class Expander {
 public:
-    Expander(const EffectRegistry& registry, const JsObject& options)
-        : registry_(registry), shaderOverrides_(options.value(JsText(u"shaderOverrides")).toObject()) {}
+    Expander(const EffectRegistry& registry, const JsObject& options,
+             const Legacy1xEdition* legacyEdition = nullptr)
+        : registry_(registry),
+          shaderOverrides_(options.value(JsText(u"shaderOverrides")).toObject()),
+          legacyEdition_(legacyEdition) {}
 
     ExpandResult run(const JsArray& plans, const JsValue& renderDirective, const JsValue& shadersPragma = JsValue(JsValue::Undefined)) {
         legacy1x_ = false;
@@ -187,6 +191,7 @@ public:
 private:
     const EffectRegistry& registry_;
     JsObject shaderOverrides_;
+    const Legacy1xEdition* legacyEdition_ = nullptr;
     JsVector<ExpandedPass> passes_;
     JsArray errors_;
     JsObject programs_;
@@ -262,11 +267,121 @@ private:
         return role == JsText(u"owner") || role == JsText(u"writer") || role == JsText(u"host-filled");
     }
 
+    static bool isLegacyMeshGlobal(const JsText& name) {
+        if (!name.startsWith(JsText(u"global_mesh"))) return false;
+        const std::size_t prefixLen = 11;
+        if (name.size() <= prefixLen + 1) return false;
+        const char16_t slot = name[prefixLen];
+        if (slot < u'0' || slot > u'7') return false;
+        const JsText suffix = name.substr(prefixLen + 1);
+        return suffix == JsText(u"_positions") || suffix == JsText(u"_normals");
+    }
+
+    static JsArray cooperatingGroupsForEffect(const JsObject& effectDef) {
+        const JsValue explicitVal = effectDef.value(JsText(u"cooperatingGroups"));
+        if (explicitVal.isArray()) return explicitVal.toArray();
+        // Legacy 1.x fallback applies only to definitions predating v2 metadata in points/render.
+        if (!effectDef.value(JsText(u"tiling")).isUndefined()
+            || !effectDef.value(JsText(u"loopLevel")).isUndefined()
+            || !effectDef.value(JsText(u"format")).isUndefined()) {
+            return JsArray();
+        }
+        const JsText ns = effectDef.value(JsText(u"namespace")).toString();
+        if (ns != JsText(u"points") && ns != JsText(u"render")) {
+            return JsArray();
+        }
+
+        JsSet<JsText> readGlobals;
+        JsSet<JsText> writeGlobals;
+        const JsObject textures = effectDef.value(JsText(u"textures")).toObject();
+        for (auto it = textures.constBegin(); it != textures.constEnd(); ++it) {
+            if (it.key().startsWith(JsText(u"global_"))) writeGlobals.insert(it.key());
+        }
+        for (const char16_t* outField : {u"outputXyz", u"outputVel", u"outputRgba"}) {
+            const JsValue v = effectDef.value(JsText(outField));
+            if (v.isString() && v.toString().startsWith(JsText(u"global_"))) {
+                writeGlobals.insert(v.toString());
+            }
+        }
+        for (const JsValue& passVal : effectDef.value(JsText(u"passes")).toArray()) {
+            if (!passVal.isObject()) continue;
+            const JsObject passObj = passVal.toObject();
+            const JsObject inputs = passObj.value(JsText(u"inputs")).toObject();
+            for (auto it = inputs.constBegin(); it != inputs.constEnd(); ++it) {
+                if (it.value().isString() && it.value().toString().startsWith(JsText(u"global_"))) {
+                    readGlobals.insert(it.value().toString());
+                }
+            }
+            const JsObject outputs = passObj.value(JsText(u"outputs")).toObject();
+            for (auto it = outputs.constBegin(); it != outputs.constEnd(); ++it) {
+                if (it.value().isString() && it.value().toString().startsWith(JsText(u"global_"))) {
+                    writeGlobals.insert(it.value().toString());
+                }
+            }
+        }
+
+        JsSet<JsText> allGlobals = readGlobals;
+        for (const JsText& g : writeGlobals) allGlobals.insert(g);
+
+        JsArray groups;
+
+        // particles: only global_xyz, global_vel, global_rgba (NOT global_points_trail / global_*_base_color).
+        JsObject particleRes;
+        bool particleHasWrite = false;
+        for (const char16_t* pname : {u"global_xyz", u"global_vel", u"global_rgba"}) {
+            const JsText name(pname);
+            if (!allGlobals.contains(name)) continue;
+            const bool r = readGlobals.contains(name);
+            const bool w = writeGlobals.contains(name);
+            if (w) particleHasWrite = true;
+            particleRes.insert(name, (r && w) ? JsText(u"read-write") : (w ? JsText(u"write") : JsText(u"read")));
+        }
+        if (!particleRes.isEmpty()) {
+            const bool isOwner = textures.contains(JsText(u"global_xyz"));
+            JsObject entry;
+            entry.insert(JsText(u"group"), JsText(u"particles"));
+            entry.insert(JsText(u"role"), isOwner ? JsText(u"owner")
+                                                  : (particleHasWrite ? JsText(u"reader-writer") : JsText(u"reader")));
+            entry.insert(JsText(u"resources"), particleRes);
+            groups.append(entry);
+        }
+
+        if (allGlobals.contains(JsText(u"global_accum"))) {
+            const bool r = readGlobals.contains(JsText(u"global_accum"));
+            const bool w = writeGlobals.contains(JsText(u"global_accum"));
+            JsObject loopRes;
+            loopRes.insert(JsText(u"global_accum"),
+                           (r && w) ? JsText(u"read-write") : (w ? JsText(u"write") : JsText(u"read")));
+            JsObject entry;
+            entry.insert(JsText(u"group"), JsText(u"loop"));
+            entry.insert(JsText(u"role"), w ? (r ? JsText(u"reader-writer") : JsText(u"writer")) : JsText(u"reader"));
+            entry.insert(JsText(u"resources"), loopRes);
+            groups.append(entry);
+        }
+
+        JsObject meshRes;
+        const bool isExternalMesh = effectDef.value(JsText(u"externalMesh")).isString()
+            && !effectDef.value(JsText(u"externalMesh")).toString().isEmpty();
+        for (const JsText& name : allGlobals) {
+            if (isLegacyMeshGlobal(name)) {
+                meshRes.insert(name, isExternalMesh ? JsText(u"host-filled") : JsText(u"read"));
+            }
+        }
+        if (!meshRes.isEmpty()) {
+            JsObject entry;
+            entry.insert(JsText(u"group"), JsText(u"mesh"));
+            entry.insert(JsText(u"role"), isExternalMesh ? JsText(u"host-filled") : JsText(u"reader"));
+            entry.insert(JsText(u"resources"), meshRes);
+            groups.append(entry);
+        }
+
+        return groups;
+    }
+
     static bool findCooperatingGroupResource(const JsObject& effectDef, const JsText& texName,
                                              JsText& outGroup, JsText& outRole) {
-        const JsValue groupsVal = effectDef.value(JsText(u"cooperatingGroups"));
-        if (!groupsVal.isArray()) return false;
-        for (const JsValue& entryVal : groupsVal.toArray()) {
+        const JsArray groups = cooperatingGroupsForEffect(effectDef);
+        for (const JsValue& entryVal : groups) {
             if (!entryVal.isObject()) continue;
             const JsObject entry = entryVal.toObject();
             const JsValue resourcesVal = entry.value(JsText(u"resources"));
@@ -290,10 +405,10 @@ private:
             const JsText op = step.value(JsText(u"op")).toString();
             if (!registry_.hasEffect(op)) continue;
             const JsObject effectDef = registry_.getEffect(op);
-            const JsValue groupsVal = effectDef.value(JsText(u"cooperatingGroups"));
-            if (!groupsVal.isArray()) continue;
+            const JsArray groups = cooperatingGroupsForEffect(effectDef);
+            if (groups.isEmpty()) continue;
             const JsText stateKey = stepElementStateKey(step, stepArgs, op);
-            for (const JsValue& entryVal : groupsVal.toArray()) {
+            for (const JsValue& entryVal : groups) {
                 if (!entryVal.isObject()) continue;
                 const JsObject entry = entryVal.toObject();
                 const JsText group = entry.value(JsText(u"group")).toString();
@@ -609,11 +724,6 @@ private:
                 ? chainCooperatingGroupScopes_.value(group)
                 : chainScopeId_;
             return texName + u'_' + scope;
-        }
-        const JsText particleResult = scopeParticleTex(texName);
-        if (particleResult != texName) return particleResult;
-        if (isLegacyImplicitSharedGlobal(texName) && !isPrivateGlobal(texName)) {
-            return texName + u'_' + chainScopeId_;
         }
         return texName + u'_' + resolvePrivateGlobalScope(texName, nodeId);
     }
@@ -996,11 +1106,32 @@ private:
             if (programs_.contains(uniqueProgName)) continue;
             JsObject entry = it.value().toObject();
             if (!hasOverride) {
-                const JsText shaderPath = JsText(u"wgsl/") + effectDef.value(JsText(u"namespace")).toString()
-                                          + u'/' + effectDef.value(JsText(u"func")).toString()
-                                          + u'/' + progName + JsText(u".wgsl");
-                if (const CatalogFile* shader = catalog_find(shaderPath.toStdString())) {
-                    entry.insert(JsText(u"wgsl"), JsText::fromUtf8(std::string(shader->bytes)));
+                const bool hasInlineWgsl = entry.value(JsText(u"wgsl")).isString()
+                    && !entry.value(JsText(u"wgsl")).toString().isEmpty();
+                const JsText ns = effectDef.value(JsText(u"namespace")).toString();
+                const JsText func = effectDef.value(JsText(u"func")).toString();
+                const bool isUserEffect = (ns == JsText(u"user"))
+                    || effectName.startsWith(JsText(u"user."))
+                    || effectName.startsWith(JsText(u"user/"));
+                if (legacyEdition_ && !isUserEffect && !hasInlineWgsl) {
+                    const JsText effectId = ns + u'/' + func;
+                    const std::optional<JsText> legacyWgsl = lookupLegacy1xShader(*legacyEdition_, effectId, progName);
+                    if (legacyWgsl) {
+                        entry.insert(JsText(u"wgsl"), *legacyWgsl);
+                    } else {
+                        JsObject err;
+                        err.insert(JsText(u"code"), JsText(u"ERR_MISSING_LEGACY_SHADER"));
+                        err.insert(JsText(u"message"),
+                                   JsText(u"ERR_MISSING_LEGACY_SHADER: ") + effectId + u'/' + progName
+                                       + u" missing in legacy 1.x edition " + legacyEdition_->edition);
+                        err.insert(JsText(u"step"), step);
+                        errors_.append(err);
+                    }
+                } else if (!hasInlineWgsl) {
+                    const JsText shaderPath = JsText(u"wgsl/") + ns + u'/' + func + u'/' + progName + JsText(u".wgsl");
+                    if (const CatalogFile* shader = catalog_find(shaderPath.toStdString())) {
+                        entry.insert(JsText(u"wgsl"), JsText::fromUtf8(std::string(shader->bytes)));
+                    }
                 }
             }
             JsValue layout = effectDef.value(JsText(u"uniformLayouts")).toObject().value(progName);
@@ -1074,9 +1205,14 @@ private:
         for (auto it = textures.constBegin(); it != textures.constEnd(); ++it) {
             const JsText texName = it.key();
             const JsObject spec = it.value().toObject();
-            const bool isParticleTex = isParticleTexture(texName);
-            const bool shouldScopeAsParticle = isParticleTex && !currentParticlePipelineId_.isEmpty();
-            const bool shouldScopeAsChain = texName.startsWith(JsText(u"global_")) && !isParticleTex;
+            JsText coopGroup;
+            JsText coopRole;
+            const bool isSharedParticle = legacy1x_
+                ? isParticleTexture(texName)
+                : (findCooperatingGroupResource(effectDef, texName, coopGroup, coopRole)
+                   && coopGroup == JsText(u"particles"));
+            const bool shouldScopeAsParticle = isSharedParticle && !currentParticlePipelineId_.isEmpty();
+            const bool shouldScopeAsChain = texName.startsWith(JsText(u"global_")) && !isSharedParticle;
 
             JsText virtualTexId;
             if (texName.startsWith(JsText(u"global_"))) {
@@ -1462,16 +1598,16 @@ private:
                 const bool hasChoices = def.value(JsText(u"choices")).isObject();
                 if ((type == JsText(u"float") || type == JsText(u"int")) && !hasChoices) {
                     JsObject range;
-                    if (!legacy1x_) range.insert(JsText(u"type"), type);
+                    range.insert(JsText(u"type"), type);
                     const JsValue minVal = def.value(JsText(u"min"));
                     const JsValue maxVal = def.value(JsText(u"max"));
                     range.insert(JsText(u"min"), minVal.isDouble() ? minVal : JsValue(0));
                     range.insert(JsText(u"max"), maxVal.isDouble() ? maxVal : JsValue(100));
                     pass.uniformSpecs.insert(uName, range);
-                } else if (type == JsText(u"int") && hasChoices && (!legacy1x_ || conditionalUniforms.contains(uName))) {
+                } else if (type == JsText(u"int") && hasChoices) {
                     JsObject spec;
                     spec.insert(JsText(u"type"), JsText(u"int"));
-                    if (!legacy1x_ && conditionalUniforms.contains(uName)) {
+                    if (conditionalUniforms.contains(uName)) {
                         spec.insert(JsText(u"legacyRound"), true);
                     }
                     const JsValue minVal = def.value(JsText(u"min"));
@@ -1934,7 +2070,12 @@ JsObject Expander::expandPaletteVectors(int index) {
 } // namespace
 
 ExpandResult expand(const JsObject& validated, const EffectRegistry& registry, const JsObject& options) {
-    Expander expander(registry, options);
+    return expand(validated, registry, options, nullptr);
+}
+
+ExpandResult expand(const JsObject& validated, const EffectRegistry& registry, const JsObject& options,
+                    const Legacy1xEdition* legacyEdition) {
+    Expander expander(registry, options, legacyEdition);
     const JsArray plans = validated.value(JsText(u"plans")).toArray();
     const JsValue render = validated.value(JsText(u"render"));
     return expander.run(plans, render, validated.value(JsText(u"shaders")));

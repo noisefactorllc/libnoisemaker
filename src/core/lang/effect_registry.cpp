@@ -104,6 +104,67 @@ void EffectRegistry::loadDefinitions(const Value& definitions) {
     for (const JsString& key : keys) registerEffect(json::stringify(*definitions.as_object().find(key)));
 }
 
+void EffectRegistry::overlayUserEffectsFrom(const EffectRegistry& source) {
+    // Identify every caller-registered user.* effect definition without mutating `source`.
+    std::vector<JsText> userDefKeys;
+    JsSet<JsText> userFuncs;
+    for (auto it = source.effects_.constBegin(); it != source.effects_.constEnd(); ++it) {
+        const JsText& key = it.key();
+        const JsObject& def = it.value();
+        const JsText ns = def.value(JsText(u"namespace")).toString();
+        const bool isUser = (ns == JsText(u"user")) || key.startsWith(JsText(u"user.")) || key.startsWith(JsText(u"user/"));
+        if (!isUser) continue;
+        userDefKeys.push_back(key);
+        const JsText func = def.value(JsText(u"func")).toString();
+        if (!func.isEmpty()) userFuncs.insert(func);
+    }
+    std::sort(userDefKeys.begin(), userDefKeys.end());
+    JsSet<JsText> registeredFuncs;
+    for (const JsText& key : userDefKeys) {
+        const JsObject def = source.effects_.value(key);
+        const JsText func = def.value(JsText(u"func")).toString();
+        if (!func.isEmpty() && registeredFuncs.insert(func).second) {
+            JsObject normalizedDef = def;
+            if (normalizedDef.value(JsText(u"namespace")).toString().isEmpty()) {
+                normalizedDef.insert(JsText(u"namespace"), JsText(u"user"));
+            }
+            registerEffect(json::stringify(normalizedDef.raw()));
+        }
+        effects_.insert(key, def);
+    }
+    // Preserve ops/starters/enums added via applySetup for user.* namespace.
+    for (const JsText& opName : source.opOrder_) {
+        if (!opName.startsWith(JsText(u"user."))) continue;
+        const OpSpec* spec = source.getOp(opName);
+        if (!spec) continue;
+        if (!ops_.contains(opName)) opOrder_.append(opName);
+        ops_.insert(opName, *spec);
+        if (!spec->name.isEmpty()) userFuncs.insert(spec->name);
+    }
+    for (const JsText& starter : source.starterOps_) {
+        if (starter.startsWith(JsText(u"user.")) || userFuncs.contains(starter)) {
+            starterOps_.insert(starter);
+        }
+    }
+    const JsValue userEnums = source.enums_.project().value(JsText(u"user"));
+    if (userEnums.isObject()) {
+        auto copyTree = [&](auto&& self, const JsValue& node, JsList path) -> void {
+            if (!node.isObject()) return;
+            if (Enums::isLeaf(node)) {
+                enums_.registerChoice(path, node.toObject().value(JsText(u"value")));
+                return;
+            }
+            const JsObject obj = node.toObject();
+            for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
+                JsList child = path;
+                child.append(it.key());
+                self(self, it.value(), std::move(child));
+            }
+        };
+        copyTree(copyTree, userEnums, JsList{JsText(u"user")});
+    }
+}
+
 void EffectRegistry::applySetup(const Value& actionValue) {
     const JsObject action(actionValue);
     const JsText op = action.value(JsText(u"op")).toString();

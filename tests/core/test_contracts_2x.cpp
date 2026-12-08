@@ -2,7 +2,9 @@
 // inline starters, element-id state scoping, cooperating groups, and Portable v2
 // definition admission.
 
+#include "core/catalog/legacy_1x.h"
 #include "core/edit/unparser.h"
+#include "core/graph/dsl_compiler.h"
 #include "core/graph/expander.h"
 #include "core/graph/graph.h"
 #include "core/graph/normalize.h"
@@ -24,7 +26,9 @@ namespace {
 
 using libnoisemaker::EffectRegistry;
 using libnoisemaker::JsArray;
+using libnoisemaker::JsList;
 using libnoisemaker::JsObject;
+using libnoisemaker::JsSet;
 using libnoisemaker::JsText;
 using libnoisemaker::JsValue;
 
@@ -653,6 +657,287 @@ int main() {
                   && ve.passes[0].uniformSpecs.value(JsText(u"seed")).toObject().value(JsText(u"type")).toString()
                          == JsText(u"int"),
               "2.x uniformSpecs emits type:\"int\" for int globals");
+    }
+
+    // 8. Portable v2 [2]-only admission (rejects Portable v1, admits format-less legacy version)
+    //    plus strict tiling/loopLevel validation.
+    {
+        const JsObject portableV1(libnoisemaker::json::parse(R"({
+          "format": "noisemaker-portable-effect",
+          "version": 1,
+          "name": "LegacyPortable",
+          "namespace": "user",
+          "func": "legacyPortable",
+          "globals": {},
+          "passes": [{ "name": "main", "program": "legacyPortable", "inputs": {}, "outputs": { "fragColor": "outputTex" } }]
+        })"));
+        check(!libnoisemaker::validateEffectDefinition(portableV1).empty(),
+              "Portable definition with version 1 is rejected (only version 2 admitted)");
+
+        const JsObject formatlessLegacy(libnoisemaker::json::parse(R"({
+          "version": 1,
+          "name": "FormatlessLegacy",
+          "namespace": "synth",
+          "func": "formatlessLegacy",
+          "globals": {},
+          "passes": [{ "name": "main", "program": "formatlessLegacy", "inputs": {}, "outputs": { "fragColor": "outputTex" } }]
+        })"));
+        check(libnoisemaker::validateEffectDefinition(formatlessLegacy).empty(),
+              "Format-less legacy definition carrying version field is admitted");
+
+        const JsObject badTiling(libnoisemaker::json::parse(R"({
+          "format": "noisemaker-portable-effect",
+          "version": 2,
+          "name": "BadTiling",
+          "namespace": "user",
+          "func": "badTiling",
+          "tiling": "seamless",
+          "globals": {},
+          "passes": [{ "name": "main", "program": "badTiling", "inputs": {}, "outputs": { "fragColor": "outputTex" } }]
+        })"));
+        check(!libnoisemaker::validateEffectDefinition(badTiling).empty(),
+              "Invalid tiling mode 'seamless' is rejected");
+
+        const JsObject badLoopLevel(libnoisemaker::json::parse(R"({
+          "format": "noisemaker-portable-effect",
+          "version": 2,
+          "name": "BadLoop",
+          "namespace": "user",
+          "func": "badLoop",
+          "loopLevel": "periodic",
+          "globals": {},
+          "passes": [{ "name": "main", "program": "badLoop", "inputs": {}, "outputs": { "fragColor": "outputTex" } }]
+        })"));
+        check(!libnoisemaker::validateEffectDefinition(badLoopLevel).empty(),
+              "Invalid loopLevel value is rejected");
+    }
+
+    // 9. Bundled immutable legacy 1.x edition store routing, isolation, fail-closed errors,
+    //    and non-mutating user.* Portable overlay across all three pragma precisions.
+    {
+        EffectRegistry embeddedReg;
+        embeddedReg.loadEmbedded();
+
+        const struct { const char16_t* pragma; const char16_t* expectedEdition; } cases[] = {
+            {u"1", u"1.5.48"},
+            {u"1.0", u"1.0.359"},
+            {u"1.0.353", u"1.0.353"},
+        };
+        for (const auto& tc : cases) {
+            const JsText src = JsText(u"search synth\nshaders ") + tc.pragma + u"\nnoise().write(o0)\nrender(o0)\n";
+            const JsObject graph(libnoisemaker::Value(libnoisemaker::compileGraphJson(src, embeddedReg)));
+            check(graph.value(JsText(u"shaders")).toString() == JsText(tc.pragma),
+                  "compiled legacy graph preserves requested shaders pragma");
+            check(graph.value(JsText(u"shadersEdition")).toString() == JsText(tc.expectedEdition),
+                  "compiled legacy graph resolves exact immutable edition");
+            const JsObject progs = graph.value(JsText(u"programs")).toObject();
+            bool hasWgsl = false;
+            for (auto it = progs.constBegin(); it != progs.constEnd(); ++it) {
+                if (it.value().toObject().value(JsText(u"wgsl")).isString()
+                    && !it.value().toObject().value(JsText(u"wgsl")).toString().isEmpty()) {
+                    hasWgsl = true;
+                }
+            }
+            check(hasWgsl, "compiled legacy graph attaches immutable legacy 1.x WGSL source");
+        }
+
+        // Different immutable legacy editions emit distinct edition-pinned WGSL bytes (synth.roll).
+        {
+            const JsObject g1(libnoisemaker::Value(libnoisemaker::compileGraphJson(
+                u"search synth\nshaders 1\nroll().write(o0)\nrender(o0)\n", embeddedReg)));
+            const JsObject g353(libnoisemaker::Value(libnoisemaker::compileGraphJson(
+                u"search synth\nshaders 1.0.353\nroll().write(o0)\nrender(o0)\n", embeddedReg)));
+            auto firstWgsl = [](const JsObject& graph) -> JsText {
+                const JsObject progs = graph.value(JsText(u"programs")).toObject();
+                for (auto it = progs.constBegin(); it != progs.constEnd(); ++it) {
+                    const JsValue w = it.value().toObject().value(JsText(u"wgsl"));
+                    if (w.isString() && !w.toString().isEmpty()) return w.toString();
+                }
+                return JsText();
+            };
+            const JsText w1 = firstWgsl(g1);
+            const JsText w353 = firstWgsl(g353);
+            check(!w1.isEmpty() && !w353.isEmpty() && w1 != w353,
+                  "shaders 1 (1.5.48) and shaders 1.0.353 emit distinct immutable WGSL bytes for synth.roll");
+        }
+
+        // Unbundled editions and disabled store fail closed with ERR_UNSUPPORTED_SHADERS_EDITION.
+        for (const char16_t* unbundled : {u"1.0.352", u"1.99"}) {
+            bool threw = false;
+            JsText code;
+            try {
+                const JsText src = JsText(u"search synth\nshaders ") + unbundled + u"\nnoise().write(o0)\nrender(o0)\n";
+                (void)libnoisemaker::compileGraphJson(src, embeddedReg);
+            } catch (const libnoisemaker::CompilationError& err) {
+                threw = true;
+                code = err.code();
+            }
+            check(threw && code == JsText(u"ERR_UNSUPPORTED_SHADERS_EDITION"),
+                  "unbundled legacy shaders edition fails closed with ERR_UNSUPPORTED_SHADERS_EDITION");
+        }
+        {
+            libnoisemaker::Object opts;
+            opts.set(u"legacy1xStore", libnoisemaker::Value(false));
+            bool threw = false;
+            JsText code;
+            try {
+                (void)libnoisemaker::compileGraphJson(u"search synth\nshaders 1\nnoise().write(o0)\nrender(o0)\n",
+                                                      embeddedReg, opts);
+            } catch (const libnoisemaker::CompilationError& err) {
+                threw = true;
+                code = err.code();
+            }
+            check(threw && code == JsText(u"ERR_UNSUPPORTED_SHADERS_EDITION"),
+                  "legacy1xStore=false fails closed with ERR_UNSUPPORTED_SHADERS_EDITION");
+        }
+
+        // Caller-registered user.* Portable v2 effect compiles under all three legacy pragma
+        // precisions without mutating the cached immutable legacy 1.x edition or embedded registry.
+        EffectRegistry callerReg = embeddedReg;
+        JsObject userDefs;
+        userDefs.insert(JsText(u"user/customTint"), JsValue(libnoisemaker::json::parse(R"({
+          "format": "noisemaker-portable-effect",
+          "version": 2,
+          "name": "CustomTint",
+          "namespace": "user",
+          "func": "customTint",
+          "globals": {
+            "mode": { "type": "int", "default": 0, "choices": { "warm": 0, "cool": 1 }, "uniform": "mode" }
+          },
+          "shaders": {
+            "tint": {
+              "wgsl": "@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }"
+            }
+          },
+          "passes": [
+            { "name": "tint", "program": "tint", "inputs": { "inputTex": "inputTex" }, "outputs": { "fragColor": "outputTex" } }
+          ]
+        })")));
+        callerReg.loadDefinitions(userDefs.raw());
+
+        for (const auto& tc : cases) {
+            const JsText src = JsText(u"search synth, user\nshaders ") + tc.pragma
+                + u"\nnoise().customTint(mode: cool).write(o0)\nrender(o0)\n";
+            const JsObject graph(libnoisemaker::Value(libnoisemaker::compileGraphJson(src, callerReg)));
+            check(graph.value(JsText(u"shadersEdition")).toString() == JsText(tc.expectedEdition),
+                  "caller user.* effect compiles with legacy 1.x edition");
+            bool foundUserPass = false;
+            for (const JsValue& pv : graph.value(JsText(u"passes")).toArray()) {
+                if (pv.toObject().value(JsText(u"effectKey")).toString() == JsText(u"user.customTint")) {
+                    foundUserPass = true;
+                }
+            }
+            check(foundUserPass, "legacy 1.x graph includes overlaid user.customTint pass");
+            check(!libnoisemaker::getLegacy1xEdition(JsText(tc.pragma)).registry.hasEffect(JsText(u"user.customTint")),
+                  "cached immutable legacy 1.x edition is never mutated by caller user.* overlay");
+        }
+        check(!embeddedReg.hasEffect(JsText(u"user.customTint")),
+              "embedded registry is never mutated by caller user.* overlay");
+    }
+
+    // 10. 2.x particle cooperating-group isolation: multi-instance flow() driven by noise()
+    //     and multi-instance pointsRender() isolate private globals (global_flow_base_color,
+    //     global_points_trail) while sharing global_{xyz,vel,rgba}; legacy shaders 1 preserves sharing.
+    {
+        EffectRegistry embeddedReg;
+        embeddedReg.loadEmbedded();
+
+        const JsText src2x = JsText(
+            u"search synth, points, render\n"
+            u"noise().pointsEmit().flow().flow().pointsRender().pointsRender().write(o0)\n"
+            u"render(o0)\n");
+        const JsObject g2x(libnoisemaker::Value(libnoisemaker::compileGraphJson(src2x, embeddedReg)));
+        JsList flowBaseColors;
+        JsList trailTextures;
+        JsSet<JsText> sharedXyz;
+        for (const JsValue& pv : g2x.value(JsText(u"passes")).toArray()) {
+            const JsObject p = pv.toObject();
+            const JsText func = p.value(JsText(u"effectFunc")).toString();
+            const JsObject inputs = p.value(JsText(u"inputs")).toObject();
+            const JsObject outputs = p.value(JsText(u"outputs")).toObject();
+            for (auto it = inputs.constBegin(); it != inputs.constEnd(); ++it) {
+                const JsText v = it.value().toString();
+                if (v.startsWith(JsText(u"global_xyz_"))) sharedXyz.insert(v);
+                if (func == JsText(u"flow") && v.startsWith(JsText(u"global_flow_base_color_"))) {
+                    if (!flowBaseColors.contains(v)) flowBaseColors.append(v);
+                }
+                if (func == JsText(u"pointsRender") && v.startsWith(JsText(u"global_points_trail_"))) {
+                    if (!trailTextures.contains(v)) trailTextures.append(v);
+                }
+            }
+            for (auto it = outputs.constBegin(); it != outputs.constEnd(); ++it) {
+                const JsText v = it.value().toString();
+                if (v.startsWith(JsText(u"global_xyz_"))) sharedXyz.insert(v);
+                if (func == JsText(u"flow") && v.startsWith(JsText(u"global_flow_base_color_"))) {
+                    if (!flowBaseColors.contains(v)) flowBaseColors.append(v);
+                }
+                if (func == JsText(u"pointsRender") && v.startsWith(JsText(u"global_points_trail_"))) {
+                    if (!trailTextures.contains(v)) trailTextures.append(v);
+                }
+            }
+        }
+        check(sharedXyz.size() == 1, "2.x cooperating particle pipeline shares global_xyz across emitter/flow/render");
+        check(flowBaseColors.size() == 2,
+              "2.x multi-instance flow() isolates global_flow_base_color per instance");
+        check(trailTextures.size() == 2,
+              "2.x multi-instance pointsRender() isolates global_points_trail per instance");
+
+        // Under shaders 1, legacy behavior still shares global_flow_base_color / global_points_trail on particle pipeline.
+        const JsText src1x = JsText(
+            u"search synth, points, render\n"
+            u"shaders 1\n"
+            u"noise().pointsEmit().flow().flow().pointsRender().pointsRender().write(o0)\n"
+            u"render(o0)\n");
+        const JsObject g1x(libnoisemaker::Value(libnoisemaker::compileGraphJson(src1x, embeddedReg)));
+        JsSet<JsText> legFlowBase;
+        for (const JsValue& pv : g1x.value(JsText(u"passes")).toArray()) {
+            const JsObject outputs = pv.toObject().value(JsText(u"outputs")).toObject();
+            for (auto it = outputs.constBegin(); it != outputs.constEnd(); ++it) {
+                const JsText v = it.value().toString();
+                if (v.startsWith(JsText(u"global_flow_base_color_"))) legFlowBase.insert(v);
+            }
+        }
+        check(legFlowBase.size() == 1, "shaders 1 preserves legacy particle-pipeline sharing of global_flow_base_color");
+    }
+
+    // 11. uniformSpecs emits type + choice-int legacyRound in BOTH 2.x and shaders 1.
+    {
+        EffectRegistry choiceReg;
+        JsObject defs;
+        defs.insert(JsText(u"synth/choiceProbe"), JsValue(libnoisemaker::json::parse(R"({
+          "name": "ChoiceProbe",
+          "namespace": "synth",
+          "func": "choiceProbe",
+          "starter": true,
+          "globals": {
+            "count": { "type": "int", "default": 4, "min": 1, "max": 16, "uniform": "count" },
+            "mode": { "type": "int", "default": 0, "choices": { "a": 0, "b": 1 }, "uniform": "mode" },
+            "blend": { "type": "int", "default": 0, "choices": { "add": 0, "mix": 1 }, "uniform": "blend" }
+          },
+          "passes": [
+            { "name": "p0", "program": "p0", "inputs": {}, "outputs": { "fragColor": "outputTex" },
+              "conditions": { "runIf": [{ "uniform": "blend", "equals": 1 }] } }
+          ]
+        })")));
+        choiceReg.loadDefinitions(defs.raw());
+
+        for (const char16_t* pragma : {u"", u"shaders 1\n"}) {
+            const JsText src = JsText(u"search synth\n") + pragma + u"choiceProbe().write(o0)\nrender(o0)\n";
+            const JsObject val = libnoisemaker::validate(parseSrc(src), choiceReg);
+            const auto exp = libnoisemaker::expand(val, choiceReg);
+            check(!exp.passes.isEmpty(), "choiceProbe expanded");
+            if (!exp.passes.isEmpty()) {
+                const JsObject specs = exp.passes[0].uniformSpecs;
+                check(specs.value(JsText(u"count")).toObject().value(JsText(u"type")).toString() == JsText(u"int"),
+                      "uniformSpecs emits type:'int' for non-choice int in both 2.x and 1.x");
+                check(specs.value(JsText(u"mode")).toObject().value(JsText(u"type")).toString() == JsText(u"int")
+                          && !specs.value(JsText(u"mode")).toObject().value(JsText(u"legacyRound")).toBool(false),
+                      "uniformSpecs emits choice-int without legacyRound when non-conditional in both editions");
+                check(specs.value(JsText(u"blend")).toObject().value(JsText(u"type")).toString() == JsText(u"int")
+                          && specs.value(JsText(u"blend")).toObject().value(JsText(u"legacyRound")).toBool(false),
+                      "uniformSpecs emits choice-int legacyRound:true when conditional in both editions");
+            }
+        }
     }
 
     if (g_failures > 0) {

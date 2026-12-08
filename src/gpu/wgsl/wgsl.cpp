@@ -1,12 +1,15 @@
 #include "gpu/wgsl/wgsl.h"
 
+#include "core/catalog/catalog.h"
 #include "core/edit/jsv.h"
 #include "core/value/js_number.h"
 #include "core/value/parse_double.h"
 #include "gpu/wgsl/jsre.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <system_error>
 #include <map>
@@ -679,75 +682,7 @@ bool hasShaderBindings(const JsString& source) {
 
 namespace {
 
-const char16_t kSharedHashWgsl[] =
-    u"// Bit-exact 32-bit unsigned integer hash, random, and lattice helpers (WGSL).\n"
-    u"// Shared module shared/hash.wgsl. Contains no enable or requires directive.\n"
-    u"\n"
-    u"fn nm_hash_u32(u: u32) -> u32 {\n"
-    u"    let state: u32 = u * 747796405u + 2891336453u;\n"
-    u"    let word: u32 = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;\n"
-    u"    return (word >> 22u) ^ word;\n"
-    u"}\n"
-    u"\n"
-    u"fn nm_hash_uvec2(v: vec2<u32>) -> u32 {\n"
-    u"    return nm_hash_u32(v.x ^ nm_hash_u32(v.y));\n"
-    u"}\n"
-    u"\n"
-    u"fn nm_hash_uvec3(v: vec3<u32>) -> u32 {\n"
-    u"    return nm_hash_u32(v.x ^ nm_hash_u32(v.y ^ nm_hash_u32(v.z)));\n"
-    u"}\n"
-    u"\n"
-    u"fn nm_hash_uvec4(v: vec4<u32>) -> u32 {\n"
-    u"    return nm_hash_u32(v.x ^ nm_hash_u32(v.y ^ nm_hash_u32(v.z ^ nm_hash_u32(v.w))));\n"
-    u"}\n"
-    u"\n"
-    u"fn nm_pcg3d(v_in: vec3<u32>) -> vec3<u32> {\n"
-    u"    var v: vec3<u32> = v_in * 1664525u + 1013904223u;\n"
-    u"    v.x = v.x + v.y * v.z;\n"
-    u"    v.y = v.y + v.z * v.x;\n"
-    u"    v.z = v.z + v.x * v.y;\n"
-    u"    v = v ^ (v >> vec3<u32>(16u));\n"
-    u"    v.x = v.x + v.y * v.z;\n"
-    u"    v.y = v.y + v.z * v.x;\n"
-    u"    v.z = v.z + v.x * v.y;\n"
-    u"    return v;\n"
-    u"}\n"
-    u"\n"
-    u"fn nm_hash_to_unorm(h: u32) -> f32 {\n"
-    u"    return f32(h >> 8u) * (1.0 / 16777216.0);\n"
-    u"}\n"
-    u"\n"
-    u"fn nm_seed_u32(seed: i32) -> u32 {\n"
-    u"    return bitcast<u32>(seed);\n"
-    u"}\n"
-    u"\n"
-    u"fn nm_rand_u32(seed: u32, index: u32) -> u32 {\n"
-    u"    return nm_hash_uvec2(vec2<u32>(seed, index));\n"
-    u"}\n"
-    u"\n"
-    u"fn nm_rand_f32(seed: u32, index: u32) -> f32 {\n"
-    u"    return nm_hash_to_unorm(nm_rand_u32(seed, index));\n"
-    u"}\n"
-    u"\n"
-    u"fn nm_lattice_i32(x: f32) -> i32 {\n"
-    u"    return i32(floor(x));\n"
-    u"}\n"
-    u"\n"
-    u"fn nm_lattice_ivec2(p: vec2<f32>) -> vec2<i32> {\n"
-    u"    return vec2<i32>(floor(p));\n"
-    u"}\n"
-    u"\n"
-    u"fn nm_lattice_ivec3(p: vec3<f32>) -> vec3<i32> {\n"
-    u"    return vec3<i32>(floor(p));\n"
-    u"}\n"
-    u"\n"
-    u"fn nm_cell_hash2(cell: vec2<i32>, seed: u32) -> u32 {\n"
-    u"    return nm_hash_uvec3(vec3<u32>(bitcast<u32>(cell.x), bitcast<u32>(cell.y), seed));\n"
-    u"}\n"
-    u"\n"
-    u"fn nm_cell_hash3(cell: vec3<i32>, seed: u32) -> u32 {\n"
-    u"    return nm_hash_uvec4(vec4<u32>(bitcast<u32>(cell.x), bitcast<u32>(cell.y), bitcast<u32>(cell.z), seed));\n"
-    u"}\n";
+constexpr int kMaxIncludeDepth = 8;
 
 bool is_valid_shared_wgsl_path(const JsString& path) {
     const JsString prefix = u"shared/";
@@ -769,16 +704,37 @@ bool is_valid_shared_wgsl_path(const JsString& path) {
     return true;
 }
 
-}  // namespace
+JsString normalize_lf(const JsString& text) {
+    JsString out;
+    out.reserve(text.size());
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == u'\r' && i + 1 < text.size() && text[i + 1] == u'\n') {
+            continue;
+        }
+        out.push_back(text[i]);
+    }
+    return out;
+}
 
-JsString preprocessIncludes(const JsString& source) {
+std::optional<JsString> default_wgsl_resolver(const JsString& target) {
+    const std::string key = js_to_utf8(target);
+    const CatalogFile* file = shared_wgsl_find(key);
+    if (!file) return std::nullopt;
+    return normalize_lf(utf8_to_js(file->bytes));
+}
+
+JsString expand_includes_impl(const JsString& source, const IncludeResolver& resolver,
+                              std::set<JsString>& stack, std::set<JsString>& included,
+                              std::map<JsString, JsString>* outDeps, int depth) {
+    if (depth > kMaxIncludeDepth) {
+        throw JsError(u"ShaderDiagnostic", u"maximum WGSL #include nesting depth exceeded");
+    }
     static const Regex anyIncludeStart(u"^[ \\t]*#include(?:$|[^A-Za-z0-9_])");
     static const Regex wholeIncludeLine(u"^[ \\t]*#include[ \\t]+\"([^\"]+)\"[ \\t]*$");
     static const Regex wgslLeadingDirective(u"^[ \\t]*(?:enable|requires)\\b");
 
     JsString output;
     output.reserve(source.size());
-    std::set<JsString> included;
     bool inBlockComment = false;
     size_t pos = 0;
     while (pos < source.size()) {
@@ -839,23 +795,201 @@ JsString preprocessIncludes(const JsString& source) {
             throw JsError(u"ShaderDiagnostic",
                           u"invalid WGSL #include path '" + target + u"' (expected normalized shared/<name>.wgsl)");
         }
+        if (stack.count(target) > 0) {
+            throw JsError(u"ShaderDiagnostic",
+                          u"cyclic #include '" + target + u"' in WGSL stage");
+        }
         if (!included.insert(target).second) {
             throw JsError(u"ShaderDiagnostic",
                           u"duplicate #include '" + target + u"' in WGSL stage");
         }
-        if (target != u"shared/hash.wgsl") {
+        const std::optional<JsString> depOpt = resolver ? resolver(target) : default_wgsl_resolver(target);
+        if (!depOpt) {
             throw JsError(u"ShaderDiagnostic",
                           u"missing shared WGSL shader '" + target + u"'");
         }
-        const JsString dep(kSharedHashWgsl);
-        if (wgslLeadingDirective.exec(dep)) {
-            throw JsError(u"ShaderDiagnostic",
-                          u"included WGSL file '" + target + u"' may not contain enable/requires");
+        const JsString dep = normalize_lf(*depOpt);
+        // Check non-comment lines inside dep for forbidden leading enable/requires directives.
+        {
+            bool depInBlock = false;
+            size_t dpos = 0;
+            while (dpos < dep.size()) {
+                size_t dend = dpos;
+                while (dend < dep.size() && dep[dend] != u'\n') ++dend;
+                const JsString dline = dep.substr(dpos, dend - dpos);
+                dpos = dend < dep.size() ? dend + 1 : dend;
+                JsString dactive;
+                for (size_t k = 0; k < dline.size();) {
+                    if (depInBlock) {
+                        if (dline[k] == u'*' && k + 1 < dline.size() && dline[k + 1] == u'/') {
+                            depInBlock = false;
+                            k += 2;
+                        } else {
+                            ++k;
+                        }
+                    } else if (dline[k] == u'/' && k + 1 < dline.size() && dline[k + 1] == u'*') {
+                        depInBlock = true;
+                        k += 2;
+                    } else if (dline[k] == u'/' && k + 1 < dline.size() && dline[k + 1] == u'/') {
+                        break;
+                    } else {
+                        dactive.push_back(dline[k++]);
+                    }
+                }
+                if (wgslLeadingDirective.exec(dactive)) {
+                    throw JsError(u"ShaderDiagnostic",
+                                  u"included WGSL file '" + target + u"' may not contain enable/requires");
+                }
+            }
         }
-        output += dep;
-        if (dep.empty() || dep.back() != u'\n') output += eol;
+        if (outDeps) (*outDeps)[target] = dep;
+        stack.insert(target);
+        const JsString nested = expand_includes_impl(dep, resolver, stack, included, outDeps, depth + 1);
+        stack.erase(target);
+        output += nested;
+        if (nested.empty() || nested.back() != u'\n') output += eol;
     }
     return output;
+}
+
+class Sha256 {
+public:
+    void update(const uint8_t* data, size_t len) {
+        totalBytes_ += len;
+        size_t idx = 0;
+        if (bufLen_ > 0) {
+            const size_t take = std::min(64 - bufLen_, len);
+            std::copy_n(data, take, buf_.data() + bufLen_);
+            bufLen_ += take;
+            idx += take;
+            if (bufLen_ == 64) {
+                compress(buf_.data());
+                bufLen_ = 0;
+            }
+        }
+        while (idx + 64 <= len) {
+            compress(data + idx);
+            idx += 64;
+        }
+        if (idx < len) {
+            bufLen_ = len - idx;
+            std::copy_n(data + idx, bufLen_, buf_.data());
+        }
+    }
+
+    void update(std::string_view s) {
+        update(reinterpret_cast<const uint8_t*>(s.data()), s.size());
+    }
+
+    void updateU64BE(uint64_t v) {
+        uint8_t b[8] = {
+            uint8_t((v >> 56) & 0xff), uint8_t((v >> 48) & 0xff),
+            uint8_t((v >> 40) & 0xff), uint8_t((v >> 32) & 0xff),
+            uint8_t((v >> 24) & 0xff), uint8_t((v >> 16) & 0xff),
+            uint8_t((v >> 8) & 0xff),  uint8_t(v & 0xff),
+        };
+        update(b, 8);
+    }
+
+    std::string hexDigest() {
+        const uint64_t totalBits = totalBytes_ * 8;
+        const uint8_t one = 0x80;
+        update(&one, 1);
+        uint8_t zero = 0x00;
+        while (bufLen_ != 56) update(&zero, 1);
+        updateU64BE(totalBits);
+        static const char kHex[] = "0123456789abcdef";
+        std::string out;
+        out.reserve(64);
+        for (uint32_t w : state_) {
+            for (int shift = 28; shift >= 0; shift -= 4) {
+                out.push_back(kHex[(w >> shift) & 0xf]);
+            }
+        }
+        return out;
+    }
+
+private:
+    static uint32_t rotr(uint32_t x, uint32_t n) { return (x >> n) | (x << (32 - n)); }
+
+    void compress(const uint8_t block[64]) {
+        static constexpr uint32_t k[64] = {
+            0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+            0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+            0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+            0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+            0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+            0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+            0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+            0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u,
+        };
+        uint32_t w[64];
+        for (int i = 0; i < 16; ++i) {
+            w[i] = (uint32_t(block[i * 4]) << 24) | (uint32_t(block[i * 4 + 1]) << 16)
+                 | (uint32_t(block[i * 4 + 2]) << 8) | uint32_t(block[i * 4 + 3]);
+        }
+        for (int i = 16; i < 64; ++i) {
+            const uint32_t s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
+            const uint32_t s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+        }
+        uint32_t a = state_[0], b = state_[1], c = state_[2], d = state_[3];
+        uint32_t e = state_[4], f = state_[5], g = state_[6], h = state_[7];
+        for (int i = 0; i < 64; ++i) {
+            const uint32_t S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+            const uint32_t ch = (e & f) ^ ((~e) & g);
+            const uint32_t t1 = h + S1 + ch + k[i] + w[i];
+            const uint32_t S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+            const uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+            const uint32_t t2 = S0 + maj;
+            h = g; g = f; f = e; e = d + t1;
+            d = c; c = b; b = a; a = t1 + t2;
+        }
+        state_[0] += a; state_[1] += b; state_[2] += c; state_[3] += d;
+        state_[4] += e; state_[5] += f; state_[6] += g; state_[7] += h;
+    }
+
+    std::array<uint32_t, 8> state_ = {
+        0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+        0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u,
+    };
+    std::array<uint8_t, 64> buf_{};
+    size_t bufLen_ = 0;
+    uint64_t totalBytes_ = 0;
+};
+
+}  // namespace
+
+JsString preprocessIncludes(const JsString& source, const IncludeResolver& resolver) {
+    std::set<JsString> stack;
+    std::set<JsString> included;
+    return expand_includes_impl(source, resolver, stack, included, nullptr, 0);
+}
+
+std::string digestIncludes(const JsString& source, const JsString& stagePath, const IncludeResolver& resolver) {
+    std::set<JsString> stack;
+    std::set<JsString> included;
+    std::map<JsString, JsString> deps;
+    (void)expand_includes_impl(source, resolver, stack, included, &deps, 0);
+
+    Sha256 sha;
+    const char prefix[] = "nm-include-v1";
+    sha.update(reinterpret_cast<const uint8_t*>(prefix), sizeof(prefix));  // includes trailing NUL
+    const std::string stageUtf8 = js_to_utf8(stagePath);
+    sha.updateU64BE(stageUtf8.size());
+    sha.update(stageUtf8);
+    const std::string sourceUtf8 = js_to_utf8(source);
+    sha.updateU64BE(sourceUtf8.size());
+    sha.update(sourceUtf8);
+    for (const auto& [depKey, depBody] : deps) {
+        const std::string k = js_to_utf8(depKey);
+        const std::string v = js_to_utf8(depBody);
+        sha.updateU64BE(k.size());
+        sha.update(k);
+        sha.updateU64BE(v.size());
+        sha.update(v);
+    }
+    return sha.hexDigest();
 }
 
 JsString injectDefines(const JsString& source, const Value& defines) {

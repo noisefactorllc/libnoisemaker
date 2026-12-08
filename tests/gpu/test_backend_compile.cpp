@@ -1345,6 +1345,116 @@ void test_wgsl_shared_include_expansion_and_fail_closed() {
         }
         NM_CHECK(threw);
     }
+
+    // 4. Canonical nm-include-v1 WGSL digest matches authority SHA-256 framing.
+    {
+        const JsString digestSrc =
+            u"#include \"shared/hash.wgsl\"\n@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n";
+        const std::string digest = libnoisemaker::wgsl::digestIncludes(digestSrc, u"test/stage.wgsl");
+        NM_CHECK(digest == "02239dc298dd84500948c03e80c3d1202a9696296baf3ee034973f9aea23429e");
+    }
+
+    // 5. Nested includes via custom resolver, cycle detection, depth > 8 refusal, and enable refusal.
+    {
+        using libnoisemaker::wgsl::IncludeResolver;
+        IncludeResolver nested = [](const JsString& target) -> std::optional<JsString> {
+            if (target == u"shared/outer.wgsl") return JsString(u"#include \"shared/inner.wgsl\"\nconst OUTER: u32 = 1u;\n");
+            if (target == u"shared/inner.wgsl") return JsString(u"const INNER: u32 = 2u;\n");
+            if (target == u"shared/cycle_a.wgsl") return JsString(u"#include \"shared/cycle_b.wgsl\"\n");
+            if (target == u"shared/cycle_b.wgsl") return JsString(u"#include \"shared/cycle_a.wgsl\"\n");
+            if (target == u"shared/bad_enable.wgsl") return JsString(u"enable f16;\n");
+            return std::nullopt;
+        };
+        const JsString expandedNested = preprocessIncludes(u"#include \"shared/outer.wgsl\"\n", nested);
+        NM_CHECK(expandedNested.find(u"const INNER: u32 = 2u;") != JsString::npos);
+        NM_CHECK(expandedNested.find(u"const OUTER: u32 = 1u;") != JsString::npos);
+
+        for (const JsString& bad : {JsString(u"#include \"shared/cycle_a.wgsl\"\n"),
+                                    JsString(u"#include \"shared/bad_enable.wgsl\"\n")}) {
+            bool threw = false;
+            try { (void)preprocessIncludes(bad, nested); } catch (const JsError&) { threw = true; }
+            NM_CHECK(threw);
+        }
+
+        IncludeResolver deep = [](const JsString& target) -> std::optional<JsString> {
+            for (int i = 0; i <= 10; ++i) {
+                const JsString name = u"shared/d" + libnoisemaker::utf8_to_js(std::to_string(i)) + u".wgsl";
+                if (target == name) {
+                    if (i < 10) return u"#include \"shared/d" + libnoisemaker::utf8_to_js(std::to_string(i + 1)) + u".wgsl\"\n";
+                    return JsString(u"const LEAF: u32 = 0u;\n");
+                }
+            }
+            return std::nullopt;
+        };
+        bool depthThrew = false;
+        try { (void)preprocessIncludes(u"#include \"shared/d0.wgsl\"\n", deep); } catch (const JsError&) { depthThrew = true; }
+        NM_CHECK(depthThrew);
+    }
+
+    // 6. Legacy 1.x Pipeline refuses #include on built-in passes while allowing #include on user.* passes.
+    {
+        const JsString wgslWithInclude =
+            u"#include \"shared/hash.wgsl\"\n"
+            u"@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(nm_hash_to_unorm(nm_hash_u32(7u)), 0.0, 0.0, 1.0); }\n";
+        auto makeGraph = [&](const char16_t* effectNs, const char16_t* effectKey) {
+            Object progSpec;
+            progSpec.set(u"wgsl", Value(wgslWithInclude));
+            Object programs;
+            programs.set(u"p0", Value(std::move(progSpec)));
+            Object pass;
+            pass.set(u"id", Value(u"pass_0"));
+            pass.set(u"program", Value(u"p0"));
+            pass.set(u"effectNamespace", Value(effectNs));
+            pass.set(u"effectKey", Value(effectKey));
+            pass.set(u"inputs", Value(Object{}));
+            pass.set(u"outputs", Value(Object{}));
+            libnoisemaker::Array passes;
+            passes.push_back(Value(std::move(pass)));
+            Object graph;
+            graph.set(u"shaders", Value(u"1"));
+            graph.set(u"shadersEdition", Value(u"1.5.48"));
+            graph.set(u"passes", Value(std::move(passes)));
+            graph.set(u"programs", Value(std::move(programs)));
+            return Value(std::move(graph));
+        };
+        {
+            RecordingDevice dev;
+            WebGPUBackend be(dev);
+            be.init();
+            libnoisemaker::backend::Pipeline pipe(makeGraph(u"synth", u"synth.noise"), be,
+                                                  libnoisemaker::backend::Pipeline::Options{});
+            bool threw = false;
+            try { pipe.compilePrograms(); } catch (const JsError&) { threw = true; }
+            NM_CHECK(threw);
+        }
+        {
+            RecordingDevice dev;
+            WebGPUBackend be(dev);
+            be.init();
+            libnoisemaker::backend::Pipeline pipe(makeGraph(u"user", u"user.custom"), be,
+                                                  libnoisemaker::backend::Pipeline::Options{});
+            pipe.compilePrograms();
+            NM_CHECK(be.program(u"p0") != nullptr);
+        }
+    }
+
+    // 7. WebGPU integer uniform packing preserves JS Math.round (positive and negative halves).
+    {
+        libnoisemaker::backend::UniformPacker packer;
+        auto packI32 = [&](double v) -> int32_t {
+            const auto write = packer.createSingleUniformBuffer(Value(v), u"i32");
+            NM_CHECK(write.has_value() && write->bytes.size() >= 4);
+            const uint32_t bits = uint32_t(write->bytes[0])
+                | (uint32_t(write->bytes[1]) << 8)
+                | (uint32_t(write->bytes[2]) << 16)
+                | (uint32_t(write->bytes[3]) << 24);
+            return static_cast<int32_t>(bits);
+        };
+        NM_CHECK(packI32(2.5) == 3);
+        NM_CHECK(packI32(-2.5) == -2);
+        NM_CHECK(packI32(1.4) == 1);
+        NM_CHECK(packI32(-1.6) == -2);
+    }
 }
 
 }  // namespace

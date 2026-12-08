@@ -2,6 +2,7 @@
 #include "core/graph/dsl_compiler.h"
 #include "core/value/js_number.h"
 
+#include "core/catalog/legacy_1x.h"
 #include "core/lang/effect_registry.h"
 #include "core/graph/expander.h"
 #include "core/lang/lexer.h"
@@ -206,7 +207,36 @@ Object compileGraphJson(const JsString& source, const EffectRegistry& registry,
                         const Object& options, JsArray* warnings) {
     const auto tokens = libnoisemaker::lexTokens(source);
     const JsObject ast(libnoisemaker::parse(tokens, Value(options)));
-    const JsObject validated = libnoisemaker::validate(ast, registry);
+
+    const JsValue shadersPragmaVal = ast.value(JsText(u"shaders"));
+    JsText requestedShaders;
+    if (shadersPragmaVal.isObject()) {
+        requestedShaders = shadersPragmaVal.toObject().value(JsText(u"value")).toString();
+    } else if (shadersPragmaVal.isString()) {
+        requestedShaders = shadersPragmaVal.toString();
+    }
+
+    const Legacy1xEdition* legacyEdition = nullptr;
+    EffectRegistry overlaidRegistry;
+    const EffectRegistry* activeRegistry = &registry;
+    if (!requestedShaders.isEmpty()) {
+        const Value* storeOpt = options.find(u"legacy1xStore");
+        if (storeOpt && storeOpt->is_bool() && !storeOpt->as_bool()) {
+            JsObject err;
+            err.insert(JsText(u"code"), JsText(u"ERR_UNSUPPORTED_SHADERS_EDITION"));
+            err.insert(JsText(u"message"),
+                       JsText(u"ERR_UNSUPPORTED_SHADERS_EDITION: no legacy 1.x store available for 'shaders ")
+                           + requestedShaders + u"'");
+            JsArray errs;
+            errs.append(err);
+            throw CompilationError(JsText(u"ERR_UNSUPPORTED_SHADERS_EDITION"), JsArray(), errs);
+        }
+        legacyEdition = &getLegacy1xEdition(requestedShaders);
+        overlaidRegistry = buildLegacy1xRegistryWithUserOverlay(*legacyEdition, registry);
+        activeRegistry = &overlaidRegistry;
+    }
+
+    const JsObject validated = libnoisemaker::validate(ast, *activeRegistry);
 
     const JsArray diagnostics = validated.value(JsText(u"diagnostics")).toArray();
     JsArray validatorWarnings;
@@ -218,9 +248,14 @@ Object compileGraphJson(const JsString& source, const EffectRegistry& registry,
         if (severity == JsText(u"warning")) validatorWarnings.append(dv);
     }
 
-    ExpandResult expanded = libnoisemaker::expand(validated, registry, JsObject(Value(options)));
+    ExpandResult expanded = libnoisemaker::expand(validated, *activeRegistry, JsObject(Value(options)), legacyEdition);
     if (!expanded.errors.isEmpty()) {
-        throw CompilationError(JsText(u"ERR_EXPANSION_FAILED"), JsArray(), expanded.errors);
+        JsText errCode(u"ERR_EXPANSION_FAILED");
+        const JsValue firstCode = expanded.errors.at(0).toObject().value(JsText(u"code"));
+        if (firstCode.isString() && !firstCode.toString().isEmpty()) {
+            errCode = firstCode.toString();
+        }
+        throw CompilationError(errCode, JsArray(), expanded.errors);
     }
 
     JsVector<PassIO> passIOs;
@@ -245,6 +280,12 @@ Object compileGraphJson(const JsString& source, const EffectRegistry& registry,
 
     Object graph = normalizeGraph(id, JsText(source), expanded.renderSurface, expanded.passes, allocations,
                                   textures, expanded.programs, expanded.mediaSteps).raw().as_object();
+    if (!requestedShaders.isEmpty()) {
+        graph.set(u"shaders", Value(requestedShaders));
+    }
+    if (legacyEdition) {
+        graph.set(u"shadersEdition", Value(legacyEdition->edition));
+    }
     if (warnings) *warnings = std::move(validatorWarnings);
     return graph;
 }
