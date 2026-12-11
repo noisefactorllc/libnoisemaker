@@ -422,6 +422,7 @@ JsString format_lossless_number(double number) {
     if (std::isnan(number)) return utf8_to_js("0 / 0");
     if (number == std::numeric_limits<double>::infinity()) return utf8_to_js("1 / 0");
     if (number == -std::numeric_limits<double>::infinity()) return utf8_to_js("-1 / 0");
+    if (number == 0.0 && std::signbit(number)) return utf8_to_js("-0");
     std::string s = js_to_utf8(js_number_to_string(number));
     auto e = s.find_first_of("eE");
     if (e == std::string::npos) return utf8_to_js(s);
@@ -881,27 +882,8 @@ JsString format_array_expression(const Value& node) {
         return text(hex_color(channels, alpha ? 4 : 3, true));
     }
     if (type == u"Number") {
-        double number = jsv::to_number(value);
-        if (!std::isfinite(number)) return u"0";
-        if (std::trunc(number) != number) {
-            // Every finite double has at most 768 exact significant decimal
-            // digits (a 53-bit significand times at most 5^1074). Read the
-            // first discarded digit ourselves: JS toPrecision rounds ties
-            // away from zero, whereas the stream formatter rounds to even.
-            std::ostringstream exact;
-            exact.imbue(std::locale::classic());
-            exact.precision(767);
-            exact << std::scientific << std::abs(number);
-            const auto digits = exact.str();
-            auto mantissa = std::stoull(digits.substr(0, 1) + digits.substr(2, 9));
-            if (digits[11] >= '5') ++mantissa;
-            const int exponent = std::stoi(digits.substr(digits.find('e') + 1)) - 9;
-            std::istringstream parsed((std::signbit(number) ? "-" : "")
-                                     + std::to_string(mantissa) + "e" + std::to_string(exponent));
-            parsed.imbue(std::locale::classic());
-            parsed >> number;
-        }
-        return format_lossless_number(number);
+        // Shortest representation that reparses to the same number.
+        return format_lossless_number(jsv::to_number(value));
     }
     throw JsError(u"Error", u"unparse: no scene emitter for AST node type '" + type + u"'");
 }

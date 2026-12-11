@@ -74,5 +74,12 @@ int main() {
                 u"[#NaNNaNNaNNaN]");
     expect_text(R"({"type":"ArrayLiteral","elements":[{"type":"Color","value":[1,0,0,"x"]}]})",
                 u"[#ff0000NaN]");
+    expect_text(R"({"type":"Number","value":3.141592653589793})", u"3.141592653589793");
+    expect_text(R"({"type":"Number","value":0.1234567890123})", u"0.1234567890123");
+    expect_text(R"({"type":"ArrayLiteral","elements":[{"type":"Number","value":3.141592653589793},)"
+                R"({"type":"Number","value":0.1234567890123}]})",
+                u"[3.141592653589793, 0.1234567890123]");
+    expect_text(R"({"type":"Number","value":-0})", u"-0");
+    expect_text(R"({"type":"ArrayLiteral","elements":[{"type":"Number","value":-0}]})", u"[-0]");
     return 0;
 }

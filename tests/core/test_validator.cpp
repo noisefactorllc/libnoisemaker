@@ -567,9 +567,9 @@ int main() {
                                              .value(libnoisemaker::JsText(u"value")).toDouble() == 5.0,
               "else block: chain plan, then Return with a Number value");
         const libnoisemaker::JsObject second = plans.at(2).toObject();
-        check(second.value(libnoisemaker::JsText(u"cond")) == libnoisemaker::JsValue(false)
+        check(second.value(libnoisemaker::JsText(u"cond")) == libnoisemaker::JsValue(true)
                   && second.value(libnoisemaker::JsText(u"else")).toArray().isEmpty(),
-              "if (0 / 0): the clone turns NaN into null, so cond is false; no else -> []");
+              "if (0 / 0): the clone keeps NaN, and NaN !== 0 is true; empty then -> []");
         check(plans.at(3).toObject() == libnoisemaker::JsObject{{libnoisemaker::JsText(u"type"), libnoisemaker::JsText(u"Return")}},
               "bare return -> {type: Return}");
         const libnoisemaker::JsArray ds = diags(out);
@@ -1000,6 +1000,35 @@ int main() {
             libnoisemaker::JsText(u"search synth, classicNoisedeck\nlet b = -0\nnoise().colorLab(invert: b).write(o0)\nrender(o0)\n"));
         check(args(negZeroFilter, 0, 1).value(libnoisemaker::JsText(u"invert")).toBool(true) == false,
               "let-bound -0 evaluates to false on filter boolean param");
+    }
+
+    {
+        const libnoisemaker::JsObject negZero = validateSrc(libnoisemaker::JsText(
+            "search synth\nlet s = -0\nnoise(speed: s).write(o0)\nrender(o0)\n"));
+        const libnoisemaker::JsValue negSpeed =
+            args(negZero, 0, 0).value(libnoisemaker::JsText(u"speed")).toObject().value(libnoisemaker::JsText(u"value"));
+        check(negSpeed.toDouble() == 0.0 && std::signbit(negSpeed.toDouble()),
+              "let-bound -0 keeps its sign through substitution onto a numeric param");
+
+        const libnoisemaker::JsObject nan = validateSrc(libnoisemaker::JsText(
+            "search synth\nlet s = 0 / 0\nnoise(speed: s).write(o0)\nrender(o0)\n"));
+        const libnoisemaker::JsValue nanSpeed =
+            args(nan, 0, 0).value(libnoisemaker::JsText(u"speed")).toObject().value(libnoisemaker::JsText(u"value"));
+        check(std::isnan(nanSpeed.toDouble()) && anyDiagCode(nan, libnoisemaker::JsText(u"S002")),
+              "let-bound 0 / 0 stays NaN and reports S002");
+
+        const libnoisemaker::JsObject infin = validateSrc(libnoisemaker::JsText(
+            "search synth\nlet s = 1 / 0\nnoise(speed: s).write(o0)\nrender(o0)\n"));
+        const libnoisemaker::JsValue infSpeed =
+            args(infin, 0, 0).value(libnoisemaker::JsText(u"speed")).toObject().value(libnoisemaker::JsText(u"value"));
+        check(infSpeed.toDouble() == 100.0 && anyDiagCode(infin, libnoisemaker::JsText(u"S002")),
+              "let-bound 1 / 0 stays Infinity, clamps to max 100 and reports S002");
+
+        const libnoisemaker::JsObject condInf = validateSrc(libnoisemaker::JsText(
+            "search synth\nlet b = 1 / 0\nif (b) {\n  noise().write(o0)\n}\n"));
+        check(condInf.value(libnoisemaker::JsText(u"plans")).toArray().first().toObject()
+                  .value(libnoisemaker::JsText(u"cond")) == libnoisemaker::JsValue(true),
+              "a let-bound Infinity condition is true");
     }
 
     if (g_failures == 0) {

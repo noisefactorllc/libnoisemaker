@@ -185,8 +185,21 @@ bool isTruthy(const JsValue& v) {
 }
 
 JsValue cloneJson(const JsValue& value) {
-    if (!value.isObject() && !value.isArray()) return value;
-    return json::parse(json::stringify(value.raw()));
+    if (value.isArray()) {
+        Array out;
+        for (const JsValue& item : value.toArray()) out.push_back(cloneJson(item).raw());
+        return JsValue(Value(std::move(out)));
+    }
+    if (value.raw().is_object()) {
+        Object out;
+        const Object& source = value.raw().as_object();
+        for (const auto& key : source.keys()) {
+            const Value* item = source.find(key);
+            out.set(key, item ? cloneJson(JsValue(*item)).raw() : Value());
+        }
+        return JsValue(Value(std::move(out)));
+    }
+    return value;
 }
 
 Value completeAutomationAst(const Value& raw, bool clonedAncestor = false) {
@@ -204,7 +217,7 @@ Value completeAutomationAst(const Value& raw, bool clonedAncestor = false) {
     Object out;
     auto put = [&](const char16_t* key, bool optional) {
         if (const Value* value = source.find(key)) out.set(key, completeAutomationAst(*value, cloned));
-        else if (optional && !cloned) out.set(key, Value());
+        else if (optional) out.set(key, Value());
     };
     if (midi) {
         put(u"type", false); put(u"channel", true); put(u"mode", false);
@@ -688,18 +701,18 @@ JsValue Validator::substitute(const JsValue& nodeVal, const JsList& resolving) {
         // `_ast` copy, because the mutation happens on the shared node
         // object here, before compileAutomationDescriptor captures it as `_ast`).
         if (result.isObject()) {
-            JsObject r = result.toObject();
-            r.insert(JsText(u"_varRef"), node.value(JsText(u"name")));
-            result = r;
+            Object r = result.raw().as_object();
+            r.set(JsText(u"_varRef"), node.value(JsText(u"name")).raw());
+            result = JsValue(Value(std::move(r)));
         }
         return result;
     }
     if (automationFields().contains(t)) {
-        JsObject mapped = node;
+        Object mapped = node.raw().as_object();
         for (const JsText& field : automationFields().value(t)) {
-            if (node.contains(field)) mapped.insert(field, substitute(node.value(field), resolving));
+            if (const Value* current = mapped.find(field)) mapped.set(field, substitute(JsValue(*current), resolving).raw());
         }
-        return mapped;
+        return JsValue(Value(std::move(mapped)));
     }
     if (t == NodeKind::Chain) {
         JsArray mapped;
@@ -970,10 +983,8 @@ JsValue Validator::evalCondition(const JsValue& node) {
     const JsText t = nodeType(expr);
     const JsObject o = expr.toObject();
     if (t == NodeKind::Number) {
-        // evalExpr's clone is a JSON round trip, so NaN and Infinity read
-        // back as null, and toBoolean(null) is false.
         const JsValue v = o.value(JsText(u"value"));
-        if (v.isDouble()) return std::isfinite(v.toDouble()) && v.toDouble() != 0.0;
+        if (v.isDouble()) return v.toDouble() != 0.0;
         return isTruthy(v);
     }
     if (t == NodeKind::Boolean) return isTruthy(o.value(JsText(u"value")));

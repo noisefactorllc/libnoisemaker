@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -64,6 +65,18 @@ void restore_ast_sidecars(libnoisemaker::Value& isolated, const libnoisemaker::V
         if (!target->is_object()) throw std::invalid_argument("isolated AST sidecar target must be an object");
         for (const auto* key : {u"planIndex", u"position", u"subchainArgumentDiagnostics"})
             if (const auto* value = fields->as_object().find(key)) target->as_object().define_hidden(key, *value);
+        if (const auto* value = fields->as_object().find(u"value")) {
+            libnoisemaker::Value restored = *value;
+            const auto* tag = value->is_object() ? value->as_object().find(u"$js") : nullptr;
+            if (tag && tag->is_string()) {
+                const auto name = tag->as_string();
+                if (name == u"NaN") restored = libnoisemaker::Value(std::numeric_limits<double>::quiet_NaN());
+                else if (name == u"Infinity") restored = libnoisemaker::Value(std::numeric_limits<double>::infinity());
+                else if (name == u"-Infinity") restored = libnoisemaker::Value(-std::numeric_limits<double>::infinity());
+                else if (name == u"-0") restored = libnoisemaker::Value(-0.0);
+            }
+            target->as_object()[u"value"] = restored;
+        }
     }
 }
 

@@ -242,6 +242,9 @@ function astSidecars (value, path = [], out = []) {
     const descriptor = Object.getOwnPropertyDescriptor(value, key)
     if (descriptor && !descriptor.enumerable) fields[key] = descriptor.value
   }
+  if (value.type === 'Number' && typeof value.value === 'number' && !Number.isFinite(value.value)) {
+    fields.value = { $js: Number.isNaN(value.value) ? 'NaN' : value.value > 0 ? 'Infinity' : '-Infinity' }
+  }
   if (Object.keys(fields).length) out.push({ path, fields })
   if (Array.isArray(value)) {
     value.forEach((item, index) => astSidecars(item, [...path, index], out))
