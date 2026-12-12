@@ -74,8 +74,10 @@ golden.
 """
 
 import argparse
+import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -203,6 +205,8 @@ def discover(ids):
     cases = {}
     for sub in ("programs", "coverage", "portable", "timed", "curated"):
         for path in sorted((ROOT / "parity" / sub).glob("*.dsl")):
+            if path.stem in cases:
+                raise ValueError(f"duplicate case id: {path.stem}")
             cases[path.stem] = path
     if ids:
         unknown = [i for i in ids if i not in cases]
@@ -210,6 +214,126 @@ def discover(ids):
             sys.exit("unknown case ids: " + " ".join(unknown))
         cases = {i: cases[i] for i in ids}
     return cases
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def coverage_programs(reference):
+    """Stable inputs for effects whose original cases acquire a camera."""
+    programs = {}
+
+    def add(name, source, dsl, effects):
+        if not dsl or re.search(r"^camera\(", dsl, re.M):
+            raise ValueError(f"expected a camera-free program in {source}")
+        programs[name] = {"lane": "stable", "source": source, "input": dsl,
+                          "inputSha256": digest(dsl.encode()), "effects": effects}
+
+    points = ("attractor", "buddhabrot", "dla", "flock", "flow", "hydraulic", "lenia", "life", "physarum", "physical")
+    for effect in [*("points/" + name for name in points), "render/pointsEmit", "render/renderLit3d"]:
+        path = f"shaders/effects/{effect}/parity-case.json"
+        text = (reference / path).read_text()
+        case = json.loads(text)
+        if effect not in case["effects"]:
+            raise ValueError(f"{path} does not cover {effect}")
+        line = text[:text.index('"dsl"')].count("\n") + 1
+        effects = [effect.replace("/", ".")]
+        if effect == "render/pointsEmit":
+            effects.append("render.pointsRender")
+        add("authority-test-" + effect.split("/")[1], f"{path}:{line}", case["dsl"], effects)
+
+    path = "shaders/tests/test_heightmap_landscape.mjs"
+    text = (reference / path).read_text()
+    name = "authority-test-landscape"
+    add(name, path + ":15-24", text.split("const dsl = \x60")[1].split("\x60")[0],
+        ["synth3d.heightmap3d", "render.renderLandscape3d"])
+    surfaces = {}
+    for surface, key in [("o1", "height"), ("o2", "texel")]:
+        body = text.split(f"const {key} = {{")[1].split("}")[0]
+        width, height = map(int, re.search(r"width: (\d+), height: (\d+)", body).groups())
+        data = json.loads(re.search(r"data: (\[[^\]]+\])", body)[1])
+        if len(data) != width * height * 4:
+            raise ValueError(f"bad input size in {path}")
+        surfaces[surface] = {"width": width, "height": height, "data": data, "sha256": digest(bytes(data))}
+    programs[name]["surfaces"] = surfaces
+
+    path = "shaders/tests/test_w25_starters_render.mjs"
+    dsl = (reference / path).read_text().split("const meshBase = '")[1].split("'")[0].replace("\\n", "\n")
+    add("authority-test-meshRender", path + ":150", dsl, ["render.meshLoader", "render.meshRender"])
+    mesh = "share/meshes/cube.obj"
+    programs["authority-test-meshRender"]["mesh"] = {"source": mesh, "sha256": digest((reference / mesh).read_bytes())}
+
+    path = "shaders/tests/test_billboard_depth.mjs"
+    text = (reference / path).read_text().split("const independentSizes =")[1]
+    add("authority-test-billboard", path + ":204-209", text.split("await r.compile(\x60")[1].split("\x60")[0],
+        ["render.pointsBillboardRender"])
+    add("coverage-authored-heightGrid", "authored", """search synth, points, render
+testPattern(pattern: gradient).write(o1)
+testPattern(pattern: colorBars).write(o2)
+noise(seed: 1).pointsEmit(stateSize: x64)
+  .heightGrid(heightTex: read(o1), diffuseTex: read(o2), gridScale: 80, heightScale: 25)
+  .pointsBillboardRender(viewMode: perspective, pointSize: 2, density: 100).write(o0)
+render(o0)""", ["points.heightGrid", "render.pointsBillboardRender"])
+    return programs
+
+
+def route_cases(cases, extra, reference):
+    """Retain all original inputs, migration reports and checked refusals."""
+    manifest = OUT / "routes.json"
+    subprocess.run(["node", str(ROOT / "tools" / "fixture-routing.mjs"), str(manifest)],
+                   input=json.dumps({key: str(path) for key, path in cases.items()}), text=True, check=True)
+    records = json.loads(manifest.read_text())
+    if records.keys() != cases.keys():
+        raise ValueError("fixture routing changed the case set")
+    inputs = OUT / "inputs"
+    inputs.mkdir(exist_ok=True)
+    routed = {}
+    counts = {}
+    for key, path in cases.items():
+        record = records[key]
+        lane = record["lane"]
+        counts[lane] = counts.get(lane, 0) + 1
+        if record["originalSha256"] != hashlib.sha256(path.read_bytes()).hexdigest():
+            raise ValueError(f"{key}: original changed during migration")
+        if lane in ("excluded-experimental", "matched-refusal"):
+            print(f"[{lane}] {key}", file=sys.stderr)
+            continue
+        if lane not in ("stable", "legacy"):
+            raise ValueError(f"{key}: unknown lane {lane}")
+        target = inputs / path.name
+        target.write_bytes(record["input"].encode())
+        if record["inputSha256"] != hashlib.sha256(target.read_bytes()).hexdigest():
+            raise ValueError(f"{key}: migrated source changed")
+        sidecars = (".obj", ".midi.json", ".portable.json", ".glsl", ".wgsl")
+        for old in inputs.glob(key + ".*"):
+            if old.name.endswith(sidecars):
+                old.unlink()
+        for source in path.parent.glob(key + ".*"):
+            if source.name.endswith(sidecars):
+                (inputs / source.name).write_bytes(source.read_bytes())
+        routed[key] = target
+    for key, record in extra.items():
+        if key in records:
+            raise ValueError(f"duplicate witness {key}")
+        records[key] = record
+        target = inputs / (key + ".dsl")
+        target.write_bytes(record["input"].encode())
+        if "mesh" in record:
+            data = (reference / record["mesh"]["source"]).read_bytes()
+            if digest(data) != record["mesh"]["sha256"]:
+                raise ValueError(f"{key}: mesh changed")
+            target.with_suffix(".obj").write_bytes(data)
+        if "surfaces" in record:
+            target.with_suffix(".surfaces.json").write_text(json.dumps(record["surfaces"]))
+            for name, image in record["surfaces"].items():
+                size = image["width"], image["height"]
+                Image.frombytes("RGBA", size, bytes(image["data"])).save(inputs / f"{key}.{name}.png")
+        routed[key] = target
+    counts["supplemental"] = len(extra)
+    manifest.write_text(json.dumps(records) + "\n")
+    print("SWEEP-ROUTES " + json.dumps(counts, sort_keys=True), file=sys.stderr)
+    return routed, records
 
 
 def rel(path):
@@ -337,6 +461,12 @@ def render(cases, nm_render, mode, golden_dir, schedules):
             entry["dsl"] = str(path)
             if mode == "captured":
                 entry["hostTextures"] = host_textures(case_id, golden_dir)
+        surfaces = path.with_suffix(".surfaces.json")
+        if surfaces.exists():
+            textures = entry.setdefault("hostTextures", {})
+            for name in json.loads(surfaces.read_text()):
+                for role in ("read", "write"):
+                    textures[f"global_{name}_{role}"] = str(path.with_suffix(f".{name}.png"))
         if case_id in schedules:
             entry.update(schedules[case_id])
         manifest.append(entry)
@@ -444,13 +574,17 @@ def effect_evidence(rows, timed_effects):
     """({effect key: [informative exact/strict/near case ids of its own]},
     {effect key: [its informative cases]}) over the effect's coverage fixtures
     (<ns>_<func>, <ns>_<func>__*) and its timed cases."""
-    by_case = {r["program"]: r for r in rows}
+    by_case = {r["program"]: r for r in rows if r.get("lane", "stable") == "stable"}
     evidence = {}
     informative = {}
+    moved = {"filter.cellRefract", "filter.kaleido", "filter.refract", "mixer.coalesce", "mixer.composite"}
     for key, stem in catalog_effects().items():
+        if key in moved:
+            stem = "classicNoisedeck_" + key.split(".")[1]
         own = [c for c in by_case if c == stem or c.startswith(stem + "__")]
         own += [c for c, e in timed_effects.items() if e == key and c in by_case and not c.startswith("timed_osc_")]
-        informative[key] = sorted(c for c in own if by_case[c]["informative"])
+        own += [c for c in by_case if c.startswith(("authority-test-", "coverage-authored-"))]
+        informative[key] = sorted(c for c in set(own) if by_case[c]["informative"] and key in by_case[c]["effects"])
         evidence[key] = [c for c in informative[key] if by_case[c]["verdict"] in ("EXACT", "STRICT", "NEAR")]
     return evidence, informative
 
@@ -499,7 +633,13 @@ def main():
         sys.exit("NM_REFERENCE_ROOT is not set")
     nm_render = os.environ.get("NM_RENDER", str(ROOT / "build" / "nm-render"))
     OUT.mkdir(parents=True, exist_ok=True)
-    cases = discover(args.cases)
+    reference = Path(os.environ["NM_REFERENCE_ROOT"])
+    extra = coverage_programs(reference)
+    if args.cases:
+        extra = {k: v for k, v in extra.items() if k in args.cases}
+    ids = [name for name in args.cases if name not in extra]
+    originals = discover(ids) if ids or not args.cases else {}
+    cases, routes = route_cases(originals, extra, reference)
     golden_dir = Path(args.golden_dir).resolve() if args.golden_dir else OUT
     mode = "graph" if args.from_graph else ("captured" if args.captured_host_inputs else "native")
     timed_schedules, timed_effects = load_timed_manifest()
@@ -513,7 +653,7 @@ def main():
         mint_rc = mint(cases, args.chunk, schedules)
         if mint_rc:
             print(f"[sweep] the minter exited {mint_rc}", file=sys.stderr)
-    if not args.skip_render:
+    if cases and not args.skip_render:
         label = {"graph": "graph + captured host inputs", "captured": "dsl + captured host inputs",
                  "native": "dsl + native host inputs"}[mode]
         print(f"[sweep] rendering {len(cases)} candidates ({label})", file=sys.stderr)
@@ -523,6 +663,18 @@ def main():
     rows = grade(cases, golden_dir, schedules)
     for r in rows:
         r["bucket"] = bucket(r)
+        route = routes[r["program"]]
+        if r["program"] in extra and r["verdict"] != "MISSING":
+            route["referenceSha256"] = digest((golden_dir / (r["program"] + ".golden.png")).read_bytes())
+        for key in ("lane", "originalSha256", "inputSha256", "edition", "revision", "source", "referenceSha256"):
+            if key in route:
+                r[key] = route[key]
+        if r["lane"] == "stable" and r["verdict"] != "MISSING":
+            graph = json.loads((golden_dir / (r["program"] + ".graph.json")).read_text())
+            r["effects"] = sorted({p["effectKey"] for p in graph["passes"] if p.get("effectKey")})
+            if not set(route.get("effects", [])).issubset(r["effects"]):
+                raise ValueError(f"{r['program']}: missing expected effect in reference graph")
+    (OUT / "routes.json").write_text(json.dumps(routes) + "\n")
     full = not args.cases
     evidence, informative_cases = effect_evidence(rows, timed_effects) if full else ({}, {})
     missing_effects = sorted(k for k, v in evidence.items() if not v)

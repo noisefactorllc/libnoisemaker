@@ -1,16 +1,4 @@
-// Unit tests for libnoisemaker::parse (core/lang/parser.{h,cpp}).
-// Plain assert-style checks, no test framework dependency (matches
-// test_graph_load.cpp / test_lexer.cpp convention).
-//
-// Covers the T8 brief's named parser basics (chain, subchain,
-// named/positional exclusivity, vec/bracket literals) plus the other
-// hazards read out of shaders/src/lang/parser.js and empirically
-// cross-checked against the reference oracle (NM_REFERENCE_ROOT
-// tools/dump-ast.mjs) before being hard-coded -- see task report.
-//
-// RED (before parser.cpp has a real definition): this binary fails to
-// LINK ("undefined symbols: parseJson(...)"). GREEN: all checks below
-// print PASS and the process exits 0.
+// Parser ASTs and diagnostics for source text and caller-supplied tokens.
 
 #include "core/lang/ast.h"
 #include "core/lang/diagnostics.h"
@@ -59,6 +47,47 @@ bool numEq(double a, double b) {
 } // namespace
 
 int main() {
+    for (const Value& bad : {Value::null(), Value(Array{Value::null()})}) {
+        bool rejected = false;
+        try { (void)tokensFromValue(bad); }
+        catch (const DslSyntaxError& error) {
+            const auto diagnostic = JsonValue(error.diagnostic()).toObject();
+            rejected = diagnostic.value(LangString(u"code")).toString() == LangString(u"P001") &&
+                       diagnostic.value(LangString(u"message")).toString() ==
+                           LangString(bad.is_array() ? u"Invalid token at index 0" : u"Expected token array");
+        }
+        check(rejected, "malformed token lists report P001 before parsing");
+    }
+    for (const auto directive : {u"seed -1", u"seed 1\nseed 2"}) {
+        bool rejected = false;
+        try { (void)parseSrc(LangString(u"search synth\n") + directive + u"\nnoise().write(o0)"); }
+        catch (const DslSyntaxError& error) {
+            const auto diagnostic = JsonValue(error.diagnostic()).toObject();
+            rejected = diagnostic.value(LangString(u"code")).toString() == LangString(u"P011");
+        }
+        check(rejected, "invalid and repeated seed directives report P011");
+    }
+    {
+        const auto prog = parseSrc(LangString(
+            u"search synth, filter\nseed 3\npart edgePass {\n    .edge(amount: rand(1, 3))\n}\n"
+            u"noise().use(edgePass).use(edgePass)\nmaybe(1) {\n    .posterize(levels: randInt(3, 10))\n}\n.write(o0)"));
+        const auto part = prog.value(LangString(u"parts")).toArray().at(0).toObject();
+        const auto chain = prog.value(LangString(u"plans")).toArray().at(0).toObject().value(LangString(u"chain")).toArray();
+        check(prog.value(LangString(u"seed")).toObject().value(LangString(u"value")).toInt() == 3 &&
+              part.value(LangString(u"type")).toString() == LangString(u"PartDecl"),
+              "the program keeps its seed and part declaration");
+        const auto use = chain.at(1).toObject();
+        const auto maybe = chain.at(3).toObject();
+        check(use.value(LangString(u"type")).toString() == LangString(u"Use") &&
+              use.value(LangString(u"target")).toObject().value(LangString(u"name")).toString() == LangString(u"edgePass"),
+              "a use names the part before expansion");
+        const auto call = maybe.value(LangString(u"body")).toArray().at(0).toObject();
+        const auto levels = call.value(LangString(u"kwargs")).toObject().value(LangString(u"levels")).toObject();
+        check(maybe.value(LangString(u"type")).toString() == LangString(u"MaybeTail") &&
+              levels.value(LangString(u"type")).toString() == LangString(u"Random") &&
+              levels.value(LangString(u"fn")).toString() == LangString(u"randInt"),
+              "a conditional chain keeps the random call until validation");
+    }
     {
         const auto prog = parseSrc(LangString(
             u"search synth\nsolid( // color follows\ncolor: /* RGB */ [1, 0.5, 0, /* end */], // end of call\n).write(o0)\nrender(o0)\n"));
@@ -1110,6 +1139,8 @@ int main() {
             check(subchain.value(LangString(u"type")).toString() == LangString(u"Subchain"), "chain[1] is Subchain");
             check(subchain.value(LangString(u"name")).toString() == LangString(u"ok"), "subchain name is 'ok'");
             check(subchain.value(LangString(u"id")).isNull(), "subchain id is null");
+            check(!subchain.keys().contains(LangString(u"subchainArgumentDiagnostics")),
+                  "subchain argument diagnostics stay out of the public AST");
             const JsonArray diags = subchain.value(LangString(u"subchainArgumentDiagnostics")).toArray();
             check(diags.size() == 1, "subchain has 1 arg diagnostic");
             const JsonObject d0 = diags.at(0).toObject();
@@ -1257,12 +1288,13 @@ int main() {
               "native parse API returns a Value AST with one plan");
     }
     {
-        bool matched = false;
-        try { libnoisemaker::parse(libnoisemaker::lexTokens(u"search synth\nnoise(constructor)")); }
-        catch (const libnoisemaker::DslSyntaxError& err) {
-            matched = err.message() == u"Unexpected token function Object() { [native code] } at line 2 col 7";
-        }
-        check(matched, "inherited constructor token preserves JS SyntaxError text");
+        // A name that every JS object inherits is an identifier like any other.
+        const JsonObject ast = parseSrc(LangString(u"search synth\nnoise(constructor)"));
+        const JsonObject arg = ast.value(LangString(u"plans")).toArray().at(0).toObject()
+            .value(LangString(u"chain")).toArray().at(0).toObject().value(LangString(u"args")).toArray().at(0).toObject();
+        check(arg.value(LangString(u"type")).toString() == LangString(u"Ident")
+                  && arg.value(LangString(u"name")).toString() == LangString(u"constructor"),
+              "constructor parses as an identifier");
     }
     {
         const std::u16string big = u"1" + std::u16string(309, u'0');

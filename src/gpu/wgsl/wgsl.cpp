@@ -84,12 +84,15 @@ struct TypeSize {
     double align;
 };
 
-TypeSize computeWgslTypeSize(const JsString& typeExpr) {
+std::optional<JsString> extractStructBody(const JsString& clean, const JsString& name);
+TypeSize computeWgslStructLayout(const JsString& body, const JsString& source, std::set<JsString>& visiting);
+
+TypeSize computeWgslTypeSize(const JsString& typeExpr, const JsString& source, std::set<JsString>& visiting) {
     static const Regex arrayRe(u"^array\\s*<\\s*(.+?)\\s*,\\s*(\\d+)\\s*>$");
     if (auto m = arrayRe.exec(typeExpr)) {
-        const TypeSize elem = computeWgslTypeSize(m->str(typeExpr, 1));
+        const TypeSize elem = computeWgslTypeSize(m->str(typeExpr, 1), source, visiting);
         const double count = parse_digits(m->str(typeExpr, 2));
-        const double stride = std::max(elem.size, 16.0);
+        const double stride = elem.size > 0 ? js_ceil_div_mul(elem.size, 16) : 16;
         return {stride * count, std::max(elem.align, 16.0)};
     }
     static const Regex spaces(u"\\s+", u"g");
@@ -105,12 +108,20 @@ TypeSize computeWgslTypeSize(const JsString& typeExpr) {
         {u"mat3x3<f32>", {48, 16}}, {u"mat3x3f", {48, 16}}, {u"mat4x4<f32>", {64, 16}}, {u"mat4x4f", {64, 16}},
     };
     const auto it = sizes.find(t);
-    return it == sizes.end() ? TypeSize{0, 4} : it->second;
+    if (it != sizes.end()) return it->second;
+    static const Regex identifier(u"^[A-Za-z_]\\w*$");
+    if (identifier.test(t) && !visiting.contains(t)) {
+        if (const auto body = extractStructBody(source, t)) {
+            visiting.insert(t);
+            const auto nested = computeWgslStructLayout(*body, source, visiting);
+            visiting.erase(t);
+            if (nested.size > 0) return {js_ceil_div_mul(nested.size, 16), std::max(nested.align, 16.0)};
+        }
+    }
+    return {0, 4};
 }
 
-double computeWgslStructSize(const JsString& body) {
-    static const Regex lineComments(u"\\/\\/[^\\n]*", u"g");
-    const JsString cleaned = jsre::replace_all(lineComments, body, u"");
+TypeSize computeWgslStructLayout(const JsString& cleaned, const JsString& source, std::set<JsString>& visiting) {
     std::vector<JsString> fields;
     int depth = 0;
     size_t start = 0;
@@ -132,13 +143,13 @@ double computeWgslStructSize(const JsString& body) {
     for (const JsString& field : fields) {
         const size_t colon = field.find(u':');
         if (colon == JsString::npos) continue;
-        const TypeSize ts = computeWgslTypeSize(trim(field.substr(colon + 1)));
+        const TypeSize ts = computeWgslTypeSize(trim(field.substr(colon + 1)), source, visiting);
         if (ts.size == 0) continue;
         offset = js_ceil_div_mul(offset, ts.align);
         offset += ts.size;
         if (ts.align > maxAlign) maxAlign = ts.align;
     }
-    return js_ceil_div_mul(offset, maxAlign);
+    return {js_ceil_div_mul(offset, maxAlign), maxAlign};
 }
 
 struct TypeInfo {
@@ -160,6 +171,7 @@ TypeInfo getWgslTypeInfo(const JsString& type) {
         {u"vec2u", {8, 8, u"uint", 2}}, {u"vec2<u32>", {8, 8, u"uint", 2}},
         {u"vec3u", {12, 16, u"uint", 3}}, {u"vec3<u32>", {12, 16, u"uint", 3}},
         {u"vec4u", {16, 16, u"uint", 4}}, {u"vec4<u32>", {16, 16, u"uint", 4}},
+        {u"mat4x4f", {64, 16, u"float", 16}}, {u"mat4x4<f32>", {64, 16, u"float", 16}},
     };
     const auto it = types.find(lower(type));
     return it == types.end() ? TypeInfo{4, 4, u"float", 1} : it->second;
@@ -170,11 +182,12 @@ std::optional<std::pair<std::vector<ByteField>, double>> parseWgslStructByteLayo
     const Regex structRe(u"struct\\s+(\\w*(?:Params|Uniforms|Config|Settings))\\s*\\{([^}]+)\\}", u"gi");
     const auto structMatch = structRe.exec(source);
     if (!structMatch) return std::nullopt;
-    const JsString structBody = structMatch->str(source, 2);
+    const JsString annotated = structMatch->str(source, 2);
+    static const Regex namedComment(u"\\/\\/\\s*\\(\\s*\\w+(?:\\s*,\\s*\\w+)+\\s*\\)");
+    if (namedComment.test(annotated)) return std::nullopt;
+    const JsString structBody = stripComments(annotated);
     static const Regex arrayField(u"\\barray\\s*<");
     if (arrayField.test(structBody)) return std::nullopt;
-    static const Regex namedComment(u"\\/\\/\\s*\\(\\s*\\w+(?:\\s*,\\s*\\w+)+\\s*\\)");
-    if (namedComment.test(structBody)) return std::nullopt;
 
     const JsString structName = structMatch->str(source, 1);
     const Regex bindingRe(u"var<uniform>\\s+(\\w+)\\s*:\\s*" + structName + u"\\s*;");
@@ -183,7 +196,7 @@ std::optional<std::pair<std::vector<ByteField>, double>> parseWgslStructByteLayo
     const JsString uniformVarName = bindingMatch->str(source, 1);
 
     const Regex fieldRe(u"(\\w+)\\s*:\\s*(f32|i32|u32|vec2f|vec3f|vec4f|vec2<f32>|vec3<f32>|vec4<f32>|vec2i|vec3i|vec4i|"
-                        u"vec2<i32>|vec3<i32>|vec4<i32>|vec2u|vec3u|vec4u|vec2<u32>|vec3<u32>|vec4<u32>)",
+                        u"vec2<i32>|vec3<i32>|vec4<i32>|vec2u|vec3u|vec4u|vec2<u32>|vec3<u32>|vec4<u32>|mat4x4f|mat4x4<f32>)",
                         u"gi");
     std::vector<ByteField> layout;
     double offset = 0;
@@ -325,35 +338,77 @@ JsString stripComments(const JsString& source) {
     return stripped;
 }
 
+namespace {
+struct Entry {
+    JsString stage;
+    JsString name;
+    size_t afterName;
+};
+
+size_t skipSpace(const JsString& source, size_t pos) {
+    while (pos < source.size() && is_js_space(source[pos])) ++pos;
+    return pos;
+}
+
+size_t skipParens(const JsString& source, size_t pos) {
+    if (pos >= source.size() || source[pos] != u'(') return JsString::npos;
+    size_t depth = 1;
+    while (++pos < source.size()) {
+        if (source[pos] == u'(') ++depth;
+        else if (source[pos] == u')' && --depth == 0) return pos + 1;
+    }
+    return JsString::npos;
+}
+
+std::vector<Entry> scanEntries(const JsString& clean) {
+    static const Regex stage(u"@(vertex|fragment|compute)\\b", u"g");
+    const auto word = [](char16_t c) {
+        return (u'A' <= c && c <= u'Z') || (u'a' <= c && c <= u'z') || (u'0' <= c && c <= u'9') || c == u'_';
+    };
+    std::vector<Entry> entries;
+    size_t next = 0;
+    while (const auto match = stage.exec(clean, next)) {
+        next = match->end();
+        size_t pos = skipSpace(clean, next);
+        while (pos < clean.size() && clean[pos] == u'@') {
+            const size_t start = ++pos;
+            while (pos < clean.size() && word(clean[pos])) ++pos;
+            if (start == pos) {
+                pos = JsString::npos;
+                break;
+            }
+            pos = skipSpace(clean, pos);
+            if (pos < clean.size() && clean[pos] == u'(') pos = skipSpace(clean, skipParens(clean, pos));
+        }
+        if (pos >= clean.size() || clean.compare(pos, 2, u"fn") != 0 ||
+            pos + 2 >= clean.size() || !is_js_space(clean[pos + 2])) continue;
+        const size_t start = skipSpace(clean, pos + 2);
+        pos = start;
+        while (pos < clean.size() && word(clean[pos])) ++pos;
+        if (pos == start) continue;
+        entries.push_back({match->str(clean, 1), clean.substr(start, pos - start), pos});
+        next = pos;
+    }
+    return entries;
+}
+}  // namespace
+
 EntryPoints detectEntryPoints(const JsString& source) {
-    static const Regex vertexRe(u"@vertex\\s*\\n?\\s*fn\\s+(\\w+)");
-    static const Regex fragmentRe(u"@fragment\\s*\\n?\\s*fn\\s+(\\w+)");
-    static const Regex computeRe(u"@compute[^f]*fn\\s+(\\w+)");
     EntryPoints result;
-    if (auto m = vertexRe.exec(source)) result.vertex = m->str(source, 1);
-    if (auto m = fragmentRe.exec(source)) result.fragment = m->str(source, 1);
-    if (auto m = computeRe.exec(source)) result.compute = m->str(source, 1);
+    for (const auto& entry : scanEntries(stripComments(source))) {
+        if (entry.stage == u"vertex" && !result.vertex) result.vertex = entry.name;
+        if (entry.stage == u"fragment" && !result.fragment) result.fragment = entry.name;
+        if (entry.stage == u"compute" && !result.compute) result.compute = entry.name;
+    }
     return result;
 }
 
 std::vector<JsString> computeEntryPoints(const JsString& source) {
-    static const Regex computeRe(u"@compute[^f]*fn\\s+(\\w+)", u"g");
     std::vector<JsString> out;
-    for (const Match& m : jsre::match_all(computeRe, source)) out.push_back(m.str(source, 1));
+    for (const auto& entry : scanEntries(stripComments(source))) {
+        if (entry.stage == u"compute") out.push_back(entry.name);
+    }
     return out;
-}
-
-bool hasComputeEntry(const JsString& source) {
-    static const Regex re(u"@compute\\s");
-    return re.test(source);
-}
-bool hasFragmentEntry(const JsString& source) {
-    static const Regex re(u"@fragment\\s");
-    return re.test(source);
-}
-bool hasVertexEntry(const JsString& source) {
-    static const Regex re(u"@vertex\\s");
-    return re.test(source);
 }
 
 std::vector<Binding> parseShaderBindings(const JsString& source) {
@@ -414,13 +469,8 @@ OrderedMap<JsString, std::vector<double>> parseEntryPointBindings(const JsString
     while (auto functionMatch = functionRe.exec(source, lastIndex)) {
         lastIndex = functionMatch->end();
         const size_t parametersStart = lastIndex;
-        size_t parametersEnd = parametersStart;
-        int parentheses = 1;
-        for (; parametersEnd < source.size() && parentheses > 0; ++parametersEnd) {
-            if (source[parametersEnd] == u'(') ++parentheses;
-            else if (source[parametersEnd] == u')') --parentheses;
-        }
-        if (parentheses != 0) continue;
+        const size_t parametersEnd = skipParens(source, parametersStart - 1);
+        if (parametersEnd == JsString::npos) continue;
         NameSet parameters;
         const JsString parameterSource = source.substr(parametersStart, parametersEnd - 1 - parametersStart);
         for (const Match& p : jsre::match_all(parameterRe, parameterSource)) parameters.add(p.str(parameterSource, 1));
@@ -532,12 +582,12 @@ OrderedMap<JsString, std::vector<double>> parseEntryPointBindings(const JsString
     };
 
     OrderedMap<JsString, std::vector<double>> entryPointBindings;
-    static const Regex entryRe(u"@(?:compute|vertex|fragment)[^f]*fn\\s+(\\w+)\\s*\\([^)]*\\)[^{]*\\{", u"g");
-    size_t entryIndex = 0;
-    while (auto m = entryRe.exec(source, entryIndex)) {
-        entryIndex = m->end();
-        const JsString entryPoint = m->str(source, 1);
-        const size_t startIdx = m->end();
+    for (const auto& entry : scanEntries(source)) {
+        const JsString& entryPoint = entry.name;
+        const size_t end = skipParens(source, skipSpace(source, entry.afterName));
+        const size_t open = source.find(u'{', end);
+        if (open == JsString::npos) continue;
+        const size_t startIdx = open + 1;
         int braceCount = 1;
         size_t endIdx = startIdx;
         for (size_t i = startIdx; i < source.size() && braceCount > 0; ++i) {
@@ -593,15 +643,13 @@ std::optional<JsString> extractStructBody(const JsString& clean, const JsString&
 size_t countFragmentOutputs(const JsString& source, const JsString& entryPoint) {
     if (entryPoint.empty()) return 1;
     const auto clean = stripComments(source);
-    const Regex declaration(u"@fragment\\s*fn\\s+" + entryPoint + u"\\s*\\(");
-    const auto match = declaration.exec(clean);
-    if (!match) return 1;
-    auto end = match->end();
-    size_t depth = 1;
-    for (; end < clean.size() && depth > 0; ++end) {
-        if (clean[end] == u'(') ++depth;
-        else if (clean[end] == u')') --depth;
-    }
+    const auto entries = scanEntries(clean);
+    const auto entry = std::find_if(entries.begin(), entries.end(), [&](const auto& e) {
+        return e.stage == u"fragment" && e.name == entryPoint;
+    });
+    if (entry == entries.end()) return 1;
+    const size_t end = skipParens(clean, skipSpace(clean, entry->afterName));
+    if (end == JsString::npos) return 1;
     const auto bodyStart = clean.find(u'{', end);
     if (bodyStart == JsString::npos) return 1;
     const auto result = clean.substr(end, bodyStart - end);
@@ -616,13 +664,15 @@ size_t countFragmentOutputs(const JsString& source, const JsString& entryPoint) 
 }
 
 double parseDeclaredUniformBufferSize(const JsString& source) {
-    static const Regex bindingRe(u"var<uniform>\\s+\\w+\\s*:\\s*(\\w+)\\s*;", u"g");
+    static const Regex bindingRe(u"\\bvar\\s*<\\s*uniform\\s*>\\s+\\w+\\s*:\\s*(\\w+)\\s*;", u"g");
     const auto clean = stripComments(source);
     double largestSize = 0;
-    for (const Match& m : jsre::match_all(bindingRe, source)) {
-        const auto body = extractStructBody(clean, m.str(source, 1));
+    for (const Match& m : jsre::match_all(bindingRe, clean)) {
+        const auto name = m.str(clean, 1);
+        const auto body = extractStructBody(clean, name);
         if (!body) continue;
-        const double size = computeWgslStructSize(*body);
+        std::set<JsString> visiting{name};
+        const double size = computeWgslStructLayout(*body, clean, visiting).size;
         if (size > largestSize) largestSize = size;
     }
     return largestSize;
@@ -992,6 +1042,47 @@ std::string digestIncludes(const JsString& source, const JsString& stagePath, co
     return sha.hexDigest();
 }
 
+namespace {
+// Module directives precede all declarations, including injected constants.
+// Comment stripping preserves indices and hides semicolons inside comments.
+size_t directiveEnd(const JsString& source) {
+    const auto clean = stripComments(source);
+    static const Regex directive(u"(?:enable|requires|diagnostic)\\b", u"g");
+    size_t end = 0;
+    for (;;) {
+        const size_t start = clean.find_first_not_of(u" \t\r\n\f\v", end);
+        if (start == JsString::npos) break;
+        const auto match = directive.exec(clean, start);
+        if (!match || match->index() != start) break;
+        const size_t semi = clean.find(u';', match->end());
+        if (semi == JsString::npos) break;
+        end = semi + 1;
+        // Keep trailing single-line comments together with the directive.
+        size_t pos = end;
+        while (pos < source.size()) {
+            pos = source.find_first_not_of(u" \t\f\v", pos);
+            if (pos == JsString::npos) break;
+            if (source.compare(pos, 2, u"//") == 0) {
+                pos = source.find_first_of(u"\r\n", pos + 2);
+                break;
+            }
+            if (source.compare(pos, 2, u"/*") != 0) break;
+            size_t depth = 1;
+            pos += 2;
+            while (depth && pos < source.size() && source[pos] != u'\n') {
+                if (source.compare(pos, 2, u"/*") == 0) { ++depth; pos += 2; }
+                else if (source.compare(pos, 2, u"*/") == 0) { --depth; pos += 2; }
+                else ++pos;
+            }
+            if (depth) { pos = JsString::npos; break; }
+        }
+        if (pos < source.size() && source[pos] == u'\r') ++pos;
+        if (pos < source.size() && source[pos] == u'\n') end = pos + 1;
+    }
+    return end;
+}
+}  // namespace
+
 JsString injectDefines(const JsString& source, const Value& defines) {
     if (!jsv::truthy(defines)) return source;
     const auto entries = jsv::entries(defines);
@@ -1008,7 +1099,10 @@ JsString injectDefines(const JsString& source, const Value& defines) {
             injected += u"const " + key + u" = " + jsv::to_string(value) + u";\n";
         }
     }
-    return injected + source;
+    const size_t offset = directiveEnd(source);
+    if (!offset) return injected + source;
+    const JsString separator = source[offset - 1] == u'\n' ? u"" : u"\n";
+    return source.substr(0, offset) + separator + injected + source.substr(offset);
 }
 
 Value toValue(const EntryPoints& e) {

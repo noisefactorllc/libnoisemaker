@@ -6,6 +6,8 @@
 // Math.min of two numbers return NaN when either is NaN and order +0 above
 // -0. Math.pow gives NaN for a NaN exponent and for 1 or -1 to an infinite
 // power, where C's pow gives 1; it equals V8's when the result is exact.
+// Math.hypot scales by the largest magnitude and sums with compensation, as
+// V8 does.
 //
 // Math.sin, Math.cos and Math.log are correctly rounded, as Chromium's V8
 // returns them; the platform libm need not be (Apple's differs in about 3%
@@ -27,5 +29,6 @@ double pow(double base, double exponent);
 double sin(double x);
 double cos(double x);
 double log(double x);
+double hypot(double x, double y, double z);
 
 }  // namespace libnoisemaker::js

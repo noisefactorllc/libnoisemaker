@@ -18,6 +18,7 @@
 // not throw.
 //
 //   NM_REFERENCE_ROOT=<checkout> NM_DSL=<nm-dump> node parity/check_pipeline.mjs [--verbose]
+import { devicePrograms } from '../tools/fixture-routing.mjs'
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -53,16 +54,13 @@ const plain = value => JSON.parse(JSON.stringify(value, (_key, member) => member
 const programsDir = join(ROOT, 'parity/programs')
 const sizes = [[256, 256], [320, 180], [97, 61], [1024, 768]]
 const graphs = []
-const uncompiled = []
 // The graph's Maps travel as objects, whose array-index keys would reorder:
 // the port assumes texture ids are never array indices, and this checks it.
 const indexKeyed = []
 const isIndex = key => /^(0|[1-9][0-9]*)$/.test(key) && Number(key) < 2 ** 32 - 1
-for (const file of readdirSync(programsDir).filter(f => f.endsWith('.dsl')).sort()) {
-  let compiled
-  try { compiled = mod.compileGraph(readFileSync(join(programsDir, file), 'utf8')) } catch { uncompiled.push(file); continue }
+for await (const { file, source, renderer, graph: compiled } of devicePrograms(mod, programsDir)) {
   if ([...(compiled.textures?.keys() ?? []), ...(compiled.allocations?.keys() ?? [])].some(isIndex)) indexKeyed.push(file)
-  graphs.push({ file, graph: plain(compiled) })
+  graphs.push({ file, source, renderer, graph: plain(compiled) })
 }
 // The page's parameter path: each corpus program's step values from the
 // reference ProgramState's getAllStepValues after fromDsl (the page's UI
@@ -75,21 +73,39 @@ const { ProgramState } = await import(pathToFileURL(join(process.env.NM_REFERENC
 const encodeNumbers = value => JSON.parse(JSON.stringify(value, (_key, member) =>
   typeof member === 'number' && (!Number.isFinite(member) || Object.is(member, -0)) ? { $number: String(member === 0 ? '-0' : member) } : member))
 let stepValueGraphs = 0
-graphs.forEach(({ file, graph }) => {
-  const programState = new ProgramState({ renderer: null })
-  try {
-    programState.fromDsl(readFileSync(join(programsDir, file), 'utf8'))
-  } catch {
-    return
-  }
+graphs.forEach(({ file, graph, source, renderer }) => {
+  const programState = new ProgramState({ renderer })
+  programState.fromDsl(source)
   stepValueGraphs++
+  // JSON drops closures. Recompile those inputs on both sides, including
+  // their step values, so each render observes the authored expression.
+  const values = programState.getAllStepValues()
+  const live = Object.values(values).some(step => Object.values(step).some(v => typeof v?.fn === 'function'))
   sequence(`corpus-step-values/${file}`, [
-    { op: 'create', graph, options: {} },
+    { op: 'create', ...(live ? { source } : { graph }), options: {} },
     { op: 'init', width: 128, height: 96 },
-    { op: 'applyStepParameterValues', values: encodeNumbers(programState.getAllStepValues()) },
+    { op: 'applyStepParameterValues', ...(live ? { source } : { values: encodeNumbers(values) }) },
     { op: 'render', time: 0.3 }
   ], true)
 })
+
+// Exercise call seeds, ties, the exact transport boundary and scoped texture sizes.
+for (const expression of ['frame', '() => frame + 0.5', 'seed', '() => seed + 1', '() => 16777216']) {
+  const source = `search synth, filter\nseed 5\nsolid().seamless(repeat: ${expression}).write(o0)\nrender(o0)`
+  sequence('synthetic/integer/' + expression, [
+    { op: 'create', source }, { op: 'init', width: 128, height: 96 },
+    { op: 'applyStepParameterValues', source },
+    ...[0, 0.1, 0.2, 0.3].map(time => ({ op: 'render', time }))
+  ], true)
+}
+{
+  const source = readFileSync(join(process.env.NM_REFERENCE_ROOT,
+    'shaders/tests/fixtures/camera/framing-corpus/98aa54a00f8e7aba.dsl'), 'utf8')
+  sequence('synthetic/integer/scoped-size', [
+    { op: 'create', source }, { op: 'init', width: 128, height: 96 },
+    { op: 'applyStepParameterValues', source }, { op: 'render', time: 0 }
+  ], true)
+}
 
 // Paths the corpus values do not reach: an automation value leaves the
 // pass's own value, a parameter whose uniform the pass lacks reaches it only
@@ -209,6 +225,26 @@ const graph = (passes, textures = {}, extra = {}) => ({
 })
 const screen = (extra = {}) => ({ width: 'screen', height: 'screen', format: 'rgba16f', ...extra })
 
+// A feedback pass advances on grid ticks. Its consumer draws on every render,
+// including a pause, a catch-up, a discontinuity and a wrap.
+sequence('synthetic/simulation-clock', [
+  { op: 'create', graph: graph([
+    { inputs: { tex: 'global_fb' }, outputs: { color: 'global_fb' } },
+    { inputs: { tex: 'global_fb' }, outputs: { color: 'global_o0' } }
+  ]) },
+  { op: 'init', width: 32, height: 32 },
+  ...[0.25, 0.25, 0.25 + 1 / 600, 0.25 + 4 / 600, 0.95, 0.999, 0, 0].map(time => ({ op: 'render', time })),
+  { op: 'markEdit' }, { op: 'render', time: 0 },
+  { op: 'setLoopRunning', running: true },
+  { op: 'markEdit' }, { op: 'render', time: 0 },
+  { op: 'setLoopRunning', running: false },
+  { op: 'setLoopDuration', seconds: 0.1 },
+  { op: 'render', time: 0.5 }, { op: 'render', time: 5 / 6 },
+  { op: 'syncTime', time: 0 }, { op: 'render', time: 0 },
+  { op: 'resetSimulation', time: 0 }, { op: 'render', time: 0 },
+  { op: 'resize', width: 16, height: 16 }, { op: 'render', time: 0 }
+], true)
+
 const surfaces = graph([
   {
     inputs: { inputTex: 'global_fb', meshPositions: 'global_mesh0_positions', notes: 'midiNoteGrid', plain: 'node_6_fixed' },
@@ -228,7 +264,7 @@ const surfaces = graph([
   global_state: { width: 64, height: 64, format: 'rgba32f' },
   global_half: { width: '50%', height: 32 },
   global_vol1: { width: { param: 'volumeSize', default: 64 }, height: { param: 'volumeSize', power: 2, default: 4096 }, format: 'rgba16f' },
-  global_fb: screen({ mipmaps: true, persistent: true }),
+  global_fb: screen({ persistent: true }),
   node_1_acc: { width: '50%', height: '50%', format: 'rgba16f', persistent: true, usage: ['render', 'sample', 'copySrc', 'copyDst'] },
   node_2_mip: { width: 'screen', height: { scale: 0.5, clamp: { min: 16, max: 100 } }, format: 'rgba8', mipmaps: true },
   node_3_vol: {
@@ -243,6 +279,14 @@ const surfaces = graph([
   node_9_slab: { width: 'screen', height: 4, depth: '50%', is3D: true, format: 'rgba8' },
   globalCamel: screen()
 })
+// Mips regenerate at draw time. The reference rejects feedback that samples
+// them at step time. Keep this rejection separate from the resize checks.
+const mipFeedback = structuredClone(surfaces)
+mipFeedback.textures.global_fb.mipmaps = true
+sequence('synthetic/mip-feedback', [
+  { op: 'create', graph: mipFeedback },
+  { op: 'init', width: 64, height: 48 }
+])
 sequence('synthetic/surfaces', [
   { op: 'create', graph: surfaces },
   { op: 'init', width: 64, height: 48 },
@@ -327,6 +371,20 @@ sequence('synthetic/pooling', [
   { op: 'recompile', graph: graph(pooledPasses, pooledTextures) },
   { op: 'recompile', graph: pooled }
 ], true)
+// A storage writer and an ordinary render target can only share compatible usage.
+{
+  const plan = { allocations: { a: 'pair', b: 'pair' } }
+  const passes = [{ storageTextures: { output: 'a' } }, { outputs: { color: 'b' } }]
+  const a = screen({ usage: ['sample', 'storage', 'render'] })
+  const b = screen({ usage: ['storage', 'render', 'sample', 'sample'] })
+  sequence('synthetic/storage-pooling', [
+    { op: 'create', graph: graph(passes, { a: screen(), b: screen() }, plan), options: { texturePooling: true } },
+    { op: 'init', width: 40, height: 20 },
+    { op: 'recompile', graph: graph(passes, { a, b: screen() }, plan) },
+    { op: 'recompile', graph: graph(passes, { a, b }, plan) },
+    { op: 'recompile', graph: graph([passes[0], { ...passes[1], conditions: { skipIf: [] } }], { a, b }, plan) }
+  ], true)
+}
 // A throw while a recompiled graph is in place keeps the previous plan.
 sequence('synthetic/pooling-throw', [
   { op: 'create', graph: pooled, options: { texturePooling: true } },
@@ -411,6 +469,35 @@ const storeProgram = {
     '@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) id: vec3<u32>) { textureStore(out, vec2<i32>(id.xy), vec4<f32>(1.0)); }\n'
 }
 const programs = { p: program, auto: automationProgram, globals: globalsProgram, media: mediaProgram, store: storeProgram }
+// A held producer, a conditional state write, and a draw-only consumer.
+// Check uniform bytes at both step time and render time.
+sequence('synthetic/step-uniforms', [
+  { op: 'create', graph: graph([
+    { program: 'globals', outputs: { color: 'global_o1' } },
+    { program: 'globals', inputs: { prev: 'global_fb', src: 'global_o1' }, outputs: { color: 'global_fb' },
+      conditions: { skipIf: [{ uniform: 'frame', equals: 1 }] } },
+    { program: 'globals', inputs: { src: 'global_o1' }, outputs: { color: 'global_o0' } }
+  ], { global_fb: screen({ persistent: true }) }, { programs }) },
+  { op: 'init', width: 32, height: 32 },
+  ...[0, 1 / 600, 4.5 / 600, 4.5 / 600].map(time => ({ op: 'render', time })),
+  { op: 'resize', width: 40, height: 40 },
+  { op: 'render', time: 4.5 / 600 },
+  { op: 'resetSimulation' },
+  { op: 'render', time: 4.5 / 600 }
+], true)
+const rotation = structProgram([['rotation', 'vec3<f32>']])
+for (const shaders of [undefined, '1']) {
+  sequence(`synthetic/bound-vector-${shaders ?? 'current'}`, [
+    { op: 'create', graph: graph([
+      { program: 'rotate', effectNamespace: 'render', effectFunc: 'pointsRender',
+        outputs: { color: 'global_o0' }, uniforms: { rotation: [90, osc(0), 0] },
+        uniformSpecs: { rotation: { type: 'vec3', min: [-90, -180, 0], max: [90, 180, 1] } } }
+    ], {}, { shaders, programs: { rotate: rotation } }) },
+    { op: 'init', width: 32, height: 32 },
+    { op: 'setUniform', name: 'rotation', value: [0, 0, 0] },
+    { op: 'render', time: 0.125 }, { op: 'render', time: 0.5 }
+  ], true)
+}
 const automation = graph([
   { program: 'auto', outputs: { color: 'global_o0' }, uniforms: automationUniforms, uniformSpecs: automationSpecs },
   { program: 'globals', outputs: { color: 'global_o1' }, uniforms: { amount: 0.25 } },
@@ -432,7 +519,7 @@ sequence('synthetic/automation', [
 const frame = graph([
   { outputs: { color: 'global_o1' }, conditions: { skipIf: [{ uniform: 'flag', equals: 1 }] }, uniforms: { flag: 1 } },
   { outputs: { color: 'global_o2' }, conditions: { skipIf: [{ uniform: 'flag', equals: 1 }] }, uniforms: { flag: 0 } },
-  { outputs: { color: 'global_o3' }, conditions: { runIf: [{ uniform: 'frame', equals: 1 }] } },
+  { outputs: { color: 'global_o3' }, conditions: { runIf: [null, { uniform: 'frame', equals: 1 }] } },
   { outputs: { color: 'global_o4' }, conditions: { runIf: [{ uniform: 'mode', equals: 'a' }, { uniform: 'other', equals: 2 }] }, uniforms: { mode: 'a', other: osc(2) } },
   { outputs: { color: 'global_o5' }, conditions: { skipIf: [{ uniform: 'osc', equals: 0 }] }, uniforms: { osc: osc(4) } },
   { outputs: { color: 'global_o5' }, conditions: 1 },
@@ -874,8 +961,7 @@ for (const op of ops) {
     err(`  ${op.key}: ${detail}`)
   }
 }
-for (const file of uncompiled) err(`  corpus/${file}: the reference does not compile it`)
 for (const file of indexKeyed) err(`  corpus/${file}: a texture or allocation id is an array index`)
-total += uncompiled.length + indexKeyed.length
+total += indexKeyed.length
 out(`Pipeline: ${matched}/${total} ops match, ${calls} device calls (${sequences} sequences: ${graphs.length} corpus graphs set up, pooled, rendered and reparameterized, ${stepValueGraphs} given their step values, ${automated.length} graphs with automation, ${sequences - 4 * graphs.length - stepValueGraphs - automated.length} synthetic)`)
 process.exitCode = matched === total ? 0 : 1

@@ -2,6 +2,62 @@
  "note": "WGSL sources that reach branches of the reference backend's analysis the catalog shaders do not; parity/check_wgsl.mjs runs them on both sides.",
  "cases": [
   {
+   "id": "defines-after-trivia-and-directives",
+   "source": "// header\nenable f16; /* trailing */\nrequires /* outer ; /* ; */ */ packed_4x8_integer_dot_product; // ok\r\ndiagnostic(off, derivative_uniformity);\n@fragment fn main() -> @location(0) vec4f { return vec4f(C); }\n",
+   "defines": {
+    "C": 1
+   }
+  },
+  {
+   "id": "defines-before-multiline-comment",
+   "source": "enable f16; /* block\n comment */\nconst requiresAction = 1;\n",
+   "defines": {
+    "flag": false
+   }
+  },
+  {
+   "id": "defines-with-inline-directives",
+   "source": "enable f16; diagnostic(off, derivative_uniformity); const value = C;",
+   "defines": {
+    "C": 1.5
+   }
+  },
+  {
+   "id": "defines-before-unfinished-directive",
+   "source": "requires x;\nenable /* never closes ;",
+   "defines": {
+    "A": 0
+   }
+  },
+  {
+   "id": "commented-stages-and-nested-attributes",
+   "source": "/* @vertex fn bad() {} /* @compute fn ghost() {} */ */\n// @fragment fn alsoBad() {}\n@group(0) @binding(0) var<uniform> first: f32;\n@group(0) @binding(1) var<uniform> second: f32;\n@compute @workgroup_size(max(1, foo(2)), 1, 1) fn firstStage() { let n = first; }\n@compute@workgroup_size(2) fn secondStage() { let n = second; }\n"
+  },
+  {
+   "id": "attributed-render-stages",
+   "source": "struct Out { @location(0) a: vec4f, @location(1) b: vec4f }\n@vertex @diagnostic(off, derivative_uniformity) fn vertexMain() {}\n@fragment @diagnostic(off, derivative_uniformity) fn main(@location(0) x: f32) -> Out { return Out(vec4f(x), vec4f(x)); }\n"
+  },
+  {
+   "id": "invalid-stage-attributes",
+   "source": "@computeExtra fn nope() {}\n@fragment @() fn wrong() {}\n@compute @workgroup_size((1) fn incomplete() {}\n"
+  },
+  {
+   "id": "view-matrices-and-commented-fields",
+   "source": "struct Uniforms { a: f32, /* unused: vec4f, array<f32, 4> */ viewMatrix: mat4x4f, projectionMatrix: mat4x4<f32>, z: f32, }\n@group(0) @binding(0) var<uniform> u: Uniforms;\n@fragment fn main() -> @location(0) vec4f { return u.projectionMatrix * u.viewMatrix * vec4f(u.a + u.z); }\n"
+  },
+  {
+   "id": "nested-uniform-array",
+   "source": "struct Light { color: vec3f, gain: f32, scale: f32, }\nstruct Block { alpha: f32, lights: array<Light, 3>, count: u32, }\n@group(0) @binding(0) var < uniform > u: Block;\n@fragment fn main() -> @location(0) vec4f { return vec4f(u.lights[0].color, u.alpha); }"
+  },
+  {
+   "id": "nested-uniform-cycle",
+   "source": "struct A { b: B, x: f32, }\nstruct B { a: A, y: f32, }\n@group(0) @binding(0) var<uniform> u: A;"
+  },
+  {
+   "id": "commented-uniform-declaration",
+   "source": "struct Ignored { matrix: mat4x4f, }\n// var<uniform> stale: Ignored;\nstruct Only { x: f32, }\n@group(0) @binding(1) var<uniform> u: Only;"
+  },
+  {
    "id": "empty",
    "source": ""
   },

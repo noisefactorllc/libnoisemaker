@@ -1,0 +1,3623 @@
+{
+ "scenarios": [
+  {
+   "name": "program-0",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nnoise().write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nnoise().write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nnoise().write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nnoise().write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-1",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nnoise().write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nnoise().write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nnoise().write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nnoise().write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-2",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nnoise(scaleY: rand(1, 10)).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nnoise(scaleY: rand(1, 10)).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nnoise(scaleY: rand(1, 10)).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nnoise(scaleY: rand(1, 10)).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-3",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nnoise(scaleY: rand(1, 10)).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nnoise(scaleY: rand(1, 10)).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nnoise(scaleY: rand(1, 10)).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nnoise(scaleY: rand(1, 10)).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-4",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 0\nnoise()\nmaybe(0.5) {\n    .posterize()\n}\n.write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 0\nnoise()\nmaybe(0.5) {\n    .posterize()\n}\n.write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 0\nnoise()\nmaybe(0.5) {\n    .posterize()\n}\n.write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 0\nnoise()\nmaybe(0.5) {\n    .posterize()\n}\n.write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-5",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 1\nlet s = rand(1, 10)\nnoise(scaleY: rand(1, 10), scaleX: s, octaves: 3).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 1\nlet s = rand(1, 10)\nnoise(scaleY: rand(1, 10), scaleX: s, octaves: 3).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 1\nlet s = rand(1, 10)\nnoise(scaleY: rand(1, 10), scaleX: s, octaves: 3).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 1\nlet s = rand(1, 10)\nnoise(scaleY: rand(1, 10), scaleX: s, octaves: 3).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-6",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nlet c = randColor()\nsolid(color: c).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nlet c = randColor()\nsolid(color: c).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nlet c = randColor()\nsolid(color: c).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nlet c = randColor()\nsolid(color: c).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-7",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\nlet c = randColor()\nsolid().tint(color: c).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\nlet c = randColor()\nsolid().tint(color: c).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\nlet c = randColor()\nsolid().tint(color: c).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\nlet c = randColor()\nsolid().tint(color: c).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-8",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nlet r = chance(0.5)\nnoise(ridges: r).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nlet r = chance(0.5)\nnoise(ridges: r).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nlet r = chance(0.5)\nnoise(ridges: r).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nlet r = chance(0.5)\nnoise(ridges: r).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-9",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nlet r = rand(0, 1)\nsolid(color: vec3(r, 0, 0)).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nlet r = rand(0, 1)\nsolid(color: vec3(r, 0, 0)).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nlet r = rand(0, 1)\nsolid(color: vec3(r, 0, 0)).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nlet r = rand(0, 1)\nsolid(color: vec3(r, 0, 0)).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-10",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nlet lo = rand(0, 0.5)\nnoise(scaleY: osc(sine, min: lo)).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nlet lo = rand(0, 0.5)\nnoise(scaleY: osc(sine, min: lo)).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nlet lo = rand(0, 0.5)\nnoise(scaleY: osc(sine, min: lo)).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nlet lo = rand(0, 0.5)\nnoise(scaleY: osc(sine, min: lo)).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-11",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nlet c = randColor()\npart p {\n  let c = #112233\n  solid(color: c).write(o1)\n}\nuse(p)\nsolid(color: c).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nlet c = randColor()\npart p {\n  let c = #112233\n  solid(color: c).write(o1)\n}\nuse(p)\nsolid(color: c).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nlet c = randColor()\npart p {\n  let c = #112233\n  solid(color: c).write(o1)\n}\nuse(p)\nsolid(color: c).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nlet c = randColor()\npart p {\n  let c = #112233\n  solid(color: c).write(o1)\n}\nuse(p)\nsolid(color: c).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-12",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\npart p {\n  let c = randColor()\n  solid(color: c)\n}\nuse(p).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\npart p {\n  let c = randColor()\n  solid(color: c)\n}\nuse(p).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\npart p {\n  let c = randColor()\n  solid(color: c)\n}\nuse(p).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\npart p {\n  let c = randColor()\n  solid(color: c)\n}\nuse(p).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-13",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\npart p {\n  let c = randColor()\n  solid(color: c)\n}\nuse(p).write(o0)\nuse(p).write(o1)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\npart p {\n  let c = randColor()\n  solid(color: c)\n}\nuse(p).write(o0)\nuse(p).write(o1)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\npart p {\n  let c = randColor()\n  solid(color: c)\n}\nuse(p).write(o0)\nuse(p).write(o1)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\npart p {\n  let c = randColor()\n  solid(color: c)\n}\nuse(p).write(o0)\nuse(p).write(o1)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-14",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nlet s = rand(2, 10)\nnoise(scaleX: s, scaleY: s).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nlet s = rand(2, 10)\nnoise(scaleX: s, scaleY: s).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nlet s = rand(2, 10)\nnoise(scaleX: s, scaleY: s).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nlet s = rand(2, 10)\nnoise(scaleX: s, scaleY: s).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-15",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\npart e {\n    .edge(amount: rand(1, 3))\n}\nnoise().use(e).use(e).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\npart e {\n    .edge(amount: rand(1, 3))\n}\nnoise().use(e).use(e).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\npart e {\n    .edge(amount: rand(1, 3))\n}\nnoise().use(e).use(e).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\npart e {\n    .edge(amount: rand(1, 3))\n}\nnoise().use(e).use(e).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-16",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nnoise(scaleY: rand(1, 10), octaves: 2).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nnoise(scaleY: rand(1, 10), octaves: 2).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nnoise(scaleY: rand(1, 10), octaves: 2).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nnoise(scaleY: rand(1, 10), octaves: 2).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-17",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nnoise(_seed: 5, scaleY: rand(1, 10)).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nnoise(_seed: 5, scaleY: rand(1, 10)).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nnoise(_seed: 5, scaleY: rand(1, 10)).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nnoise(_seed: 5, scaleY: rand(1, 10)).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-18",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\npart e {\n    .edge(amount: rand(1, 3))\n}\nnoise().use(e).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\npart e {\n    .edge(amount: rand(1, 3))\n}\nnoise().use(e).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\npart e {\n    .edge(amount: rand(1, 3))\n}\nnoise().use(e).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\npart e {\n    .edge(amount: rand(1, 3))\n}\nnoise().use(e).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-19",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 0\nnoise(type: pick(0, 1)).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 0\nnoise(type: pick(0, 1)).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 0\nnoise(type: pick(0, 1)).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 0\nnoise(type: pick(0, 1)).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-20",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nnoise(scaleY: rand(1, 3) * 3, scaleX: 20 + -rand(1, 2), octaves: 3).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nnoise(scaleY: rand(1, 3) * 3, scaleX: 20 + -rand(1, 2), octaves: 3).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nnoise(scaleY: rand(1, 3) * 3, scaleX: 20 + -rand(1, 2), octaves: 3).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nnoise(scaleY: rand(1, 3) * 3, scaleX: 20 + -rand(1, 2), octaves: 3).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-21",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nnoise(scaleY: rand(1, 3) * 3).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nnoise(scaleY: rand(1, 3) * 3).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nnoise(scaleY: rand(1, 3) * 3).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nnoise(scaleY: rand(1, 3) * 3).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-22",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nnoise(scaleY: rand(1, 10), octaves: 3).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nnoise(scaleY: rand(1, 10), octaves: 3).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nnoise(scaleY: rand(1, 10), octaves: 3).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nnoise(scaleY: rand(1, 10), octaves: 3).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-23",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\nnoise().tint(color: [rand(0, 1), 0, 0]).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\nnoise().tint(color: [rand(0, 1), 0, 0]).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\nnoise().tint(color: [rand(0, 1), 0, 0]).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\nnoise().tint(color: [rand(0, 1), 0, 0]).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-24",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\nnoise().tint(color: vec3(rand(0, 1), 0, 0)).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\nnoise().tint(color: vec3(rand(0, 1), 0, 0)).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\nnoise().tint(color: vec3(rand(0, 1), 0, 0)).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\nnoise().tint(color: vec3(rand(0, 1), 0, 0)).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-25",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 3\npart e {\n    edge()\n}\nnoise().use(e).write(o0)\nnoise(scaleX: 10).write(o1)\nrender(o1)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 3\npart e {\n    edge()\n}\nnoise().use(e).write(o0)\nnoise(scaleX: 10).write(o1)\nrender(o1)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 3\npart e {\n    edge()\n}\nnoise().use(e).write(o0)\nnoise(scaleX: 10).write(o1)\nrender(o1)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 3\npart e {\n    edge()\n}\nnoise().use(e).write(o0)\nnoise(scaleX: 10).write(o1)\nrender(o1)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-26",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 3\nnoise()\nmaybe(1) {\n    .edge()\n}\n.write(o0)\nnoise(scaleX: 10).write(o1)\nrender(o1)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 3\nnoise()\nmaybe(1) {\n    .edge()\n}\n.write(o0)\nnoise(scaleX: 10).write(o1)\nrender(o1)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 3\nnoise()\nmaybe(1) {\n    .edge()\n}\n.write(o0)\nnoise(scaleX: 10).write(o1)\nrender(o1)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 3\nnoise()\nmaybe(1) {\n    .edge()\n}\n.write(o0)\nnoise(scaleX: 10).write(o1)\nrender(o1)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-27",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nlet s = rand(2, 10)\nnoise(scaleX: s + rand(0, 1), scaleY: s + rand(0, 1)).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nlet s = rand(2, 10)\nnoise(scaleX: s + rand(0, 1), scaleY: s + rand(0, 1)).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nlet s = rand(2, 10)\nnoise(scaleX: s + rand(0, 1), scaleY: s + rand(0, 1)).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nlet s = rand(2, 10)\nnoise(scaleX: s + rand(0, 1), scaleY: s + rand(0, 1)).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-28",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nlet a = rand(1, 5)\nnoise(scaleX: rand(0, a), scaleY: rand(0, a)).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nlet a = rand(1, 5)\nnoise(scaleX: rand(0, a), scaleY: rand(0, a)).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nlet a = rand(1, 5)\nnoise(scaleX: rand(0, a), scaleY: rand(0, a)).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nlet a = rand(1, 5)\nnoise(scaleX: rand(0, a), scaleY: rand(0, a)).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-29",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nlet s = rand(2, 10)\nnoise(scaleX: s + rand(0, 1)).write(o0)\nlet s = rand(20, 30)\nnoise(scaleX: s + rand(0, 1)).write(o1)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nlet s = rand(2, 10)\nnoise(scaleX: s + rand(0, 1)).write(o0)\nlet s = rand(20, 30)\nnoise(scaleX: s + rand(0, 1)).write(o1)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nlet s = rand(2, 10)\nnoise(scaleX: s + rand(0, 1)).write(o0)\nlet s = rand(20, 30)\nnoise(scaleX: s + rand(0, 1)).write(o1)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nlet s = rand(2, 10)\nnoise(scaleX: s + rand(0, 1)).write(o0)\nlet s = rand(20, 30)\nnoise(scaleX: s + rand(0, 1)).write(o1)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-30",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\npart cellBase {\n    let scale = randInt(40, 90)\n    cell(scale: scale)\n}\nuse(cellBase).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\npart cellBase {\n    let scale = randInt(40, 90)\n    cell(scale: scale)\n}\nuse(cellBase).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\npart cellBase {\n    let scale = randInt(40, 90)\n    cell(scale: scale)\n}\nuse(cellBase).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\npart cellBase {\n    let scale = randInt(40, 90)\n    cell(scale: scale)\n}\nuse(cellBase).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-31",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nlet scale = randInt(1, 5)\npart cellBase {\n    let scale = randInt(40, 90)\n    cell(scale: scale)\n}\nuse(cellBase).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nlet scale = randInt(1, 5)\npart cellBase {\n    let scale = randInt(40, 90)\n    cell(scale: scale)\n}\nuse(cellBase).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nlet scale = randInt(1, 5)\npart cellBase {\n    let scale = randInt(40, 90)\n    cell(scale: scale)\n}\nuse(cellBase).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nlet scale = randInt(1, 5)\npart cellBase {\n    let scale = randInt(40, 90)\n    cell(scale: scale)\n}\nuse(cellBase).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-32",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\npart cellBase {\n    let scale = randInt(40, 90)\n    cell(scale: scale)\n}\nuse(cellBase).write(o0)\nuse(cellBase).write(o1)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\npart cellBase {\n    let scale = randInt(40, 90)\n    cell(scale: scale)\n}\nuse(cellBase).write(o0)\nuse(cellBase).write(o1)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\npart cellBase {\n    let scale = randInt(40, 90)\n    cell(scale: scale)\n}\nuse(cellBase).write(o0)\nuse(cellBase).write(o1)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\npart cellBase {\n    let scale = randInt(40, 90)\n    cell(scale: scale)\n}\nuse(cellBase).write(o0)\nuse(cellBase).write(o1)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-33",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\npart cellBase {\n    let scale = randInt(40, 90)\n    cell(scale: scale)\n}\nuse(cellBase, scale: 70).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\npart cellBase {\n    let scale = randInt(40, 90)\n    cell(scale: scale)\n}\nuse(cellBase, scale: 70).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\npart cellBase {\n    let scale = randInt(40, 90)\n    cell(scale: scale)\n}\nuse(cellBase, scale: 70).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\npart cellBase {\n    let scale = randInt(40, 90)\n    cell(scale: scale)\n}\nuse(cellBase, scale: 70).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-34",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nlet scale = randInt(1, 5)\npart cellBase {\n    let scale = 70\n    cell(scale: scale)\n}\nuse(cellBase).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nlet scale = randInt(1, 5)\npart cellBase {\n    let scale = 70\n    cell(scale: scale)\n}\nuse(cellBase).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nlet scale = randInt(1, 5)\npart cellBase {\n    let scale = 70\n    cell(scale: scale)\n}\nuse(cellBase).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nlet scale = randInt(1, 5)\npart cellBase {\n    let scale = 70\n    cell(scale: scale)\n}\nuse(cellBase).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-35",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\npart cellBase {\n    let scale = randInt(40, 90)\n    cell(scale: scale)\n}\nuse(cellBase, scale: randInt(1, 10)).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\npart cellBase {\n    let scale = randInt(40, 90)\n    cell(scale: scale)\n}\nuse(cellBase, scale: randInt(1, 10)).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\npart cellBase {\n    let scale = randInt(40, 90)\n    cell(scale: scale)\n}\nuse(cellBase, scale: randInt(1, 10)).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\npart cellBase {\n    let scale = randInt(40, 90)\n    cell(scale: scale)\n}\nuse(cellBase, scale: randInt(1, 10)).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-36",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .tint(alpha: rand())\n}\nnoise().use(p).stipple(density: rand(0.1, 0.9)).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .tint(alpha: rand())\n}\nnoise().use(p).stipple(density: rand(0.1, 0.9)).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .tint(alpha: rand())\n}\nnoise().use(p).stipple(density: rand(0.1, 0.9)).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .tint(alpha: rand())\n}\nnoise().use(p).stipple(density: rand(0.1, 0.9)).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-37",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 99\n\npart p {\n    .tint(alpha: rand())\n}\n\nnoise(seed: 8)\n  .use(p)\n  .stipple(density: rand(0.1, 0.9, seed: 1953868642), seed: 41)\n  .write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 99\n\npart p {\n    .tint(alpha: rand())\n}\n\nnoise(seed: 8)\n  .use(p)\n  .stipple(density: rand(0.1, 0.9, seed: 1953868642), seed: 41)\n  .write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 99\n\npart p {\n    .tint(alpha: rand())\n}\n\nnoise(seed: 8)\n  .use(p)\n  .stipple(density: rand(0.1, 0.9, seed: 1953868642), seed: 41)\n  .write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 99\n\npart p {\n    .tint(alpha: rand())\n}\n\nnoise(seed: 8)\n  .use(p)\n  .stipple(density: rand(0.1, 0.9, seed: 1953868642), seed: 41)\n  .write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-38",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\nnoise().maybe(1) {\n    .stipple()\n}.write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\nnoise().maybe(1) {\n    .stipple()\n}.write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\nnoise().maybe(1) {\n    .stipple()\n}.write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\nnoise().maybe(1) {\n    .stipple()\n}.write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-39",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 99\n\nnoise(seed: 8)\n  maybe(1) {\n      .stipple(seed: 33)\n  }\n  .write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 99\n\nnoise(seed: 8)\n  maybe(1) {\n      .stipple(seed: 33)\n  }\n  .write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 99\n\nnoise(seed: 8)\n  maybe(1) {\n      .stipple(seed: 33)\n  }\n  .write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 99\n\nnoise(seed: 8)\n  maybe(1) {\n      .stipple(seed: 33)\n  }\n  .write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-40",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\npart p {\n    noise()\n}\nuse(p).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\npart p {\n    noise()\n}\nuse(p).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\npart p {\n    noise()\n}\nuse(p).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\npart p {\n    noise()\n}\nuse(p).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-41",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .stipple()\n}\nnoise().use(p).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .stipple()\n}\nnoise().use(p).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .stipple()\n}\nnoise().use(p).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .stipple()\n}\nnoise().use(p).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-42",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .stipple()\n}\nnoise().use(p).write(o0)\nnoise().use(p).write(o1)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .stipple()\n}\nnoise().use(p).write(o0)\nnoise().use(p).write(o1)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .stipple()\n}\nnoise().use(p).write(o0)\nnoise().use(p).write(o1)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .stipple()\n}\nnoise().use(p).write(o0)\nnoise().use(p).write(o1)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-43",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\npart inner {\n    .stipple()\n    .tint(alpha: rand())\n}\npart outer {\n    .use(inner)\n}\nnoise().use(outer).write(o0)\nnoise().use(outer).write(o1)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\npart inner {\n    .stipple()\n    .tint(alpha: rand())\n}\npart outer {\n    .use(inner)\n}\nnoise().use(outer).write(o0)\nnoise().use(outer).write(o1)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\npart inner {\n    .stipple()\n    .tint(alpha: rand())\n}\npart outer {\n    .use(inner)\n}\nnoise().use(outer).write(o0)\nnoise().use(outer).write(o1)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\npart inner {\n    .stipple()\n    .tint(alpha: rand())\n}\npart outer {\n    .use(inner)\n}\nnoise().use(outer).write(o0)\nnoise().use(outer).write(o1)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-44",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .tint(alpha: rand())\n    .stipple()\n}\nnoise().use(p).write(o0)\nnoise().maybe(0) {\n    .use(p)\n}.write(o1)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .tint(alpha: rand())\n    .stipple()\n}\nnoise().use(p).write(o0)\nnoise().maybe(0) {\n    .use(p)\n}.write(o1)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .tint(alpha: rand())\n    .stipple()\n}\nnoise().use(p).write(o0)\nnoise().maybe(0) {\n    .use(p)\n}.write(o1)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .tint(alpha: rand())\n    .stipple()\n}\nnoise().use(p).write(o0)\nnoise().maybe(0) {\n    .use(p)\n}.write(o1)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-45",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .tint(alpha: rand())\n}\npart q {\n    .edge()\n}\nnoise().use(p).write(o0)\nnoise().use(pick(p, q)).write(o1)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .tint(alpha: rand())\n}\npart q {\n    .edge()\n}\nnoise().use(p).write(o0)\nnoise().use(pick(p, q)).write(o1)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .tint(alpha: rand())\n}\npart q {\n    .edge()\n}\nnoise().use(p).write(o0)\nnoise().use(pick(p, q)).write(o1)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .tint(alpha: rand())\n}\npart q {\n    .edge()\n}\nnoise().use(p).write(o0)\nnoise().use(pick(p, q)).write(o1)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-46",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .tint(alpha: rand())\n}\npart unused {\n    .use(p)\n}\nnoise().use(p).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .tint(alpha: rand())\n}\npart unused {\n    .use(p)\n}\nnoise().use(p).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .tint(alpha: rand())\n}\npart unused {\n    .use(p)\n}\nnoise().use(p).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .tint(alpha: rand())\n}\npart unused {\n    .use(p)\n}\nnoise().use(p).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-47",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .tint(alpha: rand(), color: [rand(), 0, 0])\n}\nnoise(scaleY: rand(1, 3) * 3, octaves: 2).use(p).maybe(1) {\n    .edge(amount: rand(1, 5))\n}.write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .tint(alpha: rand(), color: [rand(), 0, 0])\n}\nnoise(scaleY: rand(1, 3) * 3, octaves: 2).use(p).maybe(1) {\n    .edge(amount: rand(1, 5))\n}.write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .tint(alpha: rand(), color: [rand(), 0, 0])\n}\nnoise(scaleY: rand(1, 3) * 3, octaves: 2).use(p).maybe(1) {\n    .edge(amount: rand(1, 5))\n}.write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .tint(alpha: rand(), color: [rand(), 0, 0])\n}\nnoise(scaleY: rand(1, 3) * 3, octaves: 2).use(p).maybe(1) {\n    .edge(amount: rand(1, 5))\n}.write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-48",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 99\n\npart p {\n    .tint(alpha: 0.25, color: [rand(), 0, 0])\n}\n\nnoise(scaleY: rand(1, 3) * 3, octaves: 5)\n  .use(p)\n  maybe(1) {\n      .edge(amount: 3.5)\n  }\n  .write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 99\n\npart p {\n    .tint(alpha: 0.25, color: [rand(), 0, 0])\n}\n\nnoise(scaleY: rand(1, 3) * 3, octaves: 5)\n  .use(p)\n  maybe(1) {\n      .edge(amount: 3.5)\n  }\n  .write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 99\n\npart p {\n    .tint(alpha: 0.25, color: [rand(), 0, 0])\n}\n\nnoise(scaleY: rand(1, 3) * 3, octaves: 5)\n  .use(p)\n  maybe(1) {\n      .edge(amount: 3.5)\n  }\n  .write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 99\n\npart p {\n    .tint(alpha: 0.25, color: [rand(), 0, 0])\n}\n\nnoise(scaleY: rand(1, 3) * 3, octaves: 5)\n  .use(p)\n  maybe(1) {\n      .edge(amount: 3.5)\n  }\n  .write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-49",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .tint(alpha: rand())\n}\nnoise().use(p).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .tint(alpha: rand())\n}\nnoise().use(p).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .tint(alpha: rand())\n}\nnoise().use(p).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .tint(alpha: rand())\n}\nnoise().use(p).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-50",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\n\npart p {\n    .tint(alpha: rand())\n}\n\nnoise(seed: 1)\n  .use(p)\n  .write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\n\npart p {\n    .tint(alpha: rand())\n}\n\nnoise(seed: 1)\n  .use(p)\n  .write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\n\npart p {\n    .tint(alpha: rand())\n}\n\nnoise(seed: 1)\n  .use(p)\n  .write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\n\npart p {\n    .tint(alpha: rand())\n}\n\nnoise(seed: 1)\n  .use(p)\n  .write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-51",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .tint(alpha: rand())\n}\nnoise(2).use(p).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .tint(alpha: rand())\n}\nnoise(2).use(p).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .tint(alpha: rand())\n}\nnoise(2).use(p).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .tint(alpha: rand())\n}\nnoise(2).use(p).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-52",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\nlet n = noise(2)\npart p {\n    .tint(alpha: rand())\n}\nn(3).use(p).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\nlet n = noise(2)\npart p {\n    .tint(alpha: rand())\n}\nn(3).use(p).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\nlet n = noise(2)\npart p {\n    .tint(alpha: rand())\n}\nn(3).use(p).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\nlet n = noise(2)\npart p {\n    .tint(alpha: rand())\n}\nn(3).use(p).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-53",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .tint(alpha: rand())\n}\nnoise().use(p).write(o0)\nnoise().use(p).write(o1)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .tint(alpha: rand())\n}\nnoise().use(p).write(o0)\nnoise().use(p).write(o1)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .tint(alpha: rand())\n}\nnoise().use(p).write(o0)\nnoise().use(p).write(o1)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .tint(alpha: rand())\n}\nnoise().use(p).write(o0)\nnoise().use(p).write(o1)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-54",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\n\npart p {\n    .tint(alpha: rand())\n}\n\nnoise()\n  .use(p)\n  .write(o0)\n\nnoise()\n  .use(p)\n  .write(o1)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\n\npart p {\n    .tint(alpha: rand())\n}\n\nnoise()\n  .use(p)\n  .write(o0)\n\nnoise()\n  .use(p)\n  .write(o1)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\n\npart p {\n    .tint(alpha: rand())\n}\n\nnoise()\n  .use(p)\n  .write(o0)\n\nnoise()\n  .use(p)\n  .write(o1)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\n\npart p {\n    .tint(alpha: rand())\n}\n\nnoise()\n  .use(p)\n  .write(o0)\n\nnoise()\n  .use(p)\n  .write(o1)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-55",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .tint(alpha: rand())\n}\nnoise(scaleX: rand(1, 9), scaleY: rand(1, 9), octaves: randInt(1, 8)).use(p).maybe(1) {\n    .tint(alpha: rand(), color: [rand(), 0, 0])\n}.write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .tint(alpha: rand())\n}\nnoise(scaleX: rand(1, 9), scaleY: rand(1, 9), octaves: randInt(1, 8)).use(p).maybe(1) {\n    .tint(alpha: rand(), color: [rand(), 0, 0])\n}.write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .tint(alpha: rand())\n}\nnoise(scaleX: rand(1, 9), scaleY: rand(1, 9), octaves: randInt(1, 8)).use(p).maybe(1) {\n    .tint(alpha: rand(), color: [rand(), 0, 0])\n}.write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .tint(alpha: rand())\n}\nnoise(scaleX: rand(1, 9), scaleY: rand(1, 9), octaves: randInt(1, 8)).use(p).maybe(1) {\n    .tint(alpha: rand(), color: [rand(), 0, 0])\n}.write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-56",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\n\npart p {\n    .tint(alpha: rand(seed: 2459930136))\n}\n\nnoise(scaleX: rand(1, 9), scaleY: rand(1, 9, seed: 627545671), octaves: randInt(1, 8))\n  .use(p)\n  maybe(1) {\n      .tint(alpha: rand(seed: 2667619437), color: [rand(), 0, 0])\n  }\n  .write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\n\npart p {\n    .tint(alpha: rand(seed: 2459930136))\n}\n\nnoise(scaleX: rand(1, 9), scaleY: rand(1, 9, seed: 627545671), octaves: randInt(1, 8))\n  .use(p)\n  maybe(1) {\n      .tint(alpha: rand(seed: 2667619437), color: [rand(), 0, 0])\n  }\n  .write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\n\npart p {\n    .tint(alpha: rand(seed: 2459930136))\n}\n\nnoise(scaleX: rand(1, 9), scaleY: rand(1, 9, seed: 627545671), octaves: randInt(1, 8))\n  .use(p)\n  maybe(1) {\n      .tint(alpha: rand(seed: 2667619437), color: [rand(), 0, 0])\n  }\n  .write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\n\npart p {\n    .tint(alpha: rand(seed: 2459930136))\n}\n\nnoise(scaleX: rand(1, 9), scaleY: rand(1, 9, seed: 627545671), octaves: randInt(1, 8))\n  .use(p)\n  maybe(1) {\n      .tint(alpha: rand(seed: 2667619437), color: [rand(), 0, 0])\n  }\n  .write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-57",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 99\n\npart p {\n    .tint(alpha: rand(seed: 2459930136))\n}\n\nnoise(scaleX: rand(1, 9), scaleY: rand(1, 9, seed: 627545671), octaves: randInt(1, 8))\n  .use(p)\n  maybe(1) {\n      .tint(alpha: rand(seed: 2667619437), color: [rand(), 0, 0])\n  }\n  .write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 99\n\npart p {\n    .tint(alpha: rand(seed: 2459930136))\n}\n\nnoise(scaleX: rand(1, 9), scaleY: rand(1, 9, seed: 627545671), octaves: randInt(1, 8))\n  .use(p)\n  maybe(1) {\n      .tint(alpha: rand(seed: 2667619437), color: [rand(), 0, 0])\n  }\n  .write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 99\n\npart p {\n    .tint(alpha: rand(seed: 2459930136))\n}\n\nnoise(scaleX: rand(1, 9), scaleY: rand(1, 9, seed: 627545671), octaves: randInt(1, 8))\n  .use(p)\n  maybe(1) {\n      .tint(alpha: rand(seed: 2667619437), color: [rand(), 0, 0])\n  }\n  .write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 99\n\npart p {\n    .tint(alpha: rand(seed: 2459930136))\n}\n\nnoise(scaleX: rand(1, 9), scaleY: rand(1, 9, seed: 627545671), octaves: randInt(1, 8))\n  .use(p)\n  maybe(1) {\n      .tint(alpha: rand(seed: 2667619437), color: [rand(), 0, 0])\n  }\n  .write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-58",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .tint(alpha: rand(), color: [rand(), 0, 0])\n}\nnoise(scaleX: rand(1, 9)).use(p, _seed: 3).write(o0)\nnoise(scaleY: rand(1, 9)).use(p).write(o1)\nrender(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .tint(alpha: rand(), color: [rand(), 0, 0])\n}\nnoise(scaleX: rand(1, 9)).use(p, _seed: 3).write(o0)\nnoise(scaleY: rand(1, 9)).use(p).write(o1)\nrender(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .tint(alpha: rand(), color: [rand(), 0, 0])\n}\nnoise(scaleX: rand(1, 9)).use(p, _seed: 3).write(o0)\nnoise(scaleY: rand(1, 9)).use(p).write(o1)\nrender(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 7\npart p {\n    .tint(alpha: rand(), color: [rand(), 0, 0])\n}\nnoise(scaleX: rand(1, 9)).use(p, _seed: 3).write(o0)\nnoise(scaleY: rand(1, 9)).use(p).write(o1)\nrender(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-59",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 8\n\npart p {\n    .tint(alpha: rand(), color: [rand(), 0, 0])\n}\n\nnoise(scaleX: rand(1, 9, seed: 1070915567))\n  .use(p, _seed: 4)\n  .write(o0)\n\nnoise(scaleY: rand(1, 9))\n  .use(p)\n  .write(o1)\n\nrender(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 8\n\npart p {\n    .tint(alpha: rand(), color: [rand(), 0, 0])\n}\n\nnoise(scaleX: rand(1, 9, seed: 1070915567))\n  .use(p, _seed: 4)\n  .write(o0)\n\nnoise(scaleY: rand(1, 9))\n  .use(p)\n  .write(o1)\n\nrender(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 8\n\npart p {\n    .tint(alpha: rand(), color: [rand(), 0, 0])\n}\n\nnoise(scaleX: rand(1, 9, seed: 1070915567))\n  .use(p, _seed: 4)\n  .write(o0)\n\nnoise(scaleY: rand(1, 9))\n  .use(p)\n  .write(o1)\n\nrender(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 8\n\npart p {\n    .tint(alpha: rand(), color: [rand(), 0, 0])\n}\n\nnoise(scaleX: rand(1, 9, seed: 1070915567))\n  .use(p, _seed: 4)\n  .write(o0)\n\nnoise(scaleY: rand(1, 9))\n  .use(p)\n  .write(o1)\n\nrender(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-60",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nnoise(scaleY: osc(min: rand(0.1, 0.4), max: 0.9)).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nnoise(scaleY: osc(min: rand(0.1, 0.4), max: 0.9)).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nnoise(scaleY: osc(min: rand(0.1, 0.4), max: 0.9)).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nnoise(scaleY: osc(min: rand(0.1, 0.4), max: 0.9)).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-61",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nnoise(scaleY: midi(channel: 1, min: rand(0, 0.3), max: 1)).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nnoise(scaleY: midi(channel: 1, min: rand(0, 0.3), max: 1)).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nnoise(scaleY: midi(channel: 1, min: rand(0, 0.3), max: 1)).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nnoise(scaleY: midi(channel: 1, min: rand(0, 0.3), max: 1)).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-62",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nnoise(scaleY: audio(band: audioBand.low, min: rand(0, 0.3), max: 1)).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nnoise(scaleY: audio(band: audioBand.low, min: rand(0, 0.3), max: 1)).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nnoise(scaleY: audio(band: audioBand.low, min: rand(0, 0.3), max: 1)).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nnoise(scaleY: audio(band: audioBand.low, min: rand(0, 0.3), max: 1)).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-63",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nlet lfo = osc(min: rand(0.1, 0.4), max: 0.9)\nnoise(scaleY: lfo).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nlet lfo = osc(min: rand(0.1, 0.4), max: 0.9)\nnoise(scaleY: lfo).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nlet lfo = osc(min: rand(0.1, 0.4), max: 0.9)\nnoise(scaleY: lfo).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nlet lfo = osc(min: rand(0.1, 0.4), max: 0.9)\nnoise(scaleY: lfo).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-64",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nnoise(scaleX: rand(1, 10), scaleY: osc(min: 0.2, max: 0.8)).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nnoise(scaleX: rand(1, 10), scaleY: osc(min: 0.2, max: 0.8)).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nnoise(scaleX: rand(1, 10), scaleY: osc(min: 0.2, max: 0.8)).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nnoise(scaleX: rand(1, 10), scaleY: osc(min: 0.2, max: 0.8)).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-65",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 1\npart a {\n    noise(scaleX: rand(1, 5), octaves: 2)\n}\npart b {\n    noise(scaleX: rand(6, 10), octaves: 4)\n}\nuse(pick(a, b)).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 1\npart a {\n    noise(scaleX: rand(1, 5), octaves: 2)\n}\npart b {\n    noise(scaleX: rand(6, 10), octaves: 4)\n}\nuse(pick(a, b)).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 1\npart a {\n    noise(scaleX: rand(1, 5), octaves: 2)\n}\npart b {\n    noise(scaleX: rand(6, 10), octaves: 4)\n}\nuse(pick(a, b)).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 1\npart a {\n    noise(scaleX: rand(1, 5), octaves: 2)\n}\npart b {\n    noise(scaleX: rand(6, 10), octaves: 4)\n}\nuse(pick(a, b)).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-66",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 3\nnoise().maybe(0.5) {\n    .tint(alpha: 0.2)\n}.maybe(0.5) {\n    .tint(alpha: 0.8)\n}.write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 3\nnoise().maybe(0.5) {\n    .tint(alpha: 0.2)\n}.maybe(0.5) {\n    .tint(alpha: 0.8)\n}.write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 3\nnoise().maybe(0.5) {\n    .tint(alpha: 0.2)\n}.maybe(0.5) {\n    .tint(alpha: 0.8)\n}.write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 3\nnoise().maybe(0.5) {\n    .tint(alpha: 0.2)\n}.maybe(0.5) {\n    .tint(alpha: 0.8)\n}.write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-67",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 1\npart a {\n    .tint(alpha: 0.2)\n}\npart b {\n    .tint(alpha: 0.8)\n}\nnoise(scaleY: rand(1, 10)).maybe(0) {\n    .use(pick(a, b))\n}.write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 1\npart a {\n    .tint(alpha: 0.2)\n}\npart b {\n    .tint(alpha: 0.8)\n}\nnoise(scaleY: rand(1, 10)).maybe(0) {\n    .use(pick(a, b))\n}.write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth, filter\nseed 1\npart a {\n    .tint(alpha: 0.2)\n}\npart b {\n    .tint(alpha: 0.8)\n}\nnoise(scaleY: rand(1, 10)).maybe(0) {\n    .use(pick(a, b))\n}.write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth, filter\nseed 1\npart a {\n    .tint(alpha: 0.2)\n}\npart b {\n    .tint(alpha: 0.8)\n}\nnoise(scaleY: rand(1, 10)).maybe(0) {\n    .use(pick(a, b))\n}.write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-68",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 1\nif (chance(0.5)) {\n    noise(scaleX: 2, _id: \"a\").write(o0)\n} else {\n    noise(scaleX: 8, _id: \"b\").write(o0)\n}"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 1\nif (chance(0.5)) {\n    noise(scaleX: 2, _id: \"a\").write(o0)\n} else {\n    noise(scaleX: 8, _id: \"b\").write(o0)\n}"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 1\nif (chance(0.5)) {\n    noise(scaleX: 2, _id: \"a\").write(o0)\n} else {\n    noise(scaleX: 8, _id: \"b\").write(o0)\n}"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 1\nif (chance(0.5)) {\n    noise(scaleX: 2, _id: \"a\").write(o0)\n} else {\n    noise(scaleX: 8, _id: \"b\").write(o0)\n}"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-69",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 1\nif (false) {\n    maybe(0.5) {\n        noise().write(o1)\n    }\n}\nnoise(scaleY: rand(1, 10)).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 1\nif (false) {\n    maybe(0.5) {\n        noise().write(o1)\n    }\n}\nnoise(scaleY: rand(1, 10)).write(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 1\nif (false) {\n    maybe(0.5) {\n        noise().write(o1)\n    }\n}\nnoise(scaleY: rand(1, 10)).write(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 1\nif (false) {\n    maybe(0.5) {\n        noise().write(o1)\n    }\n}\nnoise(scaleY: rand(1, 10)).write(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-70",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 0\nif (true) {\n    noise().write(o0)\n} elif (chance(0.5)) {\n    noise().write(o0)\n}\nrender(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 0\nif (true) {\n    noise().write(o0)\n} elif (chance(0.5)) {\n    noise().write(o0)\n}\nrender(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 0\nif (true) {\n    noise().write(o0)\n} elif (chance(0.5)) {\n    noise().write(o0)\n}\nrender(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 0\nif (true) {\n    noise().write(o0)\n} elif (chance(0.5)) {\n    noise().write(o0)\n}\nrender(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-71",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 0\nif (false) {\n    noise().write(o0)\n} elif (true) {\n    noise().write(o0)\n} elif (chance(0.5)) {\n    noise().write(o0)\n}\nrender(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 0\nif (false) {\n    noise().write(o0)\n} elif (true) {\n    noise().write(o0)\n} elif (chance(0.5)) {\n    noise().write(o0)\n}\nrender(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 0\nif (false) {\n    noise().write(o0)\n} elif (true) {\n    noise().write(o0)\n} elif (chance(0.5)) {\n    noise().write(o0)\n}\nrender(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 0\nif (false) {\n    noise().write(o0)\n} elif (true) {\n    noise().write(o0)\n} elif (chance(0.5)) {\n    noise().write(o0)\n}\nrender(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-72",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 0\nif (false) {\n    noise().write(o0)\n} elif (chance(0.5)) {\n    noise().write(o0)\n} else {\n    noise().write(o0)\n}\nrender(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 0\nif (false) {\n    noise().write(o0)\n} elif (chance(0.5)) {\n    noise().write(o0)\n} else {\n    noise().write(o0)\n}\nrender(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 0\nif (false) {\n    noise().write(o0)\n} elif (chance(0.5)) {\n    noise().write(o0)\n} else {\n    noise().write(o0)\n}\nrender(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 0\nif (false) {\n    noise().write(o0)\n} elif (chance(0.5)) {\n    noise().write(o0)\n} else {\n    noise().write(o0)\n}\nrender(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-73",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 0\nif (true) {\n    noise(type: pick(0, 1)).write(o0)\n}\nrender(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 0\nif (true) {\n    noise(type: pick(0, 1)).write(o0)\n}\nrender(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 0\nif (true) {\n    noise(type: pick(0, 1)).write(o0)\n}\nrender(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 0\nif (true) {\n    noise(type: pick(0, 1)).write(o0)\n}\nrender(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-74",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 0\nmaybe(1) {\n    noise(type: pick(0, 1)).write(o0)\n}\nrender(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 0\nmaybe(1) {\n    noise(type: pick(0, 1)).write(o0)\n}\nrender(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 0\nmaybe(1) {\n    noise(type: pick(0, 1)).write(o0)\n}\nrender(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 0\nmaybe(1) {\n    noise(type: pick(0, 1)).write(o0)\n}\nrender(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-75",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 0\nif (true) {\n    noise(scaleY: rand(1, 10)).write(o0)\n}\nrender(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 0\nif (true) {\n    noise(scaleY: rand(1, 10)).write(o0)\n}\nrender(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 0\nif (true) {\n    noise(scaleY: rand(1, 10)).write(o0)\n}\nrender(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 0\nif (true) {\n    noise(scaleY: rand(1, 10)).write(o0)\n}\nrender(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-76",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 0\nmaybe(1) {\n    noise(scaleY: rand(1, 10)).write(o0)\n}\nrender(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 0\nmaybe(1) {\n    noise(scaleY: rand(1, 10)).write(o0)\n}\nrender(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 0\nmaybe(1) {\n    noise(scaleY: rand(1, 10)).write(o0)\n}\nrender(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 0\nmaybe(1) {\n    noise(scaleY: rand(1, 10)).write(o0)\n}\nrender(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "program-77",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 0\nif (false) {\n    noise(type: pick(0, 1)).write(o0)\n} else {\n    noise(scaleY: rand(1, 10)).write(o0)\n}\nrender(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 0\nif (false) {\n    noise(type: pick(0, 1)).write(o0)\n} else {\n    noise(scaleY: rand(1, 10)).write(o0)\n}\nrender(o0)"
+    },
+    {
+     "op": "seeds"
+    },
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 0\nif (false) {\n    noise(type: pick(0, 1)).write(o0)\n} else {\n    noise(scaleY: rand(1, 10)).write(o0)\n}\nrender(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 0\nif (false) {\n    noise(type: pick(0, 1)).write(o0)\n} else {\n    noise(scaleY: rand(1, 10)).write(o0)\n}\nrender(o0)"
+    },
+    {
+     "op": "serialize",
+     "save": "before"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "deserialize",
+     "data": {
+      "$var": "before"
+     }
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "toDsl"
+    }
+   ]
+  },
+  {
+   "name": "refusals",
+   "ops": [
+    {
+     "op": "host.setDsl",
+     "dsl": "search synth\nseed 7\nnoise(scaleY: rand(1, 10), octaves: 3).write(o0)\nrender(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nnoise(scaleY: rand(1, 10), octaves: 3).write(o0)\nrender(o0)"
+    },
+    {
+     "op": "setSeed",
+     "seed": -1
+    },
+    {
+     "op": "setSeed",
+     "seed": 1.5
+    },
+    {
+     "op": "setSeed",
+     "seed": 4294967296
+    },
+    {
+     "op": "setSeed",
+     "seed": "7"
+    },
+    {
+     "op": "setSeed",
+     "seed": {
+      "$js": "NaN"
+     }
+    },
+    {
+     "op": "setSeed",
+     "seed": 4294967295
+    },
+    {
+     "op": "pin",
+     "stepKey": "step_0",
+     "paramName": "octaves"
+    },
+    {
+     "op": "pin",
+     "stepKey": "step_9",
+     "paramName": "scaleY"
+    },
+    {
+     "op": "pin",
+     "stepKey": "nope",
+     "paramName": "scaleY"
+    },
+    {
+     "op": "unpin",
+     "stepKey": "nope",
+     "paramName": "scaleY",
+     "keep": []
+    },
+    {
+     "op": "unpin",
+     "stepKey": "step_0",
+     "paramName": "scaleY",
+     "keep": [
+      [
+       "nope",
+       "scaleY"
+      ]
+     ]
+    },
+    {
+     "op": "unpin",
+     "stepKey": "step_0",
+     "paramName": "scaleY",
+     "keep": [
+      [
+       "step_9",
+       "scaleY"
+      ]
+     ]
+    },
+    {
+     "op": "getBinding",
+     "stepKey": "nope",
+     "paramName": "scaleY"
+    },
+    {
+     "op": "getBinding",
+     "stepKey": "step_9",
+     "paramName": "scaleY"
+    },
+    {
+     "op": "host.setDsl",
+     "dsl": "noise("
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "setSeed",
+     "seed": 3
+    },
+    {
+     "op": "getBinding",
+     "stepKey": "step_0",
+     "paramName": "scaleY"
+    },
+    {
+     "op": "host.setDsl",
+     "dsl": ""
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "setSeed",
+     "seed": 3
+    },
+    {
+     "op": "setRenderer",
+     "renderer": false
+    },
+    {
+     "op": "getSeed"
+    },
+    {
+     "op": "setSeed",
+     "seed": 3
+    },
+    {
+     "op": "pin",
+     "stepKey": "step_0",
+     "paramName": "scaleY"
+    }
+   ]
+  },
+  {
+   "name": "edits-then-reseed",
+   "ops": [
+    {
+     "op": "host.load",
+     "dsl": "search synth\nseed 7\nnoise(scaleY: rand(1, 10), octaves: 3).write(o0)\nrender(o0)"
+    },
+    {
+     "op": "fromDsl",
+     "dsl": "search synth\nseed 7\nnoise(scaleY: rand(1, 10), octaves: 3).write(o0)\nrender(o0)"
+    },
+    {
+     "op": "setValue",
+     "stepKey": "step_0",
+     "paramName": "octaves",
+     "value": 5
+    },
+    {
+     "op": "toDsl"
+    },
+    {
+     "op": "setSeed",
+     "seed": 8
+    },
+    {
+     "op": "setValue",
+     "stepKey": "step_0",
+     "paramName": "scaleY",
+     "value": 5
+    },
+    {
+     "op": "setSeed",
+     "seed": 9
+    },
+    {
+     "op": "toDsl"
+    },
+    {
+     "op": "setValue",
+     "stepKey": "step_0",
+     "paramName": "seed",
+     "value": 42
+    },
+    {
+     "op": "toDsl"
+    },
+    {
+     "op": "setSeed",
+     "seed": 10
+    }
+   ]
+  }
+ ]
+}

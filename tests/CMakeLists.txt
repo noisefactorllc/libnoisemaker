@@ -74,13 +74,13 @@ add_library(noisemaker_core_internal INTERFACE)
 target_include_directories(noisemaker_core_internal INTERFACE ${PROJECT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(noisemaker_core_internal INTERFACE noisemaker_core_impl)
 
-foreach(name test_value test_json test_js_number test_js_syntax test_catalog test_error_formatter test_lexer test_parser test_registry test_validator test_effect_validator test_expander test_resources test_program_state test_unparser test_contracts_2x)
+foreach(name test_value test_json test_js_number test_js_syntax test_catalog test_error_formatter test_lexer test_parser test_registry test_draws test_validator test_effect_validator test_expander test_resources test_program_state test_unparser test_contracts_2x)
   add_executable(${name} core/${name}.cpp)
   target_link_libraries(${name} PRIVATE noisemaker_core_internal)
   target_include_directories(${name} PRIVATE ${PROJECT_BINARY_DIR}/generated)
   add_test(NAME ${name} COMMAND ${name})
 endforeach()
-set_tests_properties(test_effect_validator PROPERTIES WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+set_tests_properties(test_draws test_effect_validator PROPERTIES WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
 
 # Each license notice in the embedded catalog has an entry in the notices file
 # that the install ships beside LICENSE.
@@ -107,6 +107,12 @@ add_executable(test_pipeline_lifecycle gpu/test_pipeline_lifecycle.cpp)
 target_include_directories(test_pipeline_lifecycle PRIVATE ${PROJECT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(test_pipeline_lifecycle PRIVATE noisemaker_backend)
 add_test(NAME test_pipeline_lifecycle COMMAND test_pipeline_lifecycle)
+
+foreach(name test_default_view test_simulation_clock)
+  add_executable(${name} gpu/${name}.cpp)
+  target_include_directories(${name} PRIVATE ${PROJECT_SOURCE_DIR}/src)
+  add_test(NAME ${name} COMMAND ${name})
+endforeach()
 
 foreach(name test_async_overlays test_midi_state test_obj_parser test_text_canvas)
   add_executable(${name} host/${name}.cpp)

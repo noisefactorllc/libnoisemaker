@@ -11,7 +11,8 @@
 # parity/programs/*.dsl, parity/coverage/*.dsl, parity/portable/*.dsl (user
 # Portable effects with their .portable.json sidecars), parity/timed/*.dsl (the
 # timed tier, graded on sample series) and parity/curated/*.dsl (the sibling
-# ports' curated programs) case is expected.
+# ports' curated programs) case is routed. The sweep records checked refusals
+# and experimental camera migrations separately from the pixel denominator.
 #
 # The work is the canonical sweep, parity/sweep.py, run fresh (goldens minted in
 # this run, candidates rendered by nm-render from the DSL with libnoisemaker's
@@ -71,6 +72,8 @@ fail_infra() {
 NM_RENDER="${NM_RENDER:-$ROOT/build/nm-render}"
 [ -x "$NM_RENDER" ] || fail_infra "nm-render not found at $NM_RENDER (cmake --build build --target nm-render)"
 export NM_RENDER
+export NM_DSL="${NM_DSL:-$(dirname "$NM_RENDER")/nm-dump}"
+[ -x "$NM_DSL" ] || fail_infra "nm-dump is required for the fixture compiler checks"
 export NM_CATALOG_EFFECTS_DIR="${NM_CATALOG_EFFECTS_DIR:-$ROOT/build/catalog/effects}"
 [ -d "$NM_CATALOG_EFFECTS_DIR" ] || fail_infra "no built catalog at $NM_CATALOG_EFFECTS_DIR"
 
@@ -93,6 +96,10 @@ if ! "$PY" -c 'import numpy, PIL' 2>/dev/null; then
       || fail_infra "cannot create .cache/parity-venv with numpy and pillow"
   fi
   PY="$ROOT/.cache/parity-venv/bin/python"
+fi
+
+if [ ${#CASE_ARGS[@]} -eq 0 ]; then
+  "$PY" "$ROOT/parity/check_hash.py" >&2 || { echo "hash parity failed" >&2; exit 1; }
 fi
 
 # ---- sweep + classification ---------------------------------------------------------

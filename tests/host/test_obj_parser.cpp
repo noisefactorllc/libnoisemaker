@@ -14,7 +14,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -55,8 +54,6 @@ libnoisemaker::ObjMeshData parse(const char16_t* text) {
 } // namespace
 
 int main() {
-    const float inf = std::numeric_limits<float>::infinity();
-
     // Quad with v/vt/vn: fan triangulation, reversed winding (v0, v2, v1).
     {
         const auto mesh = parse(u"v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\n"
@@ -114,11 +111,41 @@ int main() {
               "computed normals: 0.00005 rounds up to 0.0001, a separate key");
     }
 
-    // Normals present in the file but not referenced: placeholders, not
-    // computed normals.
+    // Normals present in the file but not referenced: computed normals.
     {
         const auto mesh = parse(u"v 0 0 0\nv 1 0 0\nv 0 1 0\nvn 1 0 0\nf 1 2 3\n");
-        check(equals(mesh.normals, {0, 0, 1, 0, 0, 1, 0, 0, 1}), "unreferenced vn: (0, 0, 1) placeholders");
+        check(equals(mesh.normals, {0, 0, -1, 0, 0, -1, 0, 0, -1}), "unreferenced vn: computed normals");
+    }
+
+    // File normals become unit vectors. A zero or non-numeric one is computed.
+    {
+        const auto mesh = parse(u"v 0 0 0\nv 1 0 0\nv 0 1 0\nvn 0 3 4\nvn 0 0 0\nvn 1 x 0\nf 1//1 2//2 3//3\n");
+        check(equals(mesh.normals, {0, 0.6f, 0.8f, 0, 0, -1, 0, 0, -1}), "vn: normalized, or computed when unusable");
+    }
+
+    // Negative indices count back from the elements read so far, and `#`
+    // starts a comment anywhere on a line.
+    {
+        const auto mesh = parse(u"v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0.5 0.25\nvn 0 0 2\n"
+                                u"f -3/-1/-1 -2/-1/-1 -1/-2/-1\nv 5 5 5 # tail\nf -1 1 2 # 3\n");
+        check(equals(mesh.positions, {0, 0, 0, 0, 1, 0, 1, 0, 0, 5, 5, 5, 1, 0, 0, 0, 0, 0}),
+              "relative indices: positions");
+        check(equals(std::vector<float>(mesh.uvs.begin(), mesh.uvs.begin() + 6), {0.5f, 0.25f, 0, 0, 0.5f, 0.25f}),
+              "relative indices: -2 of one uv is a placeholder");
+        check(equals(std::vector<float>(mesh.normals.begin(), mesh.normals.begin() + 9), {0, 0, 1, 0, 0, 1, 0, 0, 1}),
+              "computed normals leave explicit normals as they are");
+    }
+
+    // Small triangles keep their normal, huge ones do not overflow, and a
+    // degenerate triangle adds nothing to the vertices it shares.
+    {
+        check(equals(parse(u"v 0 0 0\nv 1e-5 0 0\nv 0 1e-5 0\nf 1 2 3\n").normals, {0, 0, -1, 0, 0, -1, 0, 0, -1}),
+              "computed normals: small triangle");
+        check(equals(parse(u"v 0 0 0\nv 1e308 0 0\nv -1e308 -1e308 0\nf 1 2 3\n").normals, {0, 0, 1, 0, 0, 1, 0, 0, 1}),
+              "computed normals: huge triangle");
+        check(equals(parse(u"v 0 0 0\nv 1 0 0\nv 0 1 0\nv 2 0 0\nf 1 2 3\nf 1 2 4\n").normals,
+                     {0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, 1, 0, 0, -1}),
+              "computed normals: degenerate triangle");
     }
 
     // Unresolved indices take placeholders.
@@ -130,8 +157,8 @@ int main() {
         check(equals(std::vector<float>(mesh.normals.begin(), mesh.normals.begin() + 9), {0, 1, 0, 0, 0, 1, 0, 0, 1}),
               "placeholders: missing or out-of-range normal is (0, 0, 1)");
         check(equals(std::vector<float>(mesh.positions.begin() + 9, mesh.positions.end()),
-                     {1, 2, 3, 0, 0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 0, 0, 0, 0}),
-              "placeholders: indices 0 and -1 are invalid (no relative indices)");
+                     {1, 2, 3, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 0, 0, 0}),
+              "placeholders: index 0 is invalid, -1 is the last vertex");
     }
 
     // parseInt field semantics: "1.9" -> 1, "+2" -> 2, empty uv field -> -1.
@@ -141,15 +168,15 @@ int main() {
         check(equals(mesh.uvs, {0.5f, 0.25f, 0, 0, 0, 0}), "parseInt: empty or non-numeric uv field is a placeholder");
     }
 
-    // parseFloat prefixes and `|| 0`.
+    // parseFloat prefixes; a non-finite number is 0.
     {
         const auto mesh = parse(u"v 1e400 -0 abc\nv .5 5. -.5e1\nv 0x10 1_000 Infinityx\nf 1 2 3\n");
         check(mesh.vertexCount == 3, "numbers: one triangle");
-        check(equals(mesh.positions, {inf, 0, 0, 0, 1, inf, 0.5f, 5, -5}), "numbers: overflow, prefixes, hex and separators");
-        check(sameBits(mesh.positions[1], 0.0f), "numbers: -0 from `-0 || 0` is +0");
+        check(equals(mesh.positions, {0, 0, 0, 0, 1, 0, 0.5f, 5, -5}), "numbers: overflow, prefixes, hex and separators");
+        check(sameBits(mesh.positions[1], 0.0f), "numbers: -0 becomes +0");
         const auto more = parse(u"v -Infinity 1e 2e+\nv\nv 5e-324 1.7976931348623159e308 -1e-400\nf 1 2 3\n");
-        check(equals(more.positions, {-inf, 1, 2, 0, inf, 0, 0, 0, 0}),
-              "numbers: -Infinity, dangling exponents, overflow to Infinity, missing values");
+        check(equals(more.positions, {0, 1, 2, 0, 0, 0, 0, 0, 0}),
+              "numbers: -Infinity, dangling exponents, overflow, missing values");
         check(sameBits(more.positions[3], 0.0f) && sameBits(more.positions[5], 0.0f),
               "numbers: a Float32-underflowing denormal and -1e-400 store +0");
     }

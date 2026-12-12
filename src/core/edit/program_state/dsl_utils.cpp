@@ -32,6 +32,21 @@ Value compile_state_dsl(const JsString& dsl, EffectRegistry& registry) {
     return libnoisemaker::validate(JsObject(libnoisemaker::parse(libnoisemaker::lexTokens(dsl))), registry).raw();
 }
 
+Value extract_shaders_pragma(const Value& dsl) {
+    if (!dsl.is_string()) return Value::null();
+    const JsString& text = dsl.as_string();
+    const auto word = [&](std::size_t at) {
+        const char16_t ch = at < text.size() ? text[at] : u' ';
+        return (ch >= u'a' && ch <= u'z') || (ch >= u'A' && ch <= u'Z') || (ch >= u'0' && ch <= u'9') || ch == u'_';
+    };
+    const JsString name = u"shaders";
+    std::size_t at = text.find(name);
+    while (at != JsString::npos && ((at > 0 && word(at - 1)) || word(at + name.size()))) at = text.find(name, at + 1);
+    if (at == JsString::npos) return Value::null();
+    const Value directive = property(libnoisemaker::parse(libnoisemaker::lexTokens(text)), u"shaders");
+    return jsv::truthy(directive) ? property(directive, u"value") : Value::null();
+}
+
 Value extract_effects_from_dsl(const JsString& dsl, EffectRegistry& registry) {
     Array effects;
     if (dsl.empty()) return Value(std::move(effects));

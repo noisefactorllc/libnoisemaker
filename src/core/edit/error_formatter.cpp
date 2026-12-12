@@ -73,32 +73,6 @@ JsString text(const Value& value) {
     return {};
 }
 
-double number(const Value& value) {
-    switch (value.kind()) {
-        case Value::Kind::Undefined: return std::numeric_limits<double>::quiet_NaN();
-        case Value::Kind::Null: return 0;
-        case Value::Kind::Bool: return value.as_bool() ? 1 : 0;
-        case Value::Kind::Number: return value.as_number();
-        default: return js::stringToNumber(text(value));
-    }
-}
-
-double js_min(double a, double b) {
-    return std::isnan(a) || std::isnan(b) ? std::numeric_limits<double>::quiet_NaN() : std::min(a, b);
-}
-
-double js_max(double a, double b) {
-    return std::isnan(a) || std::isnan(b) ? std::numeric_limits<double>::quiet_NaN() : std::max(a, b);
-}
-
-double add_context(double line, const Value& context) {
-    if (context.is_string() || context.is_array() || context.is_object() || context.is_function() ||
-        context.is_float32_array()) {
-        return number(Value(js_number_to_string(line) + text(context)));
-    }
-    return line + number(context);
-}
-
 bool whitespace(char16_t unit) {
     return js::isWhiteSpace(unit) || js::isLineTerminator(unit);
 }
@@ -179,13 +153,6 @@ std::vector<JsString> lines(const JsString& source) {
     return result;
 }
 
-JsString line_at(const std::vector<JsString>& source, double line) {
-    if (!std::isfinite(line) || line < 1 || std::floor(line) != line || line > source.size()) {
-        return u"undefined";
-    }
-    return source[static_cast<size_t>(line) - 1];
-}
-
 JsString joined(const std::vector<JsString>& parts) {
     JsString result;
     for (const auto& part : parts) {
@@ -209,44 +176,49 @@ bool is_dsl_syntax_error(const Value& error) {
 JsString format_dsl_error(const Value& source, const Value& error, const Value& options) {
     const Value message = field(error, u"message");
     if (!truthy(error)) return u"Unknown error";
-    if (!message.is_string()) return text(error);
+    if (!message.is_string()) {
+        try {
+            return text(error);
+        } catch (const std::runtime_error&) {
+            // Object.prototype.toString.call(error)
+            return error.is_array() ? u"[object Array]" : u"[object Object]";
+        }
+    }
     const JsString& raw = message.as_string();
     const JsString core = extract_message(raw);
     const auto location = parse_location(raw);
-    if (!location || !truthy(source)) return u"SyntaxError: " + core;
-    if (!source.is_string()) throw std::runtime_error("source.split is not a function");
-    if (options.is_null()) throw std::runtime_error("Cannot read properties of null (reading 'contextLines')");
+    if (!location || !source.is_string() || source.as_string().empty()) return u"SyntaxError: " + core;
 
-    Value context = field(options, u"contextLines");
-    if (context.is_undefined()) context = Value(2);
-    const double context_n = number(context);
+    const Value context_option = field(options, u"contextLines");
+    const double context = context_option.is_number() && std::isfinite(context_option.as_number())
+        ? std::max(0.0, std::floor(context_option.as_number())) : 2.0;
     const double error_line = location->first;
     const double error_col = location->second;
     const auto source_lines = lines(source.as_string());
     const double line_count = static_cast<double>(source_lines.size());
-    const double last_line = js_min(add_context(error_line, context), line_count);
-    const size_t width = js_number_to_string(last_line).size();
     std::vector<JsString> parts = {
         u"SyntaxError: " + core,
-        u"  --> line " + js_number_to_string(error_line) + u", column " + js_number_to_string(error_col),
-        JsString()
+        u"  --> line " + js_number_to_string(error_line) + u", column " + js_number_to_string(error_col)
     };
-    const double start = js_max(1.0, error_line - context_n);
-    for (double line = start; line < error_line && parts.size() < 100000; line += 1) {
-        parts.push_back(u"  " + padded_number(line, width) + u" | " + line_at(source_lines, line));
-    }
-    JsString error_text;
-    if (std::isfinite(error_line) && error_line >= 1 && std::floor(error_line) == error_line &&
-        error_line <= source_lines.size()) {
-        error_text = source_lines[static_cast<size_t>(error_line) - 1];
-    }
-    parts.push_back(u"  " + padded_number(error_line, width) + u" | " + error_text);
-    if (!std::isfinite(error_col) || error_col > 1000000) throw std::runtime_error("Invalid string length");
-    const size_t padding = static_cast<size_t>(js_max(0.0, error_col - 1.0));
-    parts.push_back(JsString(width + 3 + padding, u' ') + u"^-- error here");
-    const double end = js_min(line_count, add_context(error_line, context));
-    for (double line = error_line + 1; line <= end && parts.size() < 100000; line += 1) {
-        parts.push_back(u"  " + padded_number(line, width) + u" | " + line_at(source_lines, line));
+    // A line before the program has no source to show.
+    if (error_line < 1) return joined(parts);
+
+    // A line past the end shows the program's last lines and marks the end of
+    // the program after the final one.
+    const bool past_end = error_line > line_count;
+    const double start = past_end ? std::max(1.0, line_count - std::max(1.0, context) + 1)
+                                  : std::max(1.0, error_line - context);
+    const double end = past_end ? line_count : std::min(line_count, error_line + context);
+    const double marked = past_end ? line_count : error_line;
+    const size_t width = js_number_to_string(end).size();
+    parts.push_back({});
+    for (double line = start; line <= end; line += 1) {
+        parts.push_back(u"  " + padded_number(line, width) + u" | " + source_lines[static_cast<size_t>(line) - 1]);
+        if (line != marked) continue;
+        if (!std::isfinite(error_col) || error_col > 1000000) throw std::runtime_error("Invalid string length");
+        // The "  N | " prefix, then one space per column before the reported one.
+        const size_t padding = width + 5 + static_cast<size_t>(std::max(0.0, error_col - 1.0));
+        parts.push_back(JsString(padding, u' ') + (past_end ? u"^-- end of program" : u"^-- error here"));
     }
     return joined(parts);
 }

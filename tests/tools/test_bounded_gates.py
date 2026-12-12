@@ -176,14 +176,20 @@ class BoundedGateTests(unittest.TestCase):
                     self.assertEqual('fixtures.json', row['suite'].name)
                     self.assertEqual({'index': row['partition'], 'count': 64},
                                      json.loads(row['suite'].read_text())[key][0]['partition'])
-            ordinary_commands = [row['command'][1] for row in plan if row['group'] == 'gate']
+            gates = [row['command'] for row in plan if row['group'] == 'gate']
+            ordinary_commands = [command[1] for command in gates]
+            frontend = [(command[2], '--isolated' in command) for command in gates
+                        if command[1] == 'parity/check_frontend.mjs']
+            self.assertEqual(
+                [(stage, False) for stage in ('tokens', 'ast', 'validated', 'unparsed',
+                                              'expanded', 'graph', 'graph-normalized')]
+                + [(stage, True) for stage in ('validated', 'expanded', 'graph') for _ in range(2)],
+                frontend)
             self.assertEqual(
                 ['tools/catalog/fetch-catalog.mjs', 'tools/catalog/check-catalog.mjs',
                  'tools/generate-kit-compat.mjs', 'tools/check-readme-lock.py',
                  'parity/check_func_bodies_differential.mjs']
-                # One frontend child per stage: the stages together exceed
-                # the 300 s bound, and every stage covers the same programs.
-                + ['parity/check_frontend.mjs'] * 12
+                + ['parity/check_frontend.mjs'] * len(frontend)
                 + ['parity/check_wgsl.mjs', 'parity/check_uniforms.mjs',
                    'parity/check_backend.mjs', 'parity/check_js_math.mjs', 'parity/check_pipeline.mjs',
                    'parity/check_registry.mjs', 'parity/check_midi_state.mjs',

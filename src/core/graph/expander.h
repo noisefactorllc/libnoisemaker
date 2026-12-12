@@ -105,6 +105,7 @@ struct ExpandedPass {
     // correct phys_N assignment (reference/04 §1.3).
     JsVector<std::pair<JsText, JsText>> inputs;
     JsVector<std::pair<JsText, JsText>> outputs;
+    bool hasOutputs = true;  // false for a pass that writes only through storageTextures
 
     JsObject uniforms;  // name -> literal value (bool/double/string/array/{type:'Oscillator',...})
 
@@ -114,6 +115,7 @@ struct ExpandedPass {
     JsValue effectFunc = JsValue(JsValue::Undefined);      // undefined for blit (normalizer supplies 'blit')
     JsValue effectNamespace = JsValue(JsValue::Undefined); // undefined for blit; JSON null if effectDef.namespace unset
     JsValue nodeId = JsValue(JsValue::Undefined);          // undefined ONLY for the final-chain blit
+    JsText stateId;  // the key the element's own textures carry; emitted only when keyed by `_id:`
     JsValue stepIndex = JsValue(JsValue::Undefined);       // undefined ONLY for the final-chain blit
 
     bool inheritsVolumeSize = false;  // emitted only if true (both raw + normalized shapes)
@@ -131,6 +133,8 @@ struct ExpandedPass {
     // runtime writes a changed parameter to these aliased uniforms too
     // (Backend::applyStepParameterValues).
     JsObject uniformAliases;  // emitted only if non-empty
+
+    JsObject inlineInputs;  // an inline starter's bound inputs; emitted only if non-empty
 };
 
 // Full expand() result (reference/03 §1: `{ passes, errors, programs,
@@ -144,7 +148,18 @@ struct ExpandResult {
     // Per-step external texture bindings ({textureId, uniform, stepIndex, effect}), one per
     // texture id, so hosts can enumerate media texture ids (reference expander mediaSteps).
     JsArray mediaSteps;
+    // Element identity -> {op, key, state: {name: keyed name}} for each element
+    // keyed by its `_id:`.
+    JsObject elementKeys;
+    // Step index -> {op, state: {name: key}[, shared: {name: binding}]}: each
+    // element's own state, and its references to the owners of shared groups.
+    JsObject stepStateKeys;
+    // Every `shared` binding of stepStateKeys, in expansion order.
+    JsArray cooperatingBindings;
 };
+
+// The members of the reference's expand() result, in its order.
+Object expandResultJson(const ExpandResult& expanded);
 
 // Expands `validated` (libnoisemaker::validate()'s output: {plans, diagnostics,
 // render, vars, searchNamespaces}) into a Render Graph. `registry` supplies

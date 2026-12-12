@@ -1,9 +1,19 @@
 #pragma once
 #include "core/edit/jsv.h"
 #include "core/lang/effect_registry.h"
+#include <cstddef>
 #include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
 
 namespace libnoisemaker {
+// The positionals and keywords that an edited step's call is written with.
+struct SourceCallEdit {
+    Value args;
+    Value kwargs;
+};
 struct UnparseOptions {
     Value enums;
     Value omit_search_directive;
@@ -17,6 +27,14 @@ struct UnparseOptions {
     std::function<Value(const Value&, const Value&)> get_effect_def;
     std::function<Value(const Value&, const Value&)> custom_formatter;
     std::function<Value(const Value&)> format_temp;
+    // The lets declared before the text being written.
+    std::set<JsString> visible_lets;
+    // Write each use of a let by name. Unset: when the program draws.
+    std::optional<bool> keep_let_names;
+    // Call arguments are parser nodes, not compiled values.
+    bool let_arguments = false;
+    // Edits of calls written from their parser nodes, by node identity.
+    std::shared_ptr<const std::map<std::size_t, SourceCallEdit>> source_call_edits;
     static UnparseOptions from_value(const Value& source, const EffectRegistry* registry = nullptr);
 };
 JsString format_lossless_number(double value);

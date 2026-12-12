@@ -147,6 +147,20 @@ int main() {
               "NOT phys_0 (A's slot, numerically lower but pushed SECOND) -- proves push-order priority");
     }
 
+    {
+        using namespace libnoisemaker;
+        const JsVector<PassIO> passes = {
+            {{}, {u"node_0_out"}, u"node_0"},
+            {{u"id_probe@filter.fx_inputTex"}, {u"unused", u"unused"}, u"node_1", u"id_probe@filter.fx"},
+            {{}, {u"a", u"b", u"c"}, u"node_2"},
+        };
+        const auto alloc = allocateResources(passes);
+        check(alloc.value(u"unused") == JsText(u"phys_1"), "a keyed input holds its upstream allocation");
+        check(alloc.value(u"a") == JsText(u"phys_0") && alloc.value(u"b") == JsText(u"phys_1")
+                  && alloc.value(u"c") == JsText(u"phys_2"),
+              "release inputs before unused outputs and release each physical slot once");
+    }
+
     if (g_failures == 0) {
         std::printf("ALL PASS (test_resources)\n");
         return 0;

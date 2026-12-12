@@ -44,7 +44,8 @@ const REF = resolve(process.env.NM_REFERENCE_ROOT)
 // records, and each message on one line.
 console.log = console.warn = console.info = console.error = (...args) => process.stderr.write(args.map(String).join(' ') + '\n')
 const { bootstrapReference } = await import(pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), 'reference-oracle.mjs')).href)
-await bootstrapReference()
+const reference = await bootstrapReference()
+const { ProgramState } = await import(pathToFileURL(join(REF, 'demo/shaders/lib/program-state.js')).href)
 const { WebGPUBackend } = await import(pathToFileURL(join(REF, 'shaders/src/runtime/backends/webgpu.js')).href)
 const { Pipeline } = await import(pathToFileURL(join(REF, 'shaders/src/runtime/pipeline.js')).href)
 // The page's renderer, for its parameter path: CanvasRenderer methods on a
@@ -161,7 +162,7 @@ for await (const line of lines) {
       case 'create':
         mock = createMockDevice()
         backend = new WebGPUBackend(mock.device, null)
-        pipeline = new Pipeline(decodeGraph(op.graph), backend, op.options ?? {})
+        pipeline = new Pipeline(op.source ? reference.compileGraph(op.source) : decodeGraph(op.graph), backend, op.options ?? {})
         midiState = null
         audioState = null
         break
@@ -205,6 +206,10 @@ for await (const line of lines) {
       case 'audioDeviceRawUnavailable': audioState.setDeviceRawUnavailable(op.id); break
       case 'getAudioInputRequirements': result = plain(pipeline.getAudioInputRequirements()); break
       case 'syncTime': pipeline.syncTime(op.time); break
+      case 'setLoopDuration': pipeline.setLoopDuration(op.seconds); break
+      case 'setLoopRunning': pipeline.setLoopRunning(op.running); break
+      case 'markEdit': pipeline.markEdit(); break
+      case 'resetSimulation': pipeline.resetSimulation(op.time); break
       case 'setTileRegion': pipeline.setTileRegion({ offset: op.offset, fullResolution: op.fullResolution, renderScale: op.renderScale }); break
       case 'clearTileRegion': pipeline.clearTileRegion(); break
       case 'clearSurface': pipeline.clearSurface(op.name); break
@@ -214,7 +219,11 @@ for await (const line of lines) {
         const renderer = Object.create(CanvasRenderer.prototype)
         renderer._pipeline = pipeline
         renderer._enums = mergedEnums
-        renderer.applyStepParameterValues(decodeValue(op.values))
+        if (op.source) {
+          const state = new ProgramState()
+          state.fromDsl(op.source)
+          renderer.applyStepParameterValues(state.getAllStepValues())
+        } else renderer.applyStepParameterValues(decodeValue(op.values))
         break
       }
       case 'broadcastChainScopedParam': pipeline.broadcastChainScopedParam(passAt(op.pass), op.uniformName, op.scopedName); break

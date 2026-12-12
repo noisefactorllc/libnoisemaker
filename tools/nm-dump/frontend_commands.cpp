@@ -1,5 +1,6 @@
 #include "frontend_commands.h"
 
+#include "core/edit/unparser.h"
 #include "core/lang/diagnostics.h"
 #include "core/lang/effect_registry.h"
 #include "core/lang/lexer.h"
@@ -34,16 +35,6 @@ std::string read_text(const std::string& path) {
     return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
 }
 
-void plain_ast(libnoisemaker::Value& value) {
-    if (value.is_array()) {
-        for (auto& item : value.as_array()) plain_ast(item);
-    } else if (value.is_object()) {
-        auto& object = value.as_object();
-        object.erase(u"subchainArgumentDiagnostics");  // Reference JSON omits this hidden member.
-        for (const auto& key : object.keys()) plain_ast(object[key]);
-    }
-}
-
 void restore_ast_sidecars(libnoisemaker::Value& isolated, const libnoisemaker::Value& sidecars) {
     if (!sidecars.is_array()) throw std::invalid_argument("isolated AST sidecars must be an array");
     for (const auto& entry : sidecars.as_array()) {
@@ -62,7 +53,7 @@ void restore_ast_sidecars(libnoisemaker::Value& isolated, const libnoisemaker::V
             } else throw std::invalid_argument("isolated AST sidecar path is absent");
         }
         if (!target->is_object()) throw std::invalid_argument("isolated AST sidecar target must be an object");
-        for (const auto* key : {u"planIndex", u"position", u"subchainArgumentDiagnostics"})
+        for (const auto* key : {u"directiveComments", u"planIndex", u"position", u"subchainArgumentDiagnostics"})
             if (const auto* value = fields->as_object().find(key)) target->as_object().define_hidden(key, *value);
     }
 }
@@ -72,20 +63,6 @@ libnoisemaker::EffectRegistry& registry_instance() {
     static const bool loaded = (registry.loadEmbedded(), true);
     (void)loaded;
     return registry;
-}
-
-libnoisemaker::Value expansion_json(const libnoisemaker::ExpandResult& expanded) {
-    libnoisemaker::Array passes;
-    passes.reserve(expanded.passes.size());
-    for (const auto& pass : expanded.passes) passes.push_back(libnoisemaker::toRawPassJson(pass));
-    libnoisemaker::Object result;
-    result.set(u"passes", libnoisemaker::Value(std::move(passes)));
-    result.set(u"errors", expanded.errors.raw());
-    result.set(u"programs", expanded.programs.raw());
-    result.set(u"textureSpecs", expanded.textureSpecs.raw());
-    result.set(u"renderSurface", expanded.renderSurface.raw());
-    result.set(u"mediaSteps", expanded.mediaSteps.raw());
-    return libnoisemaker::Value(result);
 }
 
 libnoisemaker::Value normalized_graph(const libnoisemaker::JsString& source) {
@@ -115,14 +92,16 @@ libnoisemaker::Value result_for(const std::string& stage, const libnoisemaker::J
     }
     if (stage == "expanded") {
         const libnoisemaker::Value validated = isolated ? *isolated : libnoisemaker::validate(libnoisemaker::parse(libnoisemaker::lexTokens(source)), registry_instance());
-        return expansion_json(libnoisemaker::expand(libnoisemaker::JsObject(validated), registry_instance()));
+        return libnoisemaker::Value(libnoisemaker::expandResultJson(libnoisemaker::expand(libnoisemaker::JsObject(validated), registry_instance())));
     }
     if (stage == "validated") {
         libnoisemaker::Value ast = isolated ? *isolated : libnoisemaker::parse(libnoisemaker::lexTokens(source));
         if (isolated && sidecars) restore_ast_sidecars(ast, *sidecars);
-        libnoisemaker::Value validated = libnoisemaker::validate(ast, registry_instance());
-        plain_ast(validated);
-        return validated;
+        return libnoisemaker::validate(ast, registry_instance());
+    }
+    if (stage == "unparsed") {
+        const libnoisemaker::Value validated = libnoisemaker::validate(libnoisemaker::parse(libnoisemaker::lexTokens(source)), registry_instance());
+        return libnoisemaker::Value(libnoisemaker::unparse(validated, libnoisemaker::Value(), libnoisemaker::UnparseOptions{}, registry_instance()));
     }
     const auto tokens = libnoisemaker::lexTokens(source);
     if (stage == "tokens") {
@@ -135,11 +114,7 @@ libnoisemaker::Value result_for(const std::string& stage, const libnoisemaker::J
         }
         return libnoisemaker::Value(std::move(result));
     }
-    if (stage == "ast") {
-        libnoisemaker::Value ast = libnoisemaker::parse(tokens);
-        plain_ast(ast);
-        return ast;
-    }
+    if (stage == "ast") return libnoisemaker::parse(tokens);
     throw std::invalid_argument("unsupported frontend stage: " + stage);
 }
 }  // namespace
@@ -150,7 +125,7 @@ int dump(int argc, char** argv) {
         return 2;
     }
     const std::string stage = argv[0];
-    if (stage != "tokens" && stage != "ast" && stage != "validated" &&
+    if (stage != "tokens" && stage != "ast" && stage != "validated" && stage != "unparsed" &&
         stage != "expanded" && stage != "graph" && stage != "graph-normalized") {
         std::cerr << "nm-dump: stage " << stage << " is not implemented\n";
         return 2;

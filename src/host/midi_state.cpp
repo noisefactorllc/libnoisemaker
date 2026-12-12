@@ -61,6 +61,7 @@ Value optionalInt(const std::optional<int>& value) {
 
 void MidiState::Channel::noteOn(int noteKey, int noteVelocity, const HeldNote* sourceNote,
                                 const Origin& origin, double now) {
+    if (noteKey < 0 || noteKey > 127 || noteVelocity < 0 || noteVelocity > 127) return;
     key = noteKey;
     velocity = noteVelocity;
     gate = 1;
@@ -136,6 +137,7 @@ void MidiState::Channel::clearNotes() {
 }
 
 void MidiState::Channel::noteOff(int noteKey) {
+    if (noteKey < 0 || noteKey > 127) return;
     gate = 0;
     keys[noteKey] = 0;
     heldNotes.erase(std::remove_if(heldNotes.begin(), heldNotes.end(),

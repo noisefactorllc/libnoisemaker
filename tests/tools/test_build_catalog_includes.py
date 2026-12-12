@@ -42,6 +42,13 @@ class TestBuildCatalogIncludes(unittest.TestCase):
         self.assertIn("nm_hash", res.stdout)
         self.assertIn("nm_nested", res.stdout)
 
+    def test_replaces_the_include_line_with_the_header(self) -> None:
+        (self.shared / "ended.glsl").write_bytes(b"float a;\n")
+        (self.shared / "open.glsl").write_bytes(b"float b;")
+        res = run_expand('#include "shared/ended.glsl"\n#include "shared/open.glsl"\nvoid main() {}\n', self.shared)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.stdout, "float a;\nfloat b;\nvoid main() {}\n")
+
     def test_ignores_commented_includes(self) -> None:
         src = '// #include "shared/missing.glsl"\n/*\n#include "shared/missing2.glsl"\n*/\nvoid main() {}\n'
         res = run_expand(src, self.shared)

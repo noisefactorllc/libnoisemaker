@@ -1,5 +1,9 @@
 #include "core/edit/unparser.h"
+#include "core/lang/arg_values.h"
 #include "core/lang/enums.h"
+#include "core/lang/seeding.h"
+#include "core/lang/string_literals.h"
+#include "core/lang/validator.h"
 #include "core/value/json.h"
 #include "core/value/js_number.h"
 #include <algorithm>
@@ -7,10 +11,11 @@
 #include <functional>
 #include <iterator>
 #include <limits>
-#include <locale>
 #include <map>
-#include <sstream>
-#include <unordered_set>
+#include <memory>
+#include <optional>
+#include <set>
+#include <utility>
 
 namespace libnoisemaker {
 
@@ -30,6 +35,23 @@ Value field(const Value& v, const JsString& key) { return jsv::get_opt(v, key); 
 bool is(const Value& v, const char16_t* type) { return jsv::strict_equals(field(v, u"type"), Value(type)); }
 JsString text(const Value& v) { return jsv::to_string(v); }
 Value fallback(const Value& a, const Value& b) { return jsv::truthy(a) ? a : b; }
+// An own member of an object, or undefined.
+bool has_own(const Value& v, const JsString& key) { return v.is_object() && v.as_object().find(key); }
+Value own(const Value& v, const JsString& key) { return has_own(v, key) ? *v.as_object().find(key) : Value(); }
+// The type of an argument that is DSL text already.
+constexpr char16_t kRawDsl[] = u"_RawDsl";
+// An element id as a string: a compiled step carries it as a string, and a
+// `let` value or a parsed node as a String node.
+Value element_id_value(const Value& v) {
+    if (v.is_string()) return v;
+    const Value value = v.is_object() && is(v, u"String") ? field(v, u"value") : Value();
+    return value.is_string() ? value : Value();
+}
+// The namespace of a call written as from(namespace, call).
+Value override_namespace(const Value& call) {
+    const Value ns = field(call, u"namespace");
+    return jsv::truthy(field(ns, u"fromOverride")) ? fallback(field(ns, u"resolved"), field(ns, u"name")) : Value::null();
+}
 JsString join_text(const std::vector<JsString>& parts, const JsString& separator) {
     JsString out;
     for (size_t i = 0; i < parts.size(); ++i) {
@@ -69,16 +91,24 @@ bool enum_path(const JsString& s) {
     }
     return count > 1;
 }
-JsString hex_component(const Value& value, bool clamp) {
-    double v = jsv::to_number(value) * 255.0;
-    v = std::floor(v + 0.5);
-    if (clamp && !std::isnan(v)) v = std::clamp(v, 0.0, 255.0);
-    return jsv::pad_start(jsv::number_to_hex(v), 2, u'0');
+// One channel of a colour as two hex digits. A value that is not a finite
+// number reads as 0.
+JsString hex_component(const Value& value) {
+    const double channel = jsv::is_finite_number(value) ? value.as_number() : 0;
+    return jsv::pad_start(jsv::number_to_hex(std::clamp(std::floor(channel * 255.0 + 0.5), 0.0, 255.0)), 2, u'0');
 }
-Value hex_color(const Array& items, size_t count, bool clamp) {
+Value hex_color(const Array& items, size_t count) {
     JsString out = u"#";
-    for (size_t i = 0; i < count; ++i) out += hex_component(i < items.size() ? items[i] : Value(), clamp);
+    for (size_t i = 0; i < count; ++i) out += hex_component(i < items.size() ? items[i] : Value());
     return Value(out);
+}
+// Format an [r,g,b,a] colour back to a #RRGGBB / #RRGGBBAA literal.
+JsString format_color_literal(const Value& components) {
+    Array channels = components.is_array() ? components.as_array() : Array{};
+    if (components.is_float32_array())
+        for (float v : components.as_float32_array()) channels.emplace_back(static_cast<double>(v));
+    const bool alpha = channels.size() >= 4 && jsv::is_finite_number(channels[3]) && channels[3].as_number() < 1;
+    return text(hex_color(channels, alpha ? 4 : 3));
 }
 Value ref_type(const Value& value, const Value& spec, const Value& type) {
     if (jsv::strict_equals(type, u"surface")) {
@@ -108,24 +138,31 @@ Value format_array(const Array& a, const Value& type, const UnparseOptions& opti
     bool color = jsv::strict_equals(type, u"color");
     if (all_numbers && a.size() == 2) return Value(u"vec2(" + format_list(a, options) + u")");
     if (all_numbers && a.size() == 3)
-        return color ? hex_color(a, 3, true) : Value(u"vec3(" + format_list(a, options) + u")");
-    if (all_numbers && a.size() == 4) return hex_color(a, 4, jsv::strict_equals(type, u"vec4") ? false : true);
-    if (color && a.size() >= 3) return hex_color(a, 3, true);
+        return color ? hex_color(a, 3) : Value(u"vec3(" + format_list(a, options) + u")");
+    if (all_numbers && a.size() == 4) {
+        // A hex color holds channels from 0 to 1; other finite values keep
+        // their digits in vec4(...).
+        const auto in_range = [](const Value& v) { return v.as_number() >= 0 && v.as_number() <= 1; };
+        if (std::all_of(a.begin(), a.end(), jsv::is_finite_number) && !std::all_of(a.begin(), a.end(), in_range))
+            return Value(u"vec4(" + format_list(a, options) + u")");
+        return hex_color(a, 4);
+    }
+    if (color && a.size() >= 3) return hex_color(a, 3);
     Array head;
     for (size_t i = 0; i < std::min<size_t>(3, a.size()); ++i) head.push_back(a[i]);
     return Value(u"vec3(" + format_list(head, options) + u")");
 }
-Value name_or(const Value& key, const std::vector<JsString>& names, const char16_t* fallback_name) {
-    Array values;
-    for (const auto& name : names) values.emplace_back(name);
-    return fallback(jsv::get_v(Value(values), key), Value(fallback_name));
+template <size_t N>
+JsString indexed_name(const char16_t* const (&names)[N], const Value& index, const char16_t* fallback_name) {
+    const double n = index.is_number() ? index.as_number() : -1;
+    return n >= 0 && n < static_cast<double>(N) && std::floor(n) == n ? names[static_cast<size_t>(n)] : fallback_name;
 }
 Value format_oscillator(const Value& v) {
     static const char16_t* names[] = {u"sine", u"tri", u"saw", u"sawInv", u"square", u"noise1d", u"noise2d"};
     Value ast = field(v, u"_ast");
     if (is(ast, u"Oscillator")) return format_let_expr(ast);
     Value kind = jsv::get(v, u"oscType");
-    JsString name = text(name_or(kind, std::vector<JsString>(std::begin(names), std::end(names)), u"sine"));
+    JsString name = indexed_name(names, kind, u"sine");
     std::vector<JsString> parts{u"type: oscKind." + name};
     for (const auto& [key, def] : std::initializer_list<std::pair<const char16_t*, double>>{
              {u"min", 0}, {u"max", 1}, {u"speed", 1}, {u"offset", 0}, {u"seed", 1}}) {
@@ -154,7 +191,7 @@ Value format_midi(const Value& v) {
     Value members = jsv::get(v, u"members");
     if (!members.is_undefined()) parts.push_back(u"members: " + text(members));
     Value mode = jsv::get(v, u"mode");
-    JsString mode_name = text(name_or(mode, std::vector<JsString>(std::begin(names), std::end(names)), u"velocity"));
+    JsString mode_name = indexed_name(names, mode, u"velocity");
     if (mode_name != u"velocity") parts.push_back(u"mode: midiMode." + mode_name);
     for (const char16_t* key : {u"cc", u"nrpn"}) {
         Value x = jsv::get(v, key);
@@ -179,7 +216,7 @@ Value format_audio(const Value& v) {
     Value ast = field(v, u"_ast");
     if (is(ast, u"Audio")) return format_let_expr(ast);
     std::vector<JsString> parts{u"band: audioBand." +
-                                text(name_or(band, std::vector<JsString>(std::begin(names), std::end(names)), u"low"))};
+                                indexed_name(names, band, u"low")};
     for (const auto& [key, def] : std::initializer_list<std::pair<const char16_t*, double>>{{u"min", 0}, {u"max", 1}}) {
         Value x = jsv::get(v, key);
         if (!jsv::strict_equals(x, Value(def))) parts.push_back(JsString(key) + u": " + format_number_text(x));
@@ -209,15 +246,19 @@ Value format_object(const Value& value, const Value& spec, const UnparseOptions&
     if (is(ast, u"Oscillator")) return format_oscillator(value);
     if (is(ast, u"Midi")) return format_midi(value);
     if (is(ast, u"Audio")) return format_audio(value);
-    if (is(value, u"Read")) {
-        Value surface = field(value, u"surface");
-        return Value(u"read(" + text(fallback(field(surface, u"name"), surface)) + u")");
-    }
-    if (is(value, u"Read3D")) {
-        Value t = field(value, u"tex3d"), g = field(value, u"geo");
-        JsString out = u"read3d(" + text(fallback(field(t, u"name"), t));
-        if (jsv::truthy(g)) out += u", " + text(fallback(field(g, u"name"), g));
-        return Value(out + u")");
+    if (is(value, u"Read") || is(value, u"Read3D")) {
+        // Positional form without an `_id`, keyword form with one.
+        const bool volume = is(value, u"Read3D");
+        const Value id = element_id_value(field(value, u"_id"));
+        const auto target = [&](const char16_t* key) {
+            const Value node = field(value, key);
+            return (id.is_string() ? JsString(key) + u": " : JsString()) + text(fallback(field(node, u"name"), node));
+        };
+        std::vector<JsString> parts;
+        if (id.is_string()) parts.push_back(u"_id: " + format_string_literal(id.as_string()));
+        parts.push_back(target(volume ? u"tex3d" : u"surface"));
+        if (volume && jsv::truthy(field(value, u"geo"))) parts.push_back(target(u"geo"));
+        return Value((volume ? u"read3d(" : u"read(") + join_text(parts, u", ") + u")");
     }
     for (const char16_t* kind : {u"OutputRef", u"SourceRef", u"VolRef", u"GeoRef"})
         if (is(value, kind)) return field(value, u"name");
@@ -244,8 +285,13 @@ Value format_object(const Value& value, const Value& spec, const UnparseOptions&
             Array a;
             for (size_t i = 0; i < static_cast<size_t>(n); ++i)
                 a.push_back(field(value, utf8_to_js(std::to_string(i))));
-            if (std::all_of(a.begin(), a.end(), [](const Value& x) { return x.is_number(); }))
-                return format_array(a, field(spec, u"type"), options);
+            if (std::all_of(a.begin(), a.end(), [](const Value& x) { return x.is_number(); })) {
+                // Short vectors keep the numbers' own text here.
+                const Value type = field(spec, u"type");
+                if (a.size() == 4 || (a.size() == 3 && jsv::strict_equals(type, u"color")))
+                    return format_array(a, type, options);
+                return Value((a.size() == 2 ? u"vec2(" : u"vec3(") + jsv::join(a, u", ") + u")");
+            }
         }
     }
     return Value(jsv::to_string(value));
@@ -509,14 +555,15 @@ Value format_value(const Value& value, const Value& spec, const UnparseOptions& 
         size_t pos = 0;
         while (pos <= path.size()) {
             auto end = path.find(u'.', pos);
-            node = field(node, path.substr(pos, end == JsString::npos ? JsString::npos : end - pos));
+            node = own(node, path.substr(pos, end == JsString::npos ? JsString::npos : end - pos));
             if (end == JsString::npos) break;
             pos = end + 1;
         }
-        for (const auto& [name, item] : jsv::entries(node)) {
-            Value candidate = jsv::has_property(item, u"value") ? field(item, u"value") : item;
-            if (jsv::strict_equals(candidate, value)) return Value(name);
-        }
+        if (jsv::is_object_like(node))
+            for (const auto& [name, item] : jsv::entries(node)) {
+                Value candidate = has_own(item, u"value") ? own(item, u"value") : item;
+                if (jsv::strict_equals(candidate, value)) return Value(name);
+            }
     }
     if (jsv::truthy(enum_spec) && value.is_string()) {
         JsString prefix = text(enum_spec) + u".";
@@ -535,176 +582,162 @@ Value format_value(const Value& value, const Value& spec, const UnparseOptions& 
     if (value.is_number()) return Value(format_lossless_number(value.as_number()));
     if (value.is_string()) {
         const auto& s = value.as_string();
-        if (!s.empty() && s[0] == u'#') return value;
+        // A hex color literal stays unquoted unless the parameter is a string.
+        const auto hex_digit = [](char16_t c) {
+            return (c >= u'0' && c <= u'9') || (c >= u'a' && c <= u'f') || (c >= u'A' && c <= u'F');
+        };
+        if (!jsv::strict_equals(type, u"string") && (s.size() == 4 || s.size() == 7 || s.size() == 9) && s[0] == u'#'
+            && std::all_of(s.begin() + 1, s.end(), hex_digit))
+            return value;
         bool quoted = jsv::strict_equals(type, u"string") || (!identifier(s) && !enum_path(s));
         if (quoted) return Value(format_string_literal(s));
         return value;
     }
     if (value.is_array()) return format_array(value.as_array(), type, options);
+    if (value.is_float32_array()) {
+        Array items;
+        for (float v : value.as_float32_array()) items.emplace_back(static_cast<double>(v));
+        return format_array(items, type, options);
+    }
     if (value.is_object()) return format_object(value, spec, options);
     return Value(jsv::to_string(value));
 }
+namespace {
+// An effect expression in a binding needs the AST writer for the whole chain,
+// including sibling arguments. Ordinary bindings stay on the host formatter.
+bool is_ast_expression(const Value& arg) {
+    for (const char16_t* type : {u"Call", u"Chain", u"Ident", u"Random", u"Binary", u"Unary", u"ArrayLiteral"})
+        if (is(arg, type)) return true;
+    return false;
+}
+bool has_ast_expression(const Value& call) {
+    if (!is(call, u"Call")) return false;
+    const Value args = field(call, u"args");
+    if (args.is_array() && std::any_of(args.as_array().begin(), args.as_array().end(), is_ast_expression)) return true;
+    const Array kwargs = jsv::values(fallback(field(call, u"kwargs"), Value(Object{})));
+    return std::any_of(kwargs.begin(), kwargs.end(), is_ast_expression);
+}
+Value format_let_binding(const Value& expr, const UnparseOptions& options) {
+    bool has_expression = has_ast_expression(expr);
+    if (is(expr, u"Chain")) {
+        const Value chain = field(expr, u"chain");
+        if (chain.is_null() || chain.is_undefined()) throw jsv::cannot_read(chain, u"some");
+        if (!chain.is_array()) throw jsv::not_a_function(u"calls.some");
+        has_expression = std::any_of(chain.as_array().begin(), chain.as_array().end(), has_ast_expression);
+    }
+    if (!has_expression) return format_let_expr(expr, options);
+    UnparseOptions expression_options = options;
+    expression_options.let_arguments = true;
+    return format_let_expr(expr, expression_options);
+}
+// Whether a formatted value only repeats the parameter's default.
+bool repeats_default(const Value& formatted, const Value& spec, const Value& default_spec, const UnparseOptions& options) {
+    const Value def = field(default_spec, u"default");
+    if (def.is_undefined()) return false;
+    const Value formatted_default = format_value(def, spec, options);
+    // For surface params, 'none' is explicit when set (so the expander binds
+    // the blank texture), unless the default is 'none'.
+    const bool explicit_none = jsv::strict_equals(field(spec, u"type"), u"surface") &&
+                               jsv::strict_equals(formatted, u"none") && !jsv::strict_equals(formatted_default, u"none");
+    return jsv::strict_equals(formatted, formatted_default) && !explicit_none;
+}
+}
 JsString unparse_call(const Value& call, const UnparseOptions& options) {
     Value name = jsv::get(call, u"name");
-    std::vector<Value> parts;
-    Value specs = jsv::truthy(options.specs) ? options.specs : Value(Object{});
+    std::vector<JsString> parts;
     bool multiline = !jsv::strict_equals(options.multiline_kwargs, Value(false));
     double base = jsv::is_finite_number(options.indent) ? options.indent.as_number() : 0;
     JsString parent_indent = jsv::repeat(u" ", std::max(0.0, base));
     JsString child_indent = jsv::repeat(u" ", std::max(0.0, base + 2));
+    // Let declarations retain parser nodes. The host's value formatter works
+    // on compiled parameters, so a binding's expressions are written as DSL.
+    const auto format_argument = [&](const Value& value, const Value& spec, const Value& source_form = Value()) {
+        if (is(value, u"Color") && (options.let_arguments || field(value, u"value").is_array()))
+            return Value(format_color_literal(field(value, u"value")));
+        if (options.let_arguments && jsv::truthy(field(value, u"type"))) return format_let_expr(value, options);
+        return format_value(value, spec, options, source_form);
+    };
+    // Source-preserved positional arguments that must precede keywords.
+    const Value leading = field(call, u"leadingArgs");
+    if (jsv::truthy(leading))
+        for (const auto& arg : jsv::iterate(leading, u"call.leadingArgs")) parts.push_back(text(format_argument(arg, Value::null())));
     Value kwargs = jsv::get(call, u"kwargs");
+    // The element id goes first among the keywords
+    const Value element_id = element_id_value(field(kwargs, u"_id"));
+    if (element_id.is_string()) parts.push_back(u"_id: " + format_string_literal(element_id.as_string()));
+    const Value random_sources = field(call, u"randomSources"), inherited_seeds = field(call, u"inheritedSeeds");
+    const Value authored_seeds = field(call, u"authoredSeeds"), keep_keys = field(call, u"keepKeys");
+    const auto includes = [](const Value& list, const JsString& key) {
+        return list.is_array() && std::any_of(list.as_array().begin(), list.as_array().end(),
+                                              [&](const Value& item) { return jsv::strict_equals(item, Value(key)); });
+    };
     size_t kwarg_count = jsv::truthy(kwargs) ? jsv::keys(kwargs).size() : 0;
     if (kwarg_count)
         for (const auto& [key, value] : jsv::entries(kwargs)) {
-            if (key == u"_skip" && jsv::strict_equals(value, Value(false))) continue;
-            Value spec = fallback(jsv::member(specs, key), Value::null());
-            Value default_spec = jsv::truthy(spec) ? spec : fallback(field(options.schema_specs, key), Value::null());
-            Value source_form = field(field(call, u"argSources"), key);
-            if (jsv::truthy(default_spec)) {
-                Value def = field(default_spec, u"default");
-                if (!def.is_undefined()) {
-                    Value formatted = format_value(value, spec, options, source_form);
-                    Value formatted_default = format_value(def, spec, options);
-                    bool explicit_none = jsv::strict_equals(field(spec, u"type"), u"surface") &&
-                                         jsv::strict_equals(formatted, u"none") &&
-                                         !jsv::strict_equals(formatted_default, u"none");
-                    if (jsv::strict_equals(formatted, formatted_default) && !explicit_none) continue;
-                }
+            // An override of null or undefined removes the id
+            if (key == u"_id" && (element_id.is_string() || value.is_null() || value.is_undefined())) continue;
+            // Migrated draw-key origin for merged effects stays quoted like _id
+            if (key == u"_drawOp") {
+                const Value origin = element_id_value(value);
+                if (origin.is_string()) parts.push_back(u"_drawOp: " + format_string_literal(origin.as_string()));
+                continue;
             }
-            parts.emplace_back(key + u": " + text(format_value(value, spec, options, source_form)));
+            // Skip _skip: false, unless it overrides a let that skips
+            if (key == u"_skip" && jsv::strict_equals(value, Value(false)) && !jsv::truthy(field(call, u"writeSkipFalse")))
+                continue;
+            // An inherited effect seed is drawn from the program seed; the
+            // source never holds it.
+            if (jsv::truthy(own(inherited_seeds, key))) continue;
+            // A value drawn by a random call is written as the call.
+            if (const Value random = own(random_sources, key); jsv::truthy(random)) {
+                UnparseOptions source_options = options;
+                source_options.let_arguments = true;
+                parts.push_back(key + u": " + text(format_let_expr(random, source_options)));
+                continue;
+            }
+            Value spec = fallback(own(options.specs, key), Value::null());
+            Value default_spec = jsv::truthy(spec) ? spec : own(options.schema_specs, key);
+            const Value formatted = format_argument(value, spec, own(field(call, u"argSources"), key));
+            // An authored seed is kept in a program with a seed directive,
+            // where leaving it out would make the effect inherit the program
+            // seed. A call of a let's name keeps each argument it writes: the
+            // let would supply its own value otherwise.
+            if (!includes(authored_seeds, key) && !includes(keep_keys, key)
+                && repeats_default(formatted, spec, default_spec, options))
+                continue;
+            parts.push_back(key + u": " + text(formatted));
         }
     Value args = jsv::get(call, u"args");
     if (jsv::truthy(args) && jsv::to_number(field(args, u"length")) > 0)
         for (const auto& arg : jsv::iterate(args, u"call.args"))
-            parts.push_back(format_value(arg, Value::null(), options));
+            parts.push_back(text(format_argument(arg, Value::null())));
     bool has_kwargs = kwarg_count > 0 && !parts.empty();
     JsString op = text(name);
     if (multiline && has_kwargs && parts.size() > 2) {
-        std::vector<JsString> lines;
-        for (const auto& part : parts) lines.push_back(child_indent + text(part));
-        return op + u"(\n" + join_text(lines, u",\n") + u"\n" + parent_indent + u")";
+        for (JsString& part : parts) part = child_indent + part;
+        return op + u"(\n" + join_text(parts, u",\n") + u"\n" + parent_indent + u")";
     }
-    return op + u"(" + jsv::join(parts, u", ") + u")";
+    return op + u"(" + join_text(parts, u", ") + u")";
 }
 JsString unparse_chain(const Value& chain, const UnparseOptions& options) {
     if (chain.is_null() || chain.is_undefined()) throw jsv::cannot_read(chain, u"map");
     if (!chain.is_array()) throw jsv::not_a_function(u"chain.map");
     std::vector<JsString> parts;
-    for (size_t i = 0; i < chain.as_array().size(); ++i) {
-        UnparseOptions o = options;
-        o.indent = Value(i ? 2 : 0);
-        parts.push_back(unparse_call(chain.as_array()[i], o));
+    UnparseOptions call_options = options;
+    for (const Value& call : chain.as_array()) {
+        call_options.indent = Value(parts.empty() ? 0 : 2);
+        const JsString code = unparse_call(call, call_options);
+        const Value ns = override_namespace(call);
+        parts.push_back(jsv::truthy(ns) ? u"from(" + text(ns) + u", " + code + u")" : code);
     }
     return join_text(parts, u"\n  .");
 }
 namespace {
 Value numeric_node(const Value& node) { return is(node, u"Number") ? field(node, u"value") : Value(); }
-JsString decoded_literal(const Value& raw) {
-    JsString s = text(raw);
-    Value parsed = jsv::json_parse_string_body(s);
-    if (parsed.is_string()) return parsed.as_string();
-    JsString out;
-    auto append_escape = [&](const JsString& next) {
-        if (next.size() != 1) {
-            out.push_back(u'\\');
-            out += next;
-            return;
-        }
-        char16_t ch = next[0];
-        switch (ch) {
-            case u'\'':
-                out.push_back(u'\'');
-                break;
-            case u'"':
-                out.push_back(u'"');
-                break;
-            case u'\\':
-                out.push_back(u'\\');
-                break;
-            case u'n':
-                out.push_back(u'\n');
-                break;
-            case u'r':
-                out.push_back(u'\r');
-                break;
-            case u't':
-                out.push_back(u'\t');
-                break;
-            case u'b':
-                out.push_back(u'\b');
-                break;
-            case u'f':
-                out.push_back(u'\f');
-                break;
-            case u'v':
-                out.push_back(u'\v');
-                break;
-            case u'0':
-                out.push_back(u'\0');
-                break;
-            default:
-                out.push_back(u'\\');
-                out.push_back(ch);
-                break;
-        }
-    };
-    if (!raw.is_string()) {
-        double length = jsv::to_number(jsv::member(raw, u"length"));
-        for (size_t i = 0; static_cast<double>(i) < length && i < 10000; ++i) {
-            Value item = jsv::get_v(raw, Value(static_cast<double>(i)));
-            if (jsv::strict_equals(item, Value(u"\\")) && static_cast<double>(i + 1) < length) {
-                append_escape(text(jsv::get_v(raw, Value(static_cast<double>(++i)))));
-            } else
-                out += text(item);
-        }
-        return out;
-    }
-    for (size_t i = 0; i < s.size(); ++i) {
-        if (s[i] != u'\\' || i + 1 >= s.size()) {
-            out.push_back(s[i]);
-            continue;
-        }
-        char16_t next = s[++i];
-        switch (next) {
-            case u'\'':
-                out.push_back(u'\'');
-                break;
-            case u'"':
-                out.push_back(u'"');
-                break;
-            case u'\\':
-                out.push_back(u'\\');
-                break;
-            case u'n':
-                out.push_back(u'\n');
-                break;
-            case u'r':
-                out.push_back(u'\r');
-                break;
-            case u't':
-                out.push_back(u'\t');
-                break;
-            case u'b':
-                out.push_back(u'\b');
-                break;
-            case u'f':
-                out.push_back(u'\f');
-                break;
-            case u'v':
-                out.push_back(u'\v');
-                break;
-            case u'0':
-                out.push_back(u'\0');
-                break;
-            default:
-                out.push_back(u'\\');
-                out.push_back(next);
-                break;
-        }
-    }
-    return out;
+JsString quoted_decoded(const Value& raw) {
+    if (!raw.is_string()) throw JsError(u"TypeError", u"decodeJsonStringLiteralContent requires a string");
+    return jsv::quote_json_utf16(decodeJsonStringLiteralContent(raw.as_string()));
 }
-JsString quoted_decoded(const Value& raw) { return jsv::quote_json_utf16(decoded_literal(raw)); }
 Value last_segment(const Value& path) {
     double index = jsv::to_number(jsv::get(path, u"length")) - 1;
     return jsv::get_v(path, Value(index));
@@ -739,7 +772,10 @@ Value format_let_oscillator(const Value& expr, const UnparseOptions& options) {
         constexpr double count = std::size(names);
         if (n.is_number() && n.as_number() >= 0 && n.as_number() < count && std::floor(n.as_number()) == n.as_number())
             type = u"oscKind." + JsString(names[static_cast<int>(n.as_number())]);
-    }
+        else
+            type = text(format_let_expr(kind, options));
+    } else if (jsv::truthy(kind))
+        type = text(format_let_expr(kind, options));
     std::vector<JsString> parts{u"type: " + type};
     for (const auto& [key, def] : std::initializer_list<std::pair<const char16_t*, double>>{
              {u"min", 0}, {u"max", 1}, {u"speed", 1}, {u"offset", 0}, {u"seed", 1}})
@@ -757,8 +793,10 @@ Value format_let_midi(const Value& expr, const UnparseOptions& options) {
         if (n != u"velocity") mode_text = u"midiMode." + n;
     } else if (is(mode, u"Ident"))
         mode_text = text(field(mode, u"name"));
-    else if (is(mode, u"Number") && !jsv::strict_equals(field(mode, u"value"), 4))
-        mode_text = text(field(mode, u"value"));
+    else if (is(mode, u"Number")) {
+        if (!jsv::strict_equals(field(mode, u"value"), 4)) mode_text = text(field(mode, u"value"));
+    } else if (jsv::truthy(mode))
+        mode_text = text(format_let_expr(mode, options));
     if (!mode_text.empty()) parts.push_back(u"mode: " + mode_text);
     for (const auto& [key, def] :
          std::initializer_list<std::pair<const char16_t*, double>>{{u"min", 0}, {u"max", 1}, {u"sensitivity", 1}})
@@ -793,88 +831,23 @@ Value format_let_audio(const Value& expr, const UnparseOptions& options) {
     return Value(u"audio(" + join_text(parts, u", ") + u")");
 }
 
-// Arrays in let bindings hold syntax nodes, before parameter normalization.
-// Emit their original expression shapes, including nested lists and calls.
-JsString format_array_expression(const Value& node) {
-    DepthGuard guard;
-    if (node.is_null() || node.is_undefined()) return u"null";
-    const auto var = field(node, u"_varRef");
-    if (var.is_string()) return var.as_string();
-    const auto type = text(field(node, u"type"));
-    const auto value = field(node, u"value");
-    if (type == u"ArrayLiteral" || type == u"Chain") {
-        std::vector<JsString> parts;
-        for (const auto& item : jsv::iterate_anon(field(node, type == u"ArrayLiteral" ? u"elements" : u"chain"))) {
-            parts.push_back(format_array_expression(item));
-        }
-        return type == u"ArrayLiteral" ? u"[" + join_text(parts, u", ") + u"]" : join_text(parts, u".");
-    }
-    if (type == u"Call" || type == u"Oscillator" || type == u"Midi" || type == u"Audio") {
-        std::vector<JsString> parts;
-        if (type == u"Call") {
-            for (const auto& arg : jsv::iterate_anon(field(node, u"args"))) parts.push_back(format_array_expression(arg));
-            for (const auto& [key, arg] : jsv::entries(fallback(field(node, u"kwargs"), Value(Object{})))) {
-                parts.push_back(key + u": " + format_array_expression(arg));
-            }
-            return text(field(node, u"name")) + u"(" + join_text(parts, u", ") + u")";
-        }
-        const auto add = [&](const char16_t* name, const char16_t* key) {
-            const auto arg = field(node, key);
-            if (!arg.is_undefined()) parts.push_back(JsString(name) + u": " + format_array_expression(arg));
-        };
-        if (type == u"Oscillator") {
-            add(u"type", u"oscType");
-            for (const auto key : {u"min", u"max", u"speed", u"offset", u"seed"}) add(key, key);
-            return u"osc(" + join_text(parts, u", ") + u")";
-        }
-        if (type == u"Midi") {
-            for (const auto key : {u"channel", u"mode", u"min", u"max", u"sensitivity", u"cc", u"nrpn", u"zone", u"members", u"name", u"id"}) add(key, key);
-            return u"midi(" + join_text(parts, u", ") + u")";
-        }
-        for (const auto key : {u"band", u"min", u"max", u"channel", u"name", u"id"}) add(key, key);
-        return u"audio(" + join_text(parts, u", ") + u")";
-    }
-    if (type == u"Member") {
-        const Value path = field(node, u"path");
-        if (path.is_null() || path.is_undefined()) return u"";
-        if (!path.is_array()) throw jsv::not_a_function(u"(node.path ?? []).join");
-        return jsv::join(path.as_array(), u".");
-    }
-    if (type == u"Ident" || type == u"OutputRef" || type == u"VolRef" || type == u"GeoRef" || type == u"SourceRef"
-        || type == u"MeshRef" || type == u"RgbaRef" || type == u"VelRef" || type == u"XyzRef") {
-        return text(field(node, u"name"));
-    }
-    if (type == u"String") return u"\"" + text(value) + u"\"";
-    if (type == u"Boolean") return jsv::truthy(value) ? u"true" : u"false";
-    if (type == u"Color") {
-        const Array channels = jsv::iterate(value, u"components");
-        const bool alpha = channels.size() > 3 && !channels[3].is_undefined() && !(jsv::to_number(channels[3]) >= 1);
-        return text(hex_color(channels, alpha ? 4 : 3, true));
-    }
-    if (type == u"Number") {
-        double number = jsv::to_number(value);
-        if (!std::isfinite(number)) return u"0";
-        if (std::trunc(number) != number) {
-            // Every finite double has at most 768 exact significant decimal
-            // digits (a 53-bit significand times at most 5^1074). Read the
-            // first discarded digit ourselves: JS toPrecision rounds ties
-            // away from zero, whereas the stream formatter rounds to even.
-            std::ostringstream exact;
-            exact.imbue(std::locale::classic());
-            exact.precision(767);
-            exact << std::scientific << std::abs(number);
-            const auto digits = exact.str();
-            auto mantissa = std::stoull(digits.substr(0, 1) + digits.substr(2, 9));
-            if (digits[11] >= '5') ++mantissa;
-            const int exponent = std::stoi(digits.substr(digits.find('e') + 1)) - 9;
-            std::istringstream parsed((std::signbit(number) ? "-" : "")
-                                     + std::to_string(mantissa) + "e" + std::to_string(exponent));
-            parsed.imbue(std::locale::classic());
-            parsed >> number;
-        }
-        return format_lossless_number(number);
-    }
-    throw JsError(u"Error", u"unparse: no scene emitter for AST node type '" + type + u"'");
+JsString format_expressions(const Value& nodes, const UnparseOptions& options) {
+    std::vector<JsString> parts;
+    if (nodes.is_array())
+        for (const Value& node : nodes.as_array()) parts.push_back(text(format_let_expr(node, options)));
+    return join_text(parts, u", ");
+}
+// A side of an operator. A lower-precedence operand is parenthesized, and a
+// right operand of equal precedence, which the parser would otherwise regroup
+// to the left.
+JsString format_operand(const Value& node, const Value& outer_op, bool right, const UnparseOptions& options) {
+    const JsString code = text(format_let_expr(node, options));
+    if (!is(node, u"Binary") || jsv::truthy(field(node, u"_varRef"))) return code;
+    const auto precedence = [](const Value& op) {
+        return jsv::strict_equals(op, Value(u"*")) || jsv::strict_equals(op, Value(u"/")) ? 2 : 1;
+    };
+    const int inner = precedence(field(node, u"op")), outer = precedence(outer_op);
+    return inner < outer || (right && inner == outer) ? u"(" + code + u")" : code;
 }
 }
 Value format_let_expr(const Value& expr, const UnparseOptions& options) {
@@ -885,7 +858,24 @@ Value format_let_expr(const Value& expr, const UnparseOptions& options) {
     Value type = field(expr, u"type");
     if (!type.is_string()) return format_value(expr, Value::null(), options);
     const auto& t = type.as_string();
-    if (t == u"ArrayLiteral") return Value(format_array_expression(expr));
+    if (t == u"Random") {
+        JsString parts = format_expressions(field(expr, u"args"), options);
+        for (const auto& [key, value] : jsv::entries(field(expr, u"kwargs")))
+            parts += (parts.empty() ? u"" : u", ") + key + u": " + text(format_let_expr(value, options));
+        return Value(text(field(expr, u"fn")) + u"(" + parts + u")");
+    }
+    if (t == u"Binary") {
+        const Value op = field(expr, u"op");
+        return Value(format_operand(field(expr, u"left"), op, false, options) + u" " + text(op) + u" "
+                     + format_operand(field(expr, u"right"), op, true, options));
+    }
+    if (t == u"Unary") {
+        const Value arg = field(expr, u"arg");
+        const JsString code = text(format_let_expr(arg, options));
+        return Value(is(arg, u"Binary") && !jsv::truthy(field(arg, u"_varRef")) ? u"-(" + code + u")" : u"-" + code);
+    }
+    if (t == u"Color" && field(expr, u"value").is_array()) return Value(format_color_literal(field(expr, u"value")));
+    if (t == u"ArrayLiteral") return Value(u"[" + format_expressions(field(expr, u"elements"), options) + u"]");
     if (t == u"Number") return Value(format_lossless_value(field(expr, u"value")));
     if (t == u"String") {
         Value raw = field(expr, u"value");
@@ -904,7 +894,29 @@ Value format_let_expr(const Value& expr, const UnparseOptions& options) {
     if (t == u"Oscillator") return format_let_oscillator(expr, options);
     if (t == u"Midi") return format_let_midi(expr, options);
     if (t == u"Audio") return format_let_audio(expr, options);
-    if (t == u"Call") return Value(unparse_call(expr, options));
+    if (t == u"Call") {
+        // A vector constructor with a bound component is a value, not an
+        // effect call: its osc(), midi() and audio() arguments are parser
+        // nodes, which unparse_call would format as compiled values.
+        const Value name = field(expr, u"name"), args = field(expr, u"args");
+        const bool vector = jsv::strict_equals(name, u"vec2") || jsv::strict_equals(name, u"vec3")
+            || jsv::strict_equals(name, u"vec4");
+        if (vector && !jsv::truthy(field(expr, u"kwargs")) && args.is_array()
+            && std::any_of(args.as_array().begin(), args.as_array().end(), [](const Value& arg) {
+                   return is(arg, u"Oscillator") || is(arg, u"Midi") || is(arg, u"Audio");
+               }))
+            return Value(text(name) + u"(" + format_expressions(args, options) + u")");
+        JsString code;
+        if (has_ast_expression(expr) && !options.let_arguments) {
+            UnparseOptions expression_options = options;
+            expression_options.let_arguments = true;
+            code = unparse_call(expr, expression_options);
+        } else {
+            code = unparse_call(expr, options);
+        }
+        const Value ns = override_namespace(expr);
+        return Value(jsv::truthy(ns) ? u"from(" + text(ns) + u", " + code + u")" : code);
+    }
     if (t == u"Chain") return Value(unparse_chain(field(expr, u"chain"), options));
     if (t == u"Func")
         // The parser keeps the arrow-function body as source text.
@@ -975,8 +987,24 @@ JsString join_chain(const std::vector<ChainElement>& chain) {
 }
 Value name_or_self(const Value& v) { return fallback(field(v, u"name"), v); }
 Value override_at(const Value& overrides, size_t index) {
-    return jsv::get(overrides, utf8_to_js(std::to_string(index)));
+    return field(overrides, utf8_to_js(std::to_string(index)));
 }
+bool nullish(const Value& v) { return v.is_null() || v.is_undefined(); }
+const Array& items_of(const Value& v) {
+    static const Array empty;
+    return v.is_array() ? v.as_array() : empty;
+}
+Array items_of(Value&& v) { return v.is_array() ? std::move(v.as_array()) : Array{}; }
+bool includes(const Value& list, const JsString& key) {
+    const Array& items = items_of(list);
+    return std::any_of(items.begin(), items.end(), [&](const Value& item) { return jsv::strict_equals(item, Value(key)); });
+}
+void push_comments(std::vector<JsString>& lines, const Value& comments) {
+    for (const Value& comment : items_of(comments)) lines.push_back(nullish(comment) ? JsString() : text(comment));
+}
+
+// The op schema the validator fills default values from, keyed by parameter,
+// for a step without an effect definition.
 Value specs_for(const OpSpec* op) {
     Object result;
     if (!op) return Value(result);
@@ -991,15 +1019,406 @@ Value specs_for(const OpSpec* op) {
     }
     return Value(result);
 }
+Value effect_definition(const Value& step, const UnparseOptions& options) {
+    if (!options.get_effect_def) return Value::null();
+    const Value ns = field(step, u"namespace");
+    return options.get_effect_def(field(step, u"op"),
+                                  fallback(field(ns, u"namespace"), fallback(field(ns, u"resolved"), Value::null())));
 }
-// The reference builds a Set from `compiled.plans` (or []) and iterates
-// `compiled.vars` (or []). A truthy non-iterable value raises this
-// TypeError before any output line is built.
-JsString not_iterable_error(const Value& v) {
-    if (v.is_object()) return u"object is not iterable (cannot read property Symbol(Symbol.iterator))";
-    if (v.is_number()) return u"number " + jsv::to_string(v) + u" is not iterable (cannot read property Symbol(Symbol.iterator))";
-    if (v.is_bool()) return u"boolean " + jsv::to_string(v) + u" is not iterable (cannot read property Symbol(Symbol.iterator))";
-    return u"value is not iterable (cannot read property Symbol(Symbol.iterator))";
+// A size a consumer inherits from its producer, which the runtime ignores.
+bool is_inherited_size(const Value& specs, const JsString& key) {
+    return (key == u"volumeSize" || key == u"stateSize")
+        && jsv::strict_equals(field(field(own(specs, key), u"ui"), u"control"), Value(false));
+}
+bool same_text(const Value& a, const Value& b) { return jsv::strict_equals(format_value(a), format_value(b)); }
+
+// Whether a compiled program draws: the validator saw a random call, a maybe
+// decision or an inherited seed, or the program has a seed directive.
+bool program_draws(const Value& compiled) {
+    // The validator's record, and a seed directive a host set afterwards.
+    return jsv::strict_equals(field(compiled, u"draws"), Value(true)) || !field(compiled, u"seed").is_undefined();
+}
+
+// A statement or chain the unparser writes from its parser node.
+bool has_structure(const Value& node) {
+    if (is(node, u"MaybeStmt")) return true;
+    const Value chain = field(node, u"chain");
+    const Array& links = items_of(chain);
+    return std::any_of(links.begin(), links.end(),
+                       [](const Value& link) { return is(link, u"Use") || is(link, u"MaybeTail"); });
+}
+
+// Writes a statement from its parser node. Statements with a part, a use or a
+// maybe are written this way, so the source keeps them and never their
+// expansion.
+class SourceWriter {
+public:
+    explicit SourceWriter(const UnparseOptions& options) : options_(options) {}
+
+    JsString statement(const Value& node, const JsString& indent = JsString()) const {
+        DepthGuard guard;
+        JsString out;
+        const Value comments = field(node, u"leadingComments");
+        for (const Value& comment : items_of(comments)) out += indent + text(comment) + u"\n";
+        const JsString type = text(field(node, u"type"));
+        const JsString close = u"\n" + indent + u"}";
+        if (type == u"PartDecl") {
+            return out + indent + u"part " + text(field(node, u"name")) + u" {\n" + block(field(node, u"body"), indent) + close;
+        }
+        if (type == u"MaybeStmt") {
+            return out + indent + u"maybe(" + expression(field(node, u"probability"), indent) + u") {\n"
+                + block(field(node, u"body"), indent) + close;
+        }
+        if (type == u"IfStmt") {
+            out += indent + u"if (" + expression(field(node, u"condition"), indent) + u") {\n"
+                + block(field(node, u"then"), indent) + close;
+            const Value elif = field(node, u"elif");
+            for (const Value& branch : items_of(elif)) {
+                out += u" elif (" + expression(field(branch, u"condition"), indent) + u") {\n"
+                    + block(field(branch, u"then"), indent) + close;
+            }
+            const Value otherwise = field(node, u"else");
+            if (jsv::truthy(otherwise)) out += u" else {\n" + block(otherwise, indent) + close;
+            return out;
+        }
+        if (type == u"VarAssign") {
+            return out + indent + u"let " + text(field(node, u"name")) + u" = " + expression(field(node, u"expr"), indent);
+        }
+        const Value chain = field(node, u"chain");
+        const Array& links = items_of(chain);
+        if (type == u"ChainTail") return out + tail(links, 0, indent);
+        if (links.empty()) throw jsv::cannot_read(Value(), u"type");
+        out += indent + element(links.front(), indent);
+        return links.size() > 1 ? out + u"\n" + tail(links, 1, indent + u"  ") : out;
+    }
+
+private:
+    const UnparseOptions& options_;
+
+    static JsString wrap_from(const Value& call, const JsString& code) {
+        const Value ns = override_namespace(call);
+        return jsv::truthy(ns) ? u"from(" + text(ns) + u", " + code + u")" : code;
+    }
+    JsString block(const Value& body, const JsString& indent) const {
+        std::vector<JsString> lines;
+        for (const Value& item : items_of(body)) lines.push_back(statement(item, indent + u"    "));
+        return join_text(lines, u"\n");
+    }
+    // A value is a parser node. An effect or chain passed as a value is
+    // written here, as authored; unparse_call() formats compiled values.
+    JsString expression(const Value& value, const JsString& indent) const {
+        if (is(value, kRawDsl)) return text(field(value, u"text"));
+        if (!jsv::truthy(field(value, u"_varRef"))) {
+            if (is(value, u"Call")) {
+                return wrap_from(value, call(field(value, u"name"), field(value, u"args"), field(value, u"kwargs"), indent));
+            }
+            if (is(value, u"Chain")) {
+                std::vector<JsString> links;
+                const Value chain = field(value, u"chain");
+                for (const Value& link : items_of(chain)) links.push_back(element(link, indent));
+                return join_text(links, u".");
+            }
+        }
+        return text(format_let_expr(value, options_));
+    }
+    JsString call(const Value& name, const Value& args, const Value& kwargs, const JsString& indent) const {
+        std::vector<JsString> parts;
+        for (const Value& arg : items_of(args)) parts.push_back(expression(arg, indent));
+        for (const auto& [key, value] : jsv::entries(kwargs)) parts.push_back(key + u": " + expression(value, indent));
+        return text(name) + u"(" + join_text(parts, u", ") + u")";
+    }
+    JsString id_part(const Value& node, const JsString& indent) const {
+        const Value written = field(node, u"_id");
+        if (written.is_undefined()) return JsString();
+        const Value id = element_id_value(written);
+        return u"_id: " + (id.is_string() ? format_string_literal(id.as_string()) : expression(written, indent));
+    }
+    // A reference's name, or the text of the node that chooses it.
+    JsString reference(const Value& node, const JsString& indent, bool written = false) const {
+        const Value name = field(node, u"name");
+        if (!nullish(name)) return text(name);
+        return written ? text(node) : expression(node, indent);
+    }
+    JsString element(const Value& node, const JsString& line_indent) const {
+        const JsString type = text(field(node, u"type"));
+        const bool skipped = jsv::strict_equals(field(node, u"_skip"), Value(true));
+        if (type == u"Use") return call(Value(u"use"), Value(Array{field(node, u"target")}), field(node, u"kwargs"), line_indent);
+        if (type == u"Write" || type == u"Write3D") {
+            const JsString id = id_part(node, line_indent);
+            const JsString target = type == u"Write"
+                ? u"write(" + reference(field(node, u"surface"), line_indent, true)
+                : u"write3d(" + reference(field(node, u"tex3d"), line_indent, true) + u", "
+                    + reference(field(node, u"geo"), line_indent, true);
+            return target + (id.empty() ? JsString() : u", " + id) + u")";
+        }
+        if (type == u"Read" || type == u"Read3D") {
+            // Positional form with neither _skip nor _id, keyword form with
+            // either, so a call never mixes the two forms.
+            const bool volume = type == u"Read3D";
+            const Value geo = volume ? field(node, u"geo") : Value();
+            std::vector<std::pair<JsString, JsString>> fields{
+                {volume ? u"tex3d: " : u"surface: ",
+                 reference(field(node, volume ? u"tex3d" : u"surface"), line_indent)}};
+            if (jsv::truthy(geo)) fields.emplace_back(u"geo: ", reference(geo, line_indent));
+            const JsString id = id_part(node, line_indent);
+            const bool keywords = !id.empty() || skipped;
+            std::vector<JsString> parts;
+            if (!id.empty()) parts.push_back(id);
+            for (const auto& [keyword, value] : fields) parts.push_back(keywords ? keyword + value : value);
+            if (skipped) parts.push_back(u"_skip: true");
+            return (volume ? u"read3d(" : u"read(") + join_text(parts, u", ") + u")";
+        }
+        if (type == u"MaybeTail") {
+            const Value body = field(node, u"body");
+            return u"maybe(" + expression(field(node, u"probability"), line_indent) + u") {\n"
+                + tail(items_of(body), 0, line_indent + u"    ") + u"\n" + line_indent + u"}";
+        }
+        if (type == u"Subchain") {
+            std::vector<JsString> meta, body;
+            for (const char16_t* key : {u"name", u"id"}) {
+                const Value value = field(node, key);
+                if (jsv::truthy(value)) meta.push_back(JsString(key) + u": " + format_string_literal(text(value)));
+            }
+            const Value links = field(node, u"body");
+            for (const Value& link : items_of(links)) {
+                body.push_back(line_indent + u"    ." + element(link, line_indent + u"    "));
+            }
+            return u"subchain(" + join_text(meta, u", ") + u") {\n" + join_text(body, u"\n") + u"\n" + line_indent + u"}";
+        }
+        if (options_.source_call_edits) {
+            if (const auto identity = nodeIdentity(node)) {
+                const auto edit = options_.source_call_edits->find(*identity);
+                if (edit != options_.source_call_edits->end()) {
+                    return wrap_from(node, call(field(node, u"name"), edit->second.args, edit->second.kwargs, line_indent));
+                }
+            }
+        }
+        return wrap_from(node, call(field(node, u"name"), field(node, u"args"), field(node, u"kwargs"), line_indent));
+    }
+    // A chain fragment that continues another chain: one element per line.
+    JsString tail(const Array& links, size_t first, const JsString& line_indent) const {
+        std::vector<JsString> lines;
+        for (size_t i = first; i < links.size(); ++i) {
+            const Value comments = field(links[i], u"leadingComments");
+            for (const Value& comment : items_of(comments)) lines.push_back(line_indent + text(comment));
+            lines.push_back(line_indent + (is(links[i], u"MaybeTail") ? u"" : u".") + element(links[i], line_indent));
+        }
+        return join_text(lines, u"\n");
+    }
+};
+
+struct SourceCallStep {
+    Value step;
+    std::optional<size_t> index;
+    bool structured = false;
+};
+
+// The keywords and positionals a structured statement's call is written with
+// after its step's edits: the host's overrides, values changed in place, and
+// pinned seeds. No entry when nothing changed.
+std::optional<SourceCallEdit> source_call_edit(const SourceCallStep& entry, const Value& overrides,
+                                               const UnparseOptions& options, const EffectRegistry& registry) {
+    const Value& step = entry.step;
+    const Value source_call = field(step, u"sourceCall");
+    const Value source_kwargs = field(source_call, u"kwargs");
+    const Value args = field(step, u"args");
+    const Value effect_def = effect_definition(step, options);
+    const Value specs = fallback(field(effect_def, u"globals"), Value(Object{}));
+    const OpSpec* op = registry.getOp(JsText(text(field(step, u"op"))));
+    const Value schema = jsv::truthy(effect_def) ? Value(Object{}) : specs_for(op);
+    const auto definition = [&](const JsString& key) {
+        const Value spec = own(specs, key);
+        return nullish(spec) ? own(schema, key) : spec;
+    };
+    const auto surface_name = [](const Value& v) {
+        const Value kind = v.is_object() ? field(v, u"kind") : Value();
+        return jsv::truthy(kind) && !jsv::strict_equals(kind, Value(u"temp")) ? field(v, u"name") : v;
+    };
+    std::vector<std::pair<JsString, Value>> changed;
+    const auto find_change = [&](const JsString& key) {
+        return std::find_if(changed.begin(), changed.end(), [&](const auto& item) { return item.first == key; });
+    };
+    const auto change = [&](const JsString& key, const Value& value) {
+        const auto found = find_change(key);
+        if (found == changed.end()) changed.emplace_back(key, value);
+        else found->second = value;
+    };
+
+    // In-place host edits and deletions on a call of a let's name.
+    const Value compiled_args = field(step, u"letCallArgs");
+    const bool let_skips = jsv::truthy(field(step, u"letSkips"));
+    if (jsv::truthy(field(step, u"letCall")) && compiled_args.is_object()) {
+        for (const auto& [key, compiled_key] : jsv::entries(compiled_args)) {
+            if (!has_own(args, key)) {
+                if (key == u"_skip") {
+                    if (let_skips) change(key, Value(false));
+                } else if (const Value def = field(definition(key), u"default"); !def.is_undefined()) {
+                    change(key, def);
+                }
+            } else if (!jsv::strict_equals(Value(argValueKey(own(args, key))), compiled_key)) {
+                change(key, surface_name(own(args, key)));
+            }
+        }
+    }
+
+    const Value step_overrides = entry.index ? fallback(override_at(overrides, *entry.index), Value(Object{})) : Value(Object{});
+    for (const auto& [key, raw] : jsv::entries(step_overrides)) {
+        if (key == u"from" || key == u"temp") continue;
+        const bool meta = !key.empty() && key[0] == u'_';
+        if (meta && key != u"_skip" && key != u"_id") continue;
+        if (is_inherited_size(specs, key)) continue;
+        if (!meta && jsv::truthy(effect_def) && own(specs, key).is_undefined()) continue;
+        const Value arg = own(args, key);
+        if (jsv::strict_equals(field(arg, u"kind"), Value(u"temp"))) continue;
+        const Value before = surface_name(arg);
+        const Value after = surface_name(raw);
+        if (key == u"_skip") {
+            const bool skip = jsv::strict_equals(after, Value(true));
+            if (jsv::strict_equals(before, Value(true)) != skip) change(key, Value(skip));
+            continue;
+        }
+        const Value var = after.is_object() ? field(after, u"_varRef") : Value();
+        if (jsv::truthy(var)) {
+            if (jsv::strict_equals(field(before, u"_varRef"), var)) continue;
+            const Value written = own(source_kwargs, key);
+            if (is(written, u"Ident") && jsv::strict_equals(field(written, u"name"), var)) continue;
+        }
+        if (!same_text(after, before)) change(key, after);
+    }
+
+    const Value pinned = field(step, u"pinnedSeeds");
+    for (const Value& item : items_of(pinned)) {
+        const JsString key = text(item);
+        if (find_change(key) == changed.end() && own(source_kwargs, key).is_undefined() && !own(args, key).is_undefined()) {
+            change(key, own(args, key));
+        }
+    }
+    if (changed.empty()) return std::nullopt;
+
+    Array next_args = items_of(field(source_call, u"args"));
+    Object next_kwargs;
+    jsv::spread_into(next_kwargs, source_kwargs);
+    const auto raw_dsl = [](const JsString& code) {
+        Object node;
+        node.set(u"type", Value(kRawDsl));
+        node.set(u"text", Value(code));
+        return Value(std::move(node));
+    };
+
+    // A positional that gives an edited key becomes a keyword with the others,
+    // so no key is bound twice.
+    if (!next_args.empty()) {
+        const Value positional_params = field(step, u"sourcePositionalParams");
+        const auto names_at = [&](size_t index) {
+            std::vector<JsString> names;
+            for (const Value& entry_at : items_of(positional_params)) {
+                if (!jsv::strict_equals(jsv::get(entry_at, u"0"), Value(static_cast<double>(index)))) continue;
+                for (const Value& name : items_of(jsv::get(entry_at, u"1"))) names.push_back(text(name));
+            }
+            if (names.empty() && op && index < op->args.size()) names.push_back(op->args[index].name);
+            return names;
+        };
+        const auto is_changed = [&](const JsString& name) { return find_change(name) != changed.end(); };
+        bool collides = false;
+        if (positional_params.is_array()) {
+            for (const Value& entry_at : positional_params.as_array()) {
+                for (const Value& name : items_of(jsv::get(entry_at, u"1"))) collides = collides || is_changed(text(name));
+            }
+        } else {
+            for (size_t i = 0; op && i < next_args.size() && i < op->args.size(); ++i) {
+                collides = collides || is_changed(op->args[i].name);
+            }
+        }
+        if (collides) {
+            for (size_t i = 0; i < next_args.size(); ++i) {
+                const std::vector<JsString> names = names_at(i);
+                for (const JsString& name : names) {
+                    if (next_kwargs.has(name)) continue;
+                    if (names.size() == 1) {
+                        next_kwargs.set(name, next_args[i]);
+                    } else if (!is_changed(name) && !own(args, name).is_undefined()) {
+                        next_kwargs.set(name, raw_dsl(text(format_value(own(args, name), fallback(own(specs, name), Value::null()),
+                                                                        options, own(field(step, u"argSources"), name)))));
+                    }
+                }
+            }
+            next_args.clear();
+        }
+    }
+
+    for (const auto& [key, value] : changed) {
+        if (key == u"_skip") {
+            if (jsv::strict_equals(value, Value(true))) next_kwargs.set(key, raw_dsl(u"true"));
+            else if (let_skips) next_kwargs.set(key, raw_dsl(u"false"));
+            else next_kwargs.erase(key);
+            continue;
+        }
+        if (key == u"_id") {
+            if (nullish(value)) next_kwargs.erase(key);
+            else next_kwargs.set(key, raw_dsl(format_string_literal(text(value))));
+            continue;
+        }
+        const Value spec = fallback(own(specs, key), Value::null());
+        const Value default_spec = jsv::truthy(spec) ? spec : own(schema, key);
+        const Value formatted = format_value(value, spec, options, own(field(step, u"argSources"), key));
+        const bool keep = jsv::truthy(field(step, u"letCall")) || includes(field(step, u"authoredSeeds"), key)
+            || includes(pinned, key) || jsv::truthy(own(field(step, u"inheritedSeeds"), key));
+        if (!keep && repeats_default(formatted, spec, default_spec, options)) {
+            next_kwargs.erase(key);
+            continue;
+        }
+        next_kwargs.set(key, raw_dsl(text(formatted)));
+    }
+    return SourceCallEdit{Value(std::move(next_args)), Value(std::move(next_kwargs))};
+}
+
+// Collect the edits of calls written by SourceWriter: those of structured
+// chains, and of part bodies with one use. The body of a part with several
+// uses is never changed from one step's overrides.
+std::map<size_t, SourceCallEdit> source_call_edits(const Value& compiled, const Value& overrides,
+                                                    const UnparseOptions& options, const EffectRegistry& registry) {
+    std::map<size_t, std::vector<SourceCallStep>> steps_by_call;
+    const auto record = [&](const Value& step, std::optional<size_t> index, bool structured) {
+        if (const auto identity = nodeIdentity(field(step, u"sourceCall"))) {
+            steps_by_call[*identity].push_back({step, index, structured});
+        }
+    };
+    std::function<void(const Value&)> visit_branches = [&](const Value& plan) {
+        const auto visit = [&](const Value& body) {
+            for (const Value& sub : items_of(body)) {
+                const Value chain = field(sub, u"chain");
+                if (chain.is_array()) {
+                    for (const Value& step : chain.as_array()) record(step, std::nullopt, true);
+                } else if (sub.is_object()) {
+                    visit_branches(sub);
+                }
+            }
+        };
+        visit(field(plan, u"then"));
+        const Value elif = field(plan, u"elif");
+        for (const Value& branch : items_of(elif)) visit(field(branch, u"then"));
+        visit(field(plan, u"else"));
+    };
+    size_t index = 0;
+    const Value plans = field(compiled, u"plans");
+    for (const Value& plan : items_of(plans)) {
+        const Value chain = field(plan, u"chain");
+        if (chain.is_array()) {
+            const bool structured = has_structure(field(plan, u"source"));
+            for (const Value& step : chain.as_array()) record(step, index++, structured);
+        } else if (plan.is_object()) {
+            visit_branches(plan);
+        }
+    }
+    std::map<size_t, SourceCallEdit> edits;
+    for (const auto& [identity, entries] : steps_by_call) {
+        if (entries.size() != 1) continue;
+        const std::optional<JsString> part = seeding::owningPart(compiled, identity);
+        if (!entries.front().structured && !part) continue;
+        if (part && seeding::partInstanceCount(compiled, *part) > 1) continue;
+        if (auto edit = source_call_edit(entries.front(), overrides, options, registry)) edits.emplace(identity, std::move(*edit));
+    }
+    return edits;
 }
 
 // Unparse a compiled control-flow plan (Branch, Break, Continue or
@@ -1068,50 +1487,293 @@ JsString unparse_control_flow(const Value& plan, const Value& search, const Unpa
         body = jsv::truthy(value) ? u"return " + text(format_let_expr(value, options)) : JsString(u"return");
     } else if (t == u"VarAssign") {
         // A `let` inside a block body
-        body = u"let " + text(field(plan, u"name")) + u" = " + text(format_let_expr(field(plan, u"expr"), options));
+        body = u"let " + text(field(plan, u"name")) + u" = " + text(format_let_binding(field(plan, u"expr"), options));
     } else {
         return JsString();
     }
     // A block-level VarAssign is the parser node itself
     const Value comment_owner = jsv::truthy(source) ? source : plan;
     std::vector<JsString> parts;
-    const Value comments = field(comment_owner, u"leadingComments");
-    if (comments.is_array())
-        for (const auto& c : comments.as_array())
-            parts.push_back(c.is_null() || c.is_undefined() ? JsString() : text(c));
+    push_comments(parts, field(comment_owner, u"leadingComments"));
     parts.push_back(body);
     return join_text(parts, u"\n");
+}
+
+// The `_id:` keyword a builtin step writes back, or an empty text. An
+// override that holds an `_id` key takes precedence over the step's, and a
+// null or undefined one removes the id, as for an effect call.
+JsString builtin_id_part(const Value& step, const Value& step_override) {
+    const Value id = has_own(step_override, u"_id") ? own(step_override, u"_id") : field(field(step, u"args"), u"_id");
+    return id.is_string() ? u"_id: " + format_string_literal(id.as_string()) : JsString();
+}
+
+// The code of a builtin step other than a subchain bracket. Reads have a
+// positional form with neither `_skip` nor `_id` and a keyword form with
+// either, so a call never mixes the two forms.
+JsString builtin_code(const JsString& op, const Value& step, const Value& step_override) {
+    const Value args = field(step, u"args");
+    const JsString id = builtin_id_part(step, step_override);
+    const auto name = [&](const char16_t* key) { return text(name_or_self(field(args, key))); };
+    if (op == u"_write") return u"write(" + name(u"tex") + (id.empty() ? JsString() : u", " + id) + u")";
+    if (op == u"_write3d") {
+        return u"write3d(" + name(u"tex3d") + u", " + name(u"geo") + (id.empty() ? JsString() : u", " + id) + u")";
+    }
+    // Overrides take precedence over the step's own `_skip`.
+    const Value skip_override = field(step_override, u"_skip");
+    const bool skip = jsv::strict_equals(skip_override.is_undefined() ? field(args, u"_skip") : skip_override, Value(true));
+    const JsString lead = id.empty() ? JsString() : id + u", ";
+    const JsString tail = skip ? JsString(u", _skip: true)") : JsString(u")");
+    const bool keywords = skip || !id.empty();
+    if (op == u"_read") return keywords ? u"read(" + lead + u"surface: " + name(u"tex") + tail : u"read(" + name(u"tex") + u")";
+    return keywords ? u"read3d(" + lead + u"tex3d: " + name(u"tex3d") + u", geo: " + name(u"geo") + tail
+                    : u"read3d(" + name(u"tex3d") + u", " + name(u"geo") + u")";
+}
+
+// Writes an effect step as a call, with its edits.
+JsString effect_code(const Value& step, const Value& step_override, const Value& search, const UnparseOptions& options,
+                     const UnparseOptions& plan_options, int indent, const EffectRegistry& registry) {
+    const Value op = jsv::get(step, u"op"), args = field(step, u"args");
+    const JsString op_name = text(op);
+    const Value effect_def = effect_definition(step, options);
+    const Value namespace_value = field(step, u"namespace");
+    const Value call_ns = fallback(field(namespace_value, u"call"), namespace_value);
+    const bool from_override = jsv::strict_equals(field(call_ns, u"fromOverride"), Value(true));
+    const Value from_namespace =
+        from_override ? fallback(field(call_ns, u"resolved"),
+                                 fallback(field(call_ns, u"name"), field(namespace_value, u"resolved")))
+                      : Value::null();
+    JsString call_name = op_name;
+    for (const auto& ns : jsv::iterate(search, u"searchNamespaces")) {
+        if (!op.is_string()) {
+            if (nullish(op)) throw jsv::cannot_read(op, u"startsWith");
+            throw jsv::not_a_function(u"callName.startsWith");
+        }
+        const JsString prefix = text(ns) + u".";
+        if (call_name.rfind(prefix, 0) == 0) {
+            call_name.erase(0, prefix.size());
+            break;
+        }
+    }
+    if (jsv::truthy(from_namespace)) {
+        const JsString prefix = text(from_namespace) + u".";
+        if (call_name.rfind(prefix, 0) == 0) call_name.erase(0, prefix.size());
+    }
+    // A call of a let's name is written by that name. An `_id:` the let holds
+    // stays in the let.
+    const Value let_call = field(step, u"letCall");
+    const bool as_let_call = jsv::truthy(let_call) && jsv::strict_equals(op, field(step, u"letCallOp"))
+        && options.keep_let_names.value_or(false) && options.visible_lets.count(text(let_call)) > 0;
+    if (as_let_call) call_name = text(let_call);
+
+    // What a call of a let's name writes: the parameters written where it is
+    // called, and a seed pinned on it. A seed written in the let stays in the
+    // let. A value a host changed in place on the step is written at the call,
+    // so the edit is kept and the let form with it. A value the host deleted is
+    // written back as the default. A value the host changed or deleted is no
+    // longer drawn or inherited.
+    std::set<JsString> let_keys;
+    std::vector<JsString> deleted, edited;
+    const auto has = [](const std::vector<JsString>& list, const JsString& key) {
+        return std::find(list.begin(), list.end(), key) != list.end();
+    };
+    if (as_let_call) {
+        for (const char16_t* list : {u"letCallKeys", u"pinnedSeeds"}) {
+            const Value keys = field(step, list);
+            for (const Value& key : items_of(keys)) let_keys.insert(text(key));
+        }
+        const Value compiled_args = field(step, u"letCallArgs");
+        if (compiled_args.is_object()) {
+            for (const auto& [key, compiled_key] : jsv::entries(compiled_args)) {
+                if (!has_own(args, key)) deleted.push_back(key);
+                else if (!jsv::strict_equals(Value(argValueKey(own(args, key))), compiled_key)) edited.push_back(key);
+            }
+            let_keys.insert(deleted.begin(), deleted.end());
+            let_keys.insert(edited.begin(), edited.end());
+        }
+    }
+
+    Object random_sources, inherited_seeds;
+    jsv::spread_into(random_sources, field(step, u"randomSources"));
+    jsv::spread_into(inherited_seeds, field(step, u"inheritedSeeds"));
+    const auto set_by_host = [&](const JsString& key) {
+        random_sources.erase(key);
+        inherited_seeds.erase(key);
+    };
+    for (const JsString& key : deleted) set_by_host(key);
+    for (const JsString& key : edited) set_by_host(key);
+
+    Object kwargs;
+    const Value source_call = field(step, u"sourceCall");
+    const Value source_kwargs = field(source_call, u"kwargs");
+    const Value source_values = field(step, u"sourceArgValues");
+    if (jsv::truthy(args)) {
+        for (const auto& [key, val] : jsv::entries(args)) {
+            if (key == u"from" || key == u"temp") continue;
+            if (key == u"_skip" && !jsv::strict_equals(val, Value(true))) continue;
+            if (key == u"_id" && as_let_call && jsv::truthy(field(step, u"letCallIdFromLet"))) continue;
+            if (key == u"_drawOp" && as_let_call && jsv::truthy(field(step, u"letCallDrawOpFromLet"))) continue;
+            // The let supplies what is not written where it is called.
+            if (as_let_call && (key.empty() || key[0] != u'_') && !let_keys.count(key)) continue;
+            const Value kind = field(val, u"kind");
+            const bool temp = jsv::strict_equals(kind, Value(u"temp"));
+            const Value written = own(source_kwargs, key);
+            if (jsv::is_object_like(val) && jsv::truthy(kind) && !temp) {
+                jsv::set_plain(kwargs, key, field(val, u"name"));
+            } else if (!temp && is(written, u"Ident") && options.visible_lets.count(text(field(written, u"name"))) > 0
+                       && jsv::strict_equals(own(source_values, key), Value(argValueKey(val)))) {
+                Object reference;
+                reference.set(u"_varRef", field(written, u"name"));
+                jsv::set_plain(kwargs, key, Value(std::move(reference)));
+            } else {
+                jsv::set_plain(kwargs, key, val);
+            }
+        }
+    }
+    const Value specs = fallback(field(effect_def, u"globals"), Value(Object{}));
+    // Without an effect definition, the op schema the validator filled default
+    // values from, so kwargs that merely repeat a default stay out.
+    const Value schema = jsv::truthy(effect_def) ? Value(Object{}) : specs_for(registry.getOp(JsText(op_name)));
+    for (const JsString& key : deleted) {
+        const Value spec = own(specs, key);
+        const Value def = field(nullish(spec) ? own(schema, key) : spec, u"default");
+        if (!def.is_undefined()) kwargs.set(key, def);
+    }
+
+    for (const auto& [key, val] : jsv::entries(step_override)) {
+        const Value arg = own(args, key);
+        const bool meta = !key.empty() && key[0] == u'_';
+        // A host supplies the current value of every visible parameter as an
+        // override. An unchanged copy does not replace the let reference
+        // recovered above.
+        const Value* current = kwargs.find(key);
+        if (current && jsv::truthy(field(*current, u"_varRef")) && same_text(val, arg)) continue;
+        // A call of a let's name writes an override only where it changes the
+        // value, and keeps it even at the default.
+        if (as_let_call && !meta && !let_keys.count(key)) {
+            if (same_text(val, arg)) continue;
+            let_keys.insert(key);
+        }
+        // An override that changes a drawn value replaces its random call; one
+        // that repeats the drawn value keeps the call. An edited inherited seed
+        // becomes the effect's own seed.
+        if ((random_sources.has(key) || inherited_seeds.has(key)) && !same_text(val, arg)) set_by_host(key);
+        // With an effect definition, only its parameters are written: this
+        // keeps internal tracking values and stale values out of the source.
+        if (meta || !jsv::truthy(effect_def) || !own(specs, key).is_undefined()) jsv::set_plain(kwargs, key, val);
+    }
+
+    // A positional hex colour may splat across r, g and b at a let call. Keep
+    // the single authored colour when every component is unchanged.
+    Array leading;
+    const Value positional_params = field(step, u"sourcePositionalParams");
+    const Value source_args = field(source_call, u"args");
+    if (as_let_call && positional_params.is_array() && source_args.is_array()) {
+        std::map<double, Value> by_position;
+        for (const Value& entry : positional_params.as_array()) {
+            by_position.emplace(jsv::to_number(jsv::get(entry, u"0")), jsv::get(entry, u"1"));
+        }
+        for (const auto& [index, names] : by_position) {
+            if (index != static_cast<double>(leading.size()) || index >= static_cast<double>(source_args.as_array().size())) continue;
+            const Value& source = source_args.as_array()[static_cast<size_t>(index)];
+            if (!is(source, u"Color")) continue;
+            const Array& keys = items_of(names);
+            const bool unchanged = std::all_of(keys.begin(), keys.end(), [&](const Value& name) {
+                const JsString key = text(name);
+                const Value* current = kwargs.find(key);
+                return !has(deleted, key) && !has(edited, key) && current && same_text(*current, own(args, key));
+            });
+            if (!unchanged) continue;
+            leading.push_back(source);
+            for (const Value& name : keys) kwargs.erase(text(name));
+        }
+    }
+
+    for (const char16_t* key : {u"volumeSize", u"stateSize"}) {
+        if (kwargs.has(key) && is_inherited_size(specs, key)) kwargs.erase(key);
+    }
+
+    Object call;
+    // A let that skips the element supplies `_skip: true` to every call of its
+    // name. When the host un-skipped this call, the call writes `_skip: false`:
+    // the let would otherwise skip it again on reopen.
+    if (as_let_call && jsv::truthy(field(step, u"letSkips"))) {
+        const Value* skip = kwargs.find(u"_skip");
+        if (!skip || !jsv::strict_equals(*skip, Value(true))) {
+            kwargs.set(u"_skip", Value(false));
+            call.set(u"writeSkipFalse", Value(true));
+        }
+    }
+    call.set(u"name", Value(call_name));
+    call.set(u"kwargs", Value(std::move(kwargs)));
+    call.set(u"args", Value(Array{}));
+    if (!leading.empty()) call.set(u"leadingArgs", Value(std::move(leading)));
+    if (const Value sources = field(step, u"argSources"); jsv::truthy(sources)) call.set(u"argSources", sources);
+    call.set(u"randomSources", Value(std::move(random_sources)));
+    call.set(u"inheritedSeeds", Value(std::move(inherited_seeds)));
+    call.set(u"authoredSeeds", field(step, u"authoredSeeds"));
+    if (as_let_call) {
+        Array keep;
+        for (const JsString& key : let_keys) keep.emplace_back(key);
+        call.set(u"keepKeys", Value(std::move(keep)));
+    }
+    UnparseOptions call_options = plan_options;
+    call_options.specs = specs;
+    call_options.schema_specs = schema;
+    call_options.indent = Value(indent);
+    const JsString code = unparse_call(Value(std::move(call)), call_options);
+    // Wrap in from(namespace, call) for cross-namespace references
+    return jsv::truthy(from_namespace) ? u"from(" + text(from_namespace) + u", " + code + u")" : code;
+}
 }
 
 JsString unparse(const Value& compiled, const Value& override_input, const UnparseOptions& options_input,
                  const EffectRegistry& registry) {
     DepthGuard guard;
-    Value overrides = override_input.is_undefined() ? Value(Object{}) : override_input;
+    if (!jsv::is_object_like(compiled)) return JsString();
+    const Value overrides = jsv::is_object_like(override_input) ? override_input : Value(Object{});
     UnparseOptions options = options_input;
     if (!jsv::truthy(options.enums)) options.enums = registry.enums().std().raw();
+    // In a program that draws, an element from a let draws under the let's
+    // key, so a save writes each use of a let by name: written inline, it
+    // would draw as an element of the body.
+    if (!options.keep_let_names) options.keep_let_names = program_draws(compiled);
+    if (auto edits = source_call_edits(compiled, overrides, options, registry); !edits.empty()) {
+        options.source_call_edits = std::make_shared<const std::map<size_t, SourceCallEdit>>(std::move(edits));
+    }
     std::vector<JsString> lines;
-    Value search = fallback(jsv::get(compiled, u"searchNamespaces"), Value(Array{}));
-    Value shaders_pragma = jsv::get(compiled, u"shaders");
-    const bool has_shaders_pragma = shaders_pragma.is_string() && !shaders_pragma.as_string().empty();
+    const Value search = fallback(field(compiled, u"searchNamespaces"), Value(Array{}));
+
+    // Each directive is written after the comments that were written before
+    // it, so a program's header comments stay above its `search`.
+    const Value directive_comments = field(compiled, u"directiveComments");
+    const auto directive = [&](const char16_t* keyword, const JsString& value) {
+        push_comments(lines, own(directive_comments, keyword));
+        lines.push_back(JsString(keyword) + u" " + value);
+    };
+    bool has_directive = false;
     if (jsv::to_number(jsv::member(search, u"length")) > 0 && !jsv::truthy(options.omit_search_directive)) {
         if (!search.is_array()) throw jsv::not_a_function(u"searchNamespaces.join");
-        lines.push_back(u"search " + jsv::join(search.as_array(), u", "));
-        if (has_shaders_pragma) lines.push_back(u"shaders " + shaders_pragma.as_string());
-        lines.emplace_back();
-    } else if (has_shaders_pragma) {
-        lines.push_back(u"shaders " + shaders_pragma.as_string());
-        lines.emplace_back();
+        directive(u"search", jsv::join(search.as_array(), u", "));
+        has_directive = true;
     }
+    // The shaders pragma comes right after search, and the seed directive
+    // after every other directive.
+    for (const char16_t* keyword : {u"shaders", u"migration", u"gamut", u"seed"}) {
+        const Value value = field(compiled, keyword);
+        if (value.is_undefined()) continue;
+        directive(keyword, text(value));
+        has_directive = true;
+    }
+    if (has_directive) lines.emplace_back();
+
     // Keep statement order: each let is written before the first remaining
     // plan that followed it in the source. A let's `planIndex` points into
     // `compiled.planOrder`, the plans in source order. Without them, every
     // let comes before the plans.
-    Value plans = fallback(jsv::get(compiled, u"plans"), Value(Array{}));
-    if (jsv::truthy(plans) && !plans.is_array() && !plans.is_string() && !plans.is_float32_array())
-        throw JsError(u"TypeError", not_iterable_error(plans));
-    double plan_count = jsv::to_number(jsv::member(plans, u"length"));
-    Value plan_order = jsv::get(compiled, u"planOrder");
-    if (!plan_order.is_array()) plan_order = plans;
+    const Value plans_value = field(compiled, u"plans");
+    const Array& plans = items_of(plans_value);
+    const Value order_value = field(compiled, u"planOrder");
+    const Array& plan_order = order_value.is_array() ? order_value.as_array() : plans;
     // The reference matches plans by object identity (Set(plans) plus
     // indexOf). The compiled value reaches this unparser through copies, so
     // identity by address is meaningless; match by a fingerprint that
@@ -1124,55 +1786,63 @@ JsString unparse(const Value& compiled, const Value& override_input, const Unpar
             if (const Value* value = object.find(hidden)) key += "|" + js_to_utf8(hidden) + "=" + json::stringify(*value);
         return key;
     };
-    std::map<std::string, size_t> plan_at;
-    for (size_t i = 0; static_cast<double>(i) < plan_count; ++i) {
-        const Value plan = jsv::get_v(plans, Value(static_cast<double>(i)));
-        if (!plan.is_object()) continue;
-        plan_at.emplace(plan_key(plan), i);
-    }
-    // planOrder holds the plans in source order. Callers may mutate plans in
-    // place (routing overrides, inserted steps) without changing the count;
-    // the source plan k then still sits at index k. Only a host that removed
-    // plans makes the counts differ, and there the fingerprint scan finds the
-    // first surviving source plan.
-    std::map<size_t, std::vector<Value>> vars_before;
-    Value vars = jsv::get(compiled, u"vars");
-    if (jsv::truthy(vars) && !vars.is_array() && !vars.is_string() && !vars.is_float32_array())
-        throw JsError(u"TypeError", not_iterable_error(vars));
-    if (vars.is_array())
-        for (const Value& v : vars.as_array()) {
-            size_t at = static_cast<size_t>(plan_count);
-            Value plan_index = jsv::get(v, u"planIndex");
-            const double start = plan_index.is_number() ? plan_index.as_number() : 0.0;
-            const double order_length = jsv::to_number(jsv::member(plan_order, u"length"));
-            if (order_length == plan_count) {
-                at = static_cast<size_t>(start < plan_count ? start : plan_count);
-            } else
-            for (double k = start; k < order_length; ++k) {
-                const Value plan = jsv::get_v(plan_order, Value(k));
-                if (!plan.is_object()) continue;
-                if (const auto found = plan_at.find(plan_key(plan)); found != plan_at.end()) {
-                    at = found->second;
-                    break;
-                }
-            }
-            if (plan_count == 0) at = 0;
-            vars_before[at].push_back(v);
+    std::optional<std::map<std::string, size_t>> plan_at;
+    const auto place_at = [&](const Value& plan_index) -> size_t {
+        if (plans.empty()) return 0;
+        const double start = plan_index.is_number() ? plan_index.as_number() : 0.0;
+        if (!(start < static_cast<double>(plan_order.size()))) return plans.size();
+        const size_t first = static_cast<size_t>(std::max(0.0, start));
+        // planOrder holds the plans in source order. Callers may mutate plans
+        // in place (routing overrides, inserted steps) without changing the
+        // count; the source plan k then still sits at index k. Only a host
+        // that removed plans makes the counts differ, and there the
+        // fingerprint scan finds the first surviving source plan.
+        if (plan_order.size() == plans.size()) return first;
+        if (!plan_at) {
+            plan_at.emplace();
+            for (size_t i = 0; i < plans.size(); ++i)
+                if (plans[i].is_object()) plan_at->emplace(plan_key(plans[i]), i);
         }
+        for (size_t k = first; k < plan_order.size(); ++k) {
+            if (!plan_order[k].is_object()) continue;
+            if (const auto found = plan_at->find(plan_key(plan_order[k])); found != plan_at->end()) return found->second;
+        }
+        return plans.size();
+    };
+    Array declarations;
+    for (const char16_t* key : {u"vars", u"parts"}) {
+        const Value list = field(compiled, key);
+        for (const Value& item : items_of(list))
+            if (item.is_object()) declarations.push_back(item);
+    }
+    const auto written_before = [](const Value& a, const Value& b) {
+        const auto index = [](const Value& v) {
+            const Value at = field(v, u"planIndex");
+            return nullish(at) ? 0.0 : jsv::to_number(at);
+        };
+        return index(a) < index(b);
+    };
+    std::stable_sort(declarations.begin(), declarations.end(), written_before);
+    std::map<size_t, Array> vars_before;
+    for (const Value& v : declarations) vars_before[place_at(field(v, u"planIndex"))].push_back(v);
     auto emit_vars = [&](size_t at) {
         auto group = vars_before.find(at);
         if (group == vars_before.end()) return;
         if (!lines.empty() && !lines.back().empty()) lines.emplace_back();
         for (const Value& v : group->second) {
-            Value comments = field(v, u"leadingComments");
-            if (comments.is_array())
-                for (const auto& c : comments.as_array())
-                    lines.push_back(c.is_null() || c.is_undefined() ? JsString() : text(c));
-            lines.push_back(u"let " + text(jsv::get(v, u"name")) + u" = " +
-                            text(format_let_expr(jsv::get(v, u"expr"), options)));
+            push_comments(lines, field(v, u"leadingComments"));
+            if (is(v, u"PartDecl")) {
+                Object decl = v.as_object();
+                decl.erase(u"leadingComments");
+                lines.push_back(SourceWriter(options).statement(Value(std::move(decl))));
+                continue;
+            }
+            const Value name = field(v, u"name");
+            lines.push_back(u"let " + text(name) + u" = " + text(format_let_binding(field(v, u"expr"), options)));
+            options.visible_lets.insert(text(name));
         }
         // Blank line separator after a let block that comes before a plan
-        if (static_cast<double>(at) < plan_count || plan_count == 0) lines.emplace_back();
+        if (at < plans.size() || plans.empty()) lines.emplace_back();
     };
     // Emit the let declarations written before the first plan
     emit_vars(0);
@@ -1181,24 +1851,35 @@ JsString unparse(const Value& compiled, const Value& override_input, const Unpar
     size_t global_index = 0;
 
     // Process each plan
-    for (size_t pi = 0; static_cast<double>(pi) < plan_count; ++pi) {
-        Value plan = jsv::get_v(plans, Value(static_cast<double>(pi)));
+    for (size_t pi = 0; pi < plans.size(); ++pi) {
+        const Value& plan = plans[pi];
+        const bool last_plan = pi + 1 == plans.size();
         if (pi > 0) emit_vars(pi);
-        Value chain = jsv::get(plan, u"chain");
-        if (!jsv::truthy(chain)) {
+        if (!jsv::is_object_like(plan)) continue;
+        const Value chain = field(plan, u"chain");
+        if (const Value source = field(plan, u"source"); has_structure(source)) {
+            lines.push_back(SourceWriter(options).statement(source));
+            if (!last_plan) lines.emplace_back();
+            global_index += items_of(chain).size();
+            continue;
+        }
+        if (!chain.is_array()) {
             // Branch, Break, Continue, Return, or a block `let`
+            if (is(plan, u"VarAssign")) options.visible_lets.insert(text(field(plan, u"name")));
             JsString statement = unparse_control_flow(plan, search, options, registry);
             if (!statement.empty()) {
                 lines.push_back(statement);
-                if (static_cast<double>(pi + 1) < plan_count) lines.emplace_back();
+                if (!last_plan) lines.emplace_back();
             }
             continue;
         }
-        if (jsv::strict_equals(jsv::member(chain, u"length"), Value(0))) continue;
-        if (!chain.is_array()) throw jsv::not_a_function(u"plan.chain.map");
         const auto& steps = chain.as_array();
+        if (steps.empty()) continue;
+        // The compiler flattens inline surface producers into the plan. Rebuild
+        // those dependency chains as arguments, retaining each producer's edits.
         std::vector<StepEntry> steps_by_temp;
         for (size_t i = 0; i < steps.size(); ++i) {
+            if (!jsv::is_object_like(steps[i])) continue;
             Value temp = field(steps[i], u"temp");
             Value step_override = fallback(override_at(overrides, global_index + i), Value(Object{}));
             bool found = false;
@@ -1212,8 +1893,17 @@ JsString unparse(const Value& compiled, const Value& override_input, const Unpar
             if (!found) steps_by_temp.push_back({temp, steps[i], step_override});
         }
         Array inline_temps;
+        std::vector<std::pair<Value, JsString>> temp_let_names;
         for (const auto& entry : steps_by_temp) {
             Array args = jsv::values(fallback(field(entry.step, u"args"), Value(Object{})));
+            for (const auto& val : args) {
+                if (!jsv::strict_equals(field(val, u"kind"), Value(u"temp"))) continue;
+                const Value let_name = field(val, u"sourceLet");
+                if (let_name.is_string() && options.visible_lets.count(let_name.as_string()) > 0
+                    && (!jsv::truthy(field(val, u"sourceLetPlain")) || *options.keep_let_names)) {
+                    temp_let_names.emplace_back(field(val, u"index"), let_name.as_string());
+                }
+            }
             Array override_args = jsv::values(entry.override);
             args.insert(args.end(), override_args.begin(), override_args.end());
             for (const auto& val : args)
@@ -1222,239 +1912,118 @@ JsString unparse(const Value& compiled, const Value& override_input, const Unpar
         }
         std::vector<std::pair<Value, Value>> inline_code;
         UnparseOptions plan_options = options;
-        plan_options.format_temp = [&, steps_by_temp, search, options](const Value& index) -> Value {
+        plan_options.format_temp = [&](const Value& index) -> Value {
             for (const auto& [key, code] : inline_code)
                 if (jsv::same_value_zero(key, index)) return code;
             Array dependencies;
             collect_dependencies(steps_by_temp, index, dependencies);
             Array nested_chain;
             Object nested_overrides;
+            bool has_overrides = false;
             for (const auto& entry : steps_by_temp) {
                 bool included = std::any_of(dependencies.begin(), dependencies.end(),
                                             [&](const Value& v) { return jsv::same_value_zero(v, entry.temp); });
                 if (!included) continue;
+                has_overrides = has_overrides || !jsv::keys(entry.override).empty();
                 nested_overrides.set(utf8_to_js(std::to_string(nested_chain.size())), entry.override);
                 nested_chain.push_back(entry.step);
             }
-            Object nested_plan;
-            nested_plan.set(u"chain", Value(std::move(nested_chain)));
-            Object nested;
-            nested.set(u"searchNamespaces", search);
-            nested.set(u"plans", Value(Array{Value(std::move(nested_plan))}));
-            UnparseOptions nested_options = options;
-            nested_options.multiline_kwargs = Value(false);
-            nested_options.omit_search_directive = Value(true);
-            Value code(unparse(Value(std::move(nested)), Value(std::move(nested_overrides)), nested_options, registry));
+            const JsString* let_name = nullptr;
+            for (const auto& [key, name] : temp_let_names)
+                if (jsv::same_value_zero(key, index)) let_name = &name;
+            Value code;
+            if (let_name && !has_overrides) {
+                code = Value(*let_name);
+            } else {
+                Object nested_plan;
+                nested_plan.set(u"chain", Value(std::move(nested_chain)));
+                Object nested;
+                nested.set(u"searchNamespaces", search);
+                nested.set(u"plans", Value(Array{Value(std::move(nested_plan))}));
+                const Value program(std::move(nested));
+                UnparseOptions nested_options = options;
+                nested_options.multiline_kwargs = Value(false);
+                nested_options.omit_search_directive = Value(true);
+                const JsString written = unparse(program, Value(std::move(nested_overrides)), nested_options, registry);
+                // A host supplies every parameter. Keep an unchanged use
+                // named, and inline only when edits change this producer.
+                const bool unchanged =
+                    let_name && written == unparse(program, Value(Object{}), nested_options, registry);
+                code = Value(unchanged ? *let_name : written);
+            }
             inline_code.emplace_back(index, code);
             return code;
         };
-        Value comments = field(plan, u"leadingComments");
-        if (comments.is_array())
-            for (const auto& c : comments.as_array())
-                lines.push_back(c.is_null() || c.is_undefined() ? JsString() : text(c));
+        push_comments(lines, field(plan, u"leadingComments"));
         std::vector<std::vector<ChainElement>> chains;
         std::vector<ChainElement> current;
         bool in_sub = false;
         for (const auto& step : steps) {
+            const size_t step_index = global_index++;
+            if (!jsv::is_object_like(step)) continue;
             bool is_inline = std::any_of(inline_temps.begin(), inline_temps.end(),
                                          [&](const Value& v) { return jsv::same_value_zero(v, field(step, u"temp")); });
-            if (is_inline) {
-                ++global_index;
-                continue;
-            }
-            Value op = jsv::get(step, u"op"), args = jsv::get(step, u"args");
-            JsString op_name = text(op);
-            bool builtin = jsv::truthy(jsv::get(step, u"builtin"));
-            Value step_override = override_at(overrides, global_index);
-            Value leading = field(step, u"leadingComments");
-            auto add = [&](JsString code, bool begin = false, bool end = false) {
-                current.push_back({std::move(code), leading, begin, end});
-            };
-            if (builtin && (op_name == u"_read" || op_name == u"_read3d")) {
-                if (!current.empty()) {
-                    chains.push_back(std::move(current));
-                    current.clear();
-                }
-                bool skip = jsv::strict_equals(field(step_override, u"_skip"), Value(true)) ||
-                            (field(step_override, u"_skip").is_undefined() &&
-                             jsv::strict_equals(field(args, u"_skip"), Value(true)));
-                if (op_name == u"_read") {
-                    JsString tex = text(name_or_self(field(args, u"tex")));
-                    add(skip ? u"read(surface: " + tex + u", _skip: true)" : u"read(" + tex + u")");
-                } else {
-                    JsString tex = text(name_or_self(field(args, u"tex3d"))),
-                             geo = text(name_or_self(field(args, u"geo")));
-                    add(skip ? u"read3d(tex3d: " + tex + u", geo: " + geo + u", _skip: true)"
-                             : u"read3d(" + tex + u", " + geo + u")");
-                }
-                ++global_index;
-                continue;
-            }
-            if (builtin && op_name == u"_write") {
-                add(u"write(" + text(name_or_self(field(args, u"tex"))) + u")");
-                ++global_index;
-                continue;
-            }
-            if (builtin && op_name == u"_write3d") {
-                add(u"write3d(" + text(name_or_self(field(args, u"tex3d"))) + u", " +
-                    text(name_or_self(field(args, u"geo"))) + u")");
-                ++global_index;
-                continue;
-            }
-            if (builtin && op_name == u"_subchain_begin") {
+            if (is_inline) continue;
+            const Value step_override = override_at(overrides, step_index);
+            const JsString op_name = jsv::truthy(field(step, u"builtin")) ? text(field(step, u"op")) : JsString();
+            const Value leading = field(step, u"leadingComments");
+            if (op_name == u"_read" || op_name == u"_read3d") {
+                // A read starts a new chain.
+                if (!current.empty()) chains.push_back(std::exchange(current, {}));
+                current.push_back({builtin_code(op_name, step, step_override), leading});
+            } else if (op_name == u"_write" || op_name == u"_write3d") {
+                current.push_back({builtin_code(op_name, step, step_override), leading});
+            } else if (op_name == u"_subchain_begin") {
+                const Value args = field(step, u"args");
                 std::vector<JsString> fields;
-                Value n = field(args, u"name"), id = field(args, u"id");
-                if (jsv::truthy(n)) fields.push_back(u"name: " + format_string_literal(text(n)));
-                if (jsv::truthy(id)) fields.push_back(u"id: " + format_string_literal(text(id)));
-                add(u"subchain(" + join_text(fields, u", ") + u") {", true);
+                for (const char16_t* key : {u"name", u"id"}) {
+                    const Value value = field(args, key);
+                    if (jsv::truthy(value)) fields.push_back(JsString(key) + u": " + format_string_literal(text(value)));
+                }
+                current.push_back({u"subchain(" + join_text(fields, u", ") + u") {", leading, true});
                 in_sub = true;
-                ++global_index;
-                continue;
-            }
-            if (builtin && op_name == u"_subchain_end") {
+            } else if (op_name == u"_subchain_end") {
                 current.push_back({u"}", Value(), false, true});
                 in_sub = false;
-                ++global_index;
-                continue;
+            } else {
+                const int indent = current.empty() ? 0 : in_sub ? 4 : 2;
+                current.push_back({effect_code(step, step_override, search, options, plan_options, indent, registry), leading});
             }
-            Value effect_def = Value::null();
-            if (options.get_effect_def) {
-                Value ns = field(step, u"namespace");
-                effect_def = options.get_effect_def(
-                    op, fallback(field(ns, u"namespace"), fallback(field(ns, u"resolved"), Value::null())));
-            }
-            Value namespace_value = field(step, u"namespace");
-            Value call_ns = fallback(field(namespace_value, u"call"), namespace_value);
-            bool from_override = jsv::strict_equals(field(call_ns, u"fromOverride"), Value(true));
-            Value from_namespace =
-                from_override ? fallback(field(call_ns, u"resolved"),
-                                         fallback(field(call_ns, u"name"), field(namespace_value, u"resolved")))
-                              : Value::null();
-            JsString call_name = op_name;
-            for (const auto& ns : jsv::iterate(search, u"searchNamespaces")) {
-                if (!op.is_string()) {
-                    if (op.is_null() || op.is_undefined()) throw jsv::cannot_read(op, u"startsWith");
-                    throw jsv::not_a_function(u"callName.startsWith");
-                }
-                JsString prefix = text(ns) + u".";
-                if (call_name.rfind(prefix, 0) == 0) {
-                    call_name.erase(0, prefix.size());
-                    break;
-                }
-            }
-            if (from_override && jsv::truthy(from_namespace)) {
-                JsString prefix = text(from_namespace) + u".";
-                if (call_name.rfind(prefix, 0) == 0) call_name.erase(0, prefix.size());
-            }
-            Object kwargs;
-            if (jsv::truthy(args))
-                for (const auto& [key, val] : jsv::entries(args)) {
-                    if (key == u"from" || key == u"temp") continue;
-                    if (key == u"_skip" && !jsv::strict_equals(val, Value(true))) continue;
-                    Value kind = field(val, u"kind");
-                    jsv::set_plain(kwargs, key,
-                                   jsv::is_object_like(val) && jsv::truthy(kind) && !jsv::strict_equals(kind, u"temp")
-                                       ? field(val, u"name")
-                                       : val);
-                }
-            Value specs = fallback(field(effect_def, u"globals"), Value(Object{}));
-            Value schema = jsv::truthy(effect_def) ? Value(Object{}) : specs_for(registry.getOp(JsText(op_name)));
-            if (jsv::truthy(step_override))
-                for (const auto& [key, val] : jsv::entries(step_override)) {
-                    if (!key.empty() && key[0] == u'_')
-                        jsv::set_plain(kwargs, key, val);
-                    else if (!jsv::truthy(effect_def) || !field(specs, key).is_undefined())
-                        jsv::set_plain(kwargs, key, val);
-                }
-            if (kwargs.has(u"volumeSize") &&
-                jsv::strict_equals(field(field(field(specs, u"volumeSize"), u"ui"), u"control"), Value(false)))
-                kwargs.erase(u"volumeSize");
-            Object call;
-            call.set(u"name", Value(call_name));
-            call.set(u"kwargs", Value(kwargs));
-            call.set(u"args", Value(Array{}));
-            Value arg_sources = field(step, u"argSources");
-            if (jsv::truthy(arg_sources)) call.set(u"argSources", arg_sources);
-            UnparseOptions call_options = plan_options;
-            call_options.specs = specs;
-            call_options.schema_specs = schema;
-            call_options.indent = Value(current.empty() ? 0 : in_sub ? 4 : 2);
-            JsString code = unparse_call(Value(call), call_options);
-            if (from_override && jsv::truthy(from_namespace))
-                code = u"from(" + text(from_namespace) + u", " + code + u")";
-            add(code);
-            ++global_index;
         }
         if (!current.empty()) chains.push_back(std::move(current));
         std::vector<JsString> chunks;
         for (const auto& chunk : chains) chunks.push_back(join_chain(chunk));
         JsString line = join_text(chunks, u"\n\n");
-        Value last = steps.back();
+        const Value& last = steps.back();
         bool ends_write = jsv::truthy(field(last, u"builtin")) && jsv::strict_equals(field(last, u"op"), u"_write");
         bool ends_write3d = jsv::truthy(field(last, u"builtin")) && jsv::strict_equals(field(last, u"op"), u"_write3d");
-        Value write = jsv::get(plan, u"write");
+        Value write = field(plan, u"write");
         if (jsv::truthy(write) && !ends_write)
             line += u"\n  .write(" + text(write.is_string() ? write : jsv::get(write, u"name")) + u")";
-        Value write3d = jsv::get(plan, u"write3d");
+        Value write3d = field(plan, u"write3d");
         if (jsv::truthy(write3d) && !ends_write3d)
             line += u"\n  .write3d(" + text(name_or_self(field(write3d, u"tex3d"))) + u", " +
                     text(name_or_self(field(write3d, u"geo"))) + u")";
         lines.push_back(line);
-        if (static_cast<double>(pi + 1) < plan_count) lines.emplace_back();
+        if (!last_plan) lines.emplace_back();
     }
     // Emit the let declarations written after the last plan
-    if (plan_count > 0) emit_vars(plan_count);
-    Value render = jsv::get(compiled, u"render");
+    if (!plans.empty()) emit_vars(plans.size());
+    Value render = field(compiled, u"render");
     if (jsv::truthy(render)) {
         lines.emplace_back();
+        push_comments(lines, field(compiled, u"renderComments"));
         lines.push_back(u"render(" + text(render) + u")");
     }
-    Value trailing = jsv::get(compiled, u"trailingComments");
+    Value trailing = field(compiled, u"trailingComments");
     if (jsv::truthy(trailing) && jsv::to_number(jsv::member(trailing, u"length")) > 0)
         for (const auto& c : jsv::iterate(trailing, u"compiled.trailingComments"))
-            lines.push_back(c.is_null() || c.is_undefined() ? JsString() : text(c));
+            lines.push_back(nullish(c) ? JsString() : text(c));
     return join_text(lines, u"\n");
 }
 JsString apply_parameter_updates(const JsString& dsl, const Value& compiled, const Value& updates,
                                  const EffectRegistry& registry) {
     if (!jsv::truthy(compiled) || !jsv::truthy(field(compiled, u"plans"))) return dsl;
-    auto is_line = [](char16_t c) { return c == u'\n' || c == u'\r' || c == u'\u2028' || c == u'\u2029'; };
-    auto is_space = [&](char16_t c) {
-        return c == u' ' || c == u'\t' || c == u'\v' || c == u'\f' || is_line(c) || c == u'\u00a0' || c == u'\ufeff' ||
-               c == u'\u1680' || (c >= u'\u2000' && c <= u'\u200a') || c == u'\u202f' || c == u'\u205f' ||
-               c == u'\u3000';
-    };
-    Value source = compiled.is_object() ? Value(compiled.as_object()) : compiled;
-    for (size_t start = 0; start < dsl.size();) {
-        bool match = dsl.size() >= start + 6 && dsl.substr(start, 6) == u"search";
-        if (match) {
-            size_t p = start + 6, ws = p;
-            while (p < dsl.size() && is_space(dsl[p])) ++p;
-            if (p > ws && p < dsl.size() && !is_space(dsl[p])) {
-                size_t end = p + 1;
-                while (end < dsl.size() && !is_line(dsl[end])) ++end;
-                JsString list = dsl.substr(p, end - p);
-                Array namespaces;
-                size_t begin = 0;
-                for (size_t i = 0; i < list.size();) {
-                    size_t q = i;
-                    while (q < list.size() && is_space(list[q])) ++q;
-                    if (q < list.size() && list[q] == u',') {
-                        namespaces.emplace_back(list.substr(begin, i - begin));
-                        i = q + 1;
-                        while (i < list.size() && is_space(list[i])) ++i;
-                        begin = i;
-                    } else
-                        ++i;
-                }
-                namespaces.emplace_back(list.substr(begin));
-                if (source.is_object()) source.as_object().set(u"searchNamespaces", Value(std::move(namespaces)));
-                break;
-            }
-        }
-        while (start < dsl.size() && !is_line(dsl[start])) ++start;
-        if (start < dsl.size()) ++start;
-    }
-    return unparse(source, updates, UnparseOptions{}, registry);
+    return unparse(compiled, updates, UnparseOptions{}, registry);
 }
 } // namespace libnoisemaker

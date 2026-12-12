@@ -15,7 +15,7 @@ namespace {
 // JavaScript Math.min / Math.max: NaN if either operand is NaN.
 double jsMin(double a, double b) { return (std::isnan(a) || std::isnan(b)) ? std::numeric_limits<double>::quiet_NaN() : std::min(a, b); }
 double jsMax(double a, double b) { return (std::isnan(a) || std::isnan(b)) ? std::numeric_limits<double>::quiet_NaN() : std::max(a, b); }
-double clamp01(double v) { return jsMax(0.0, jsMin(1.0, v)); }
+double clamp01(double v) { return std::isfinite(v) ? jsMax(0.0, jsMin(1.0, v)) : 0.0; }
 
 // reference _avgBins: mean of bins [from, to), normalized to 0-1.
 double avgBins(const std::uint8_t* buf, int length, int from, int to) {
@@ -101,7 +101,7 @@ void AudioState::updateFromAnalyser(AudioAnalyzer& analyser, double smoothing) {
 
 void AudioState::updateFromFrequencyData(const std::uint8_t* buf, int length, double smoothing) {
     if (!buf) return;
-    m_maxBufferLength = jsMax(1.0, jsMin(10.0, smoothing));
+    m_maxBufferLength = std::isfinite(smoothing) ? std::clamp(std::floor(smoothing), 1.0, 10.0) : 5.0;
 
     // Bands: bins 1-2 (low), 2-12 (mid), 12-47 (high), DC bin skipped.
     const double rawLow = avgBins(buf, length, 1, 2);
@@ -115,7 +115,7 @@ void AudioState::updateFromFrequencyData(const std::uint8_t* buf, int length, do
     double sum = 0.0;
     for (int i = 0; i < 16; ++i) {
         const int index = i * step;
-        const double v = index < length ? buf[index] / 255.0 : std::numeric_limits<double>::quiet_NaN();
+        const double v = index < length ? buf[index] / 255.0 : 0.0;
         fft[static_cast<size_t>(i)] = static_cast<float>(v);
         sum += v;
     }
@@ -124,7 +124,7 @@ void AudioState::updateFromFrequencyData(const std::uint8_t* buf, int length, do
 
 double AudioState::smooth(std::vector<double>& buffer, double value) {
     buffer.push_back(value);
-    if (static_cast<double>(buffer.size()) > m_maxBufferLength) buffer.erase(buffer.begin());
+    while (static_cast<double>(buffer.size()) > m_maxBufferLength) buffer.erase(buffer.begin());
     double sum = 0.0;
     for (double v : buffer) sum += v;
     return sum / static_cast<double>(buffer.size());
@@ -154,7 +154,7 @@ AudioState::DeviceEntry* AudioState::findDevice(const JsString& id) {
 
 bool AudioState::registerDevice(const AudioDevice& device) {
     if (!m_registry || device.id.empty()) return false;
-    const int channelCount = device.channelCount >= 1 ? device.channelCount : 1;
+    const int channelCount = std::clamp(device.channelCount, 1, 32);
     DeviceEntry* entry = findDevice(device.id);
     bool topologyChanged = false;
     if (!entry) {

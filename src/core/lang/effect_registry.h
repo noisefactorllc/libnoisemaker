@@ -16,6 +16,9 @@ struct ParamDef {
     JsValue uniformValue;
     JsValue choicesValue;
     JsValue defaultFromValue;
+    // An input that takes the program seed when the program does not set it,
+    // as an input named `seed` does.
+    bool inheritsSeed = false;
 
     bool hasDefault() const { return !defaultValue.isUndefined(); }
     bool hasEnumPath() const { return enumPath.isString(); }

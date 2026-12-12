@@ -3,7 +3,6 @@
 #include "core/value/js_number.h"
 
 #include "core/lang/effect_registry.h"
-#include "core/lang/dim.h"
 #include "core/catalog/catalog.h"
 #include "core/catalog/legacy_1x.h"
 
@@ -11,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iterator>
+#include <optional>
 #include <stdexcept>
 
 namespace libnoisemaker {
@@ -116,6 +116,16 @@ JsList orderedGlobalKeys(const EffectRegistry&, const JsText&, const JsObject& g
     return globals.keys();
 }
 
+// One end of a vec3 parameter's range, per component: a finite number applies
+// to all three. Empty when a component has no finite bound.
+JsArray vec3Bound(const JsValue& bound) {
+    auto finite = [](const JsValue& v) { return v.isDouble() && std::isfinite(v.toDouble()); };
+    if (finite(bound)) return JsArray{bound, bound, bound};
+    const JsArray components = bound.toArray();
+    if (components.size() == 3 && std::all_of(components.begin(), components.end(), finite)) return components;
+    return JsArray();
+}
+
 struct PassKeyOrder {
     JsList inputs;
     JsList outputs;
@@ -185,6 +195,9 @@ public:
         result.programs = programs_;
         result.textureSpecs = textureSpecs_;
         result.mediaSteps = mediaSteps_;
+        result.elementKeys = elementKeys_;
+        result.stepStateKeys = stepStateKeys_;
+        result.cooperatingBindings = cooperatingBindings_;
         return result;
     }
 
@@ -199,6 +212,9 @@ private:
     GraphMap<JsText, JsText> textureMap_;
     JsText lastWrittenSurface_;
     JsArray mediaSteps_;
+    JsObject elementKeys_;
+    JsObject stepStateKeys_;
+    JsArray cooperatingBindings_;
     JsSet<JsText> mediaStepIds_;
     // Volume handoffs (reference expander): exported volume -> {param, value} of its
     // producer's sizing uniform; reader sizing scope -> {surface[, writer]}; exported
@@ -239,28 +255,88 @@ private:
     bool ownsVolumeSize_ = false;
     bool inheritsUpstreamStateSize_ = false;
     GraphMap<JsText, JsText> seenPrivateGlobals_;
-    GraphMap<JsText, JsText> chainCooperatingGroupScopes_;
+    // The elements a shared binding names as its owner (reference null without one).
+    struct GroupOwner {
+        JsValue step = JsValue(JsValue::Null);
+        JsValue op = JsValue(JsValue::Null);
+        JsValue identity = JsValue(JsValue::Null);
+        JsValue key = JsValue(JsValue::Null);
+    };
+    struct CooperatingGroup {
+        JsText scopeId;
+        GroupOwner owner;
+        JsSet<JsText> resources;
+    };
+    struct GroupResource {
+        JsText group;
+        JsText role;
+        JsValue resourceRole;
+    };
+    GraphMap<JsText, CooperatingGroup> chainCooperatingGroups_;
+    GroupOwner currentParticleOwner_;
     // Per-step: the textures this effect's definition writes.
     JsSet<JsText> ownedTextures_;
     JsText instanceScopeId_;
+    JsValue stepIdentity_ = JsValue(JsValue::Null);
     JsText stepStateKey_;
     JsText stepStateId_;
+    // This step's entry of stepStateKeys_ and its keyed names for elementKeys_.
+    JsObject stepOwnState_;
+    JsObject stepShared_;
+    JsObject stepElementState_;
+    bool inlineBoundVolume_ = false;
+    bool inlineBoundGeo_ = false;
     JsObject currentEffectDef_;
     JsObject currentStep_;
     JsObject currentStepArgs_;
     GraphMap<JsText, JsText> nodePrivateScopes_;
     GraphMap<JsText, JsText> inlineBoundInputs_;
-    GraphMap<JsText, int> stepColorModeUniforms_;
+    JsObject stepColorModeUniforms_;
 
     static JsText nodeIdOf(int temp) { return JsText(u"node_%1").arg(temp); }
 
-    static JsText stepElementStateKey(const JsObject& step, const JsObject& stepArgs, const JsText& effectName) {
-        if (step.value(JsText(u"idDuplicate")).toBool(false)) return JsText();
-        const JsValue idVal = stepArgs.value(JsText(u"_id"));
-        if (!idVal.isString()) return JsText();
-        const JsText id = idVal.toString();
-        if (id.isEmpty()) return JsText();
-        return JsText(u"id_") + id + u'@' + effectName;
+    // The instance identity of a step with an `_id:`, or null. Inside a part it
+    // holds the key names of the enclosing `use` sites. A duplicate `_id:`
+    // keeps its position key.
+    static JsValue stepElementIdentity(const JsObject& step, const JsObject& stepArgs) {
+        const JsValue id = stepArgs.value(JsText(u"_id"));
+        if (!id.isString() || step.value(JsText(u"idDuplicate")).toBool(false)) return JsValue(JsValue::Null);
+        const JsValue scope = step.value(JsText(u"idScope"));
+        if (scope.isString() && !scope.toString().isEmpty()) return scope.toString() + u'/' + id.toString();
+        return id;
+    }
+
+    // The key an identity gives its element's state: the identity and the
+    // resolved op, so a replacement effect under the same id gets new state.
+    static JsText elementStateKey(const JsValue& identity, const JsText& effectName) {
+        return identity.isString() ? JsText(JsText(u"id_") + identity.toString() + u'@' + effectName) : JsText();
+    }
+
+    // Each element's own state names, keyed or by position, for a host that
+    // moves an element's state as it names it.
+    void recordState(const JsText& name, const JsText& keyed, bool own) {
+        if (own) stepOwnState_.insert(name, keyed);
+        if (!stepStateKey_.isEmpty() && keyed.find(stepStateKey_) != JsText::npos) stepElementState_.insert(name, keyed);
+    }
+
+    void recordSharedBinding(const JsText& texName, const GroupResource& resource, const GroupOwner& owner,
+                             const JsText& virtualTexId) {
+        if (stepShared_.contains(texName)) return;
+        JsObject entry;
+        entry.insert(JsText(u"step"), currentStep_.value(JsText(u"temp")));
+        entry.insert(JsText(u"op"), currentStep_.value(JsText(u"op")));
+        entry.insert(JsText(u"identity"), stepIdentity_);
+        entry.insert(JsText(u"group"), resource.group);
+        entry.insert(JsText(u"role"), resource.role);
+        entry.insert(JsText(u"resource"), texName);
+        entry.insert(JsText(u"resourceRole"), resource.resourceRole);
+        entry.insert(JsText(u"ownerStep"), owner.step);
+        entry.insert(JsText(u"ownerOp"), owner.op);
+        entry.insert(JsText(u"ownerIdentity"), owner.identity);
+        entry.insert(JsText(u"ownerKey"), owner.key);
+        entry.insert(JsText(u"key"), virtualTexId);
+        stepShared_.insert(texName, entry);
+        cooperatingBindings_.append(entry);
     }
 
     static bool isGroupOwnerRole(const JsText& role) {
@@ -378,25 +454,23 @@ private:
         return groups;
     }
 
-    static bool findCooperatingGroupResource(const JsObject& effectDef, const JsText& texName,
-                                             JsText& outGroup, JsText& outRole) {
-        const JsArray groups = cooperatingGroupsForEffect(effectDef);
-        for (const JsValue& entryVal : groups) {
+    static std::optional<GroupResource> findCooperatingGroupResource(const JsObject& effectDef, const JsText& texName) {
+        for (const JsValue& entryVal : cooperatingGroupsForEffect(effectDef)) {
             if (!entryVal.isObject()) continue;
             const JsObject entry = entryVal.toObject();
             const JsValue resourcesVal = entry.value(JsText(u"resources"));
             if (resourcesVal.isObject() && resourcesVal.toObject().contains(texName)) {
-                outGroup = entry.value(JsText(u"group")).toString();
-                outRole = entry.value(JsText(u"role")).toString();
-                return true;
+                return GroupResource{entry.value(JsText(u"group")).toString(), entry.value(JsText(u"role")).toString(),
+                                     resourcesVal.toObject().value(texName)};
             }
         }
-        return false;
+        return std::nullopt;
     }
 
+    // Each group's scope in this chain (the particles group is scoped by its
+    // emitter). Its first owner with an `_id:` keys the shared state.
     void collectChainCooperatingGroups(const JsArray& chain) {
-        chainCooperatingGroupScopes_.clear();
-        JsSet<JsText> ownersFound;
+        chainCooperatingGroups_.clear();
         for (const JsValue& stepValue : chain) {
             const JsObject step = stepValue.toObject();
             if (step.value(JsText(u"builtin")).toBool(false)) continue;
@@ -404,29 +478,27 @@ private:
             if (stepArgs.value(JsText(u"_skip")).toBool(false)) continue;
             const JsText op = step.value(JsText(u"op")).toString();
             if (!registry_.hasEffect(op)) continue;
-            const JsObject effectDef = registry_.getEffect(op);
-            const JsArray groups = cooperatingGroupsForEffect(effectDef);
+            const JsArray groups = cooperatingGroupsForEffect(registry_.getEffect(op));
             if (groups.isEmpty()) continue;
-            const JsText stateKey = stepElementStateKey(step, stepArgs, op);
+            const JsValue identity = stepElementIdentity(step, stepArgs);
+            const JsText stateKey = elementStateKey(identity, op);
             for (const JsValue& entryVal : groups) {
                 if (!entryVal.isObject()) continue;
                 const JsObject entry = entryVal.toObject();
                 const JsText group = entry.value(JsText(u"group")).toString();
-                if (group.isEmpty() || group == JsText(u"particles")) continue;
+                if (group == JsText(u"particles")) continue;
                 const bool isOwner = isGroupOwnerRole(entry.value(JsText(u"role")).toString());
-                if (!chainCooperatingGroupScopes_.contains(group)) {
-                    chainCooperatingGroupScopes_.insert(group, (isOwner && !stateKey.isEmpty()) ? stateKey : chainScopeId_);
-                    if (isOwner) ownersFound.insert(group);
-                } else if (isOwner && !ownersFound.contains(group)) {
-                    if (!stateKey.isEmpty()) chainCooperatingGroupScopes_.insert(group, stateKey);
-                    ownersFound.insert(group);
+                if (!chainCooperatingGroups_.contains(group)) chainCooperatingGroups_.insert(group, {chainScopeId_, {}, {}});
+                CooperatingGroup& info = chainCooperatingGroups_[group];
+                for (const JsText& resource : entry.value(JsText(u"resources")).toObject().keys()) {
+                    info.resources.insert(resource);
                 }
+                if (!isOwner || !info.owner.step.isNull()) continue;
+                if (!stateKey.isEmpty()) info.scopeId = stateKey;
+                info.owner = {step.value(JsText(u"temp")), op, identity,
+                              stateKey.isEmpty() ? JsValue(JsValue::Null) : JsValue(stateKey)};
             }
         }
-    }
-
-    static bool isLegacyImplicitSharedGlobal(const JsText& texName) {
-        return texName == JsText(u"global_accum") || texName.startsWith(JsText(u"global_mesh"));
     }
 
     // Find globals deliberately shared by different effects in a chain
@@ -483,14 +555,7 @@ private:
             return ownedTextures_.contains(texName) && globalTextureUsers_.contains(texName)
                 && globalTextureUsers_.value(texName).size() == 1;
         }
-        JsText group;
-        JsText role;
-        if (findCooperatingGroupResource(currentEffectDef_, texName, group, role)) return false;
-        if (isLegacyImplicitSharedGlobal(texName)) {
-            return ownedTextures_.contains(texName) && globalTextureUsers_.contains(texName)
-                && globalTextureUsers_.value(texName).size() == 1;
-        }
-        return true;
+        return !findCooperatingGroupResource(currentEffectDef_, texName);
     }
 
     JsText resolvePrivateGlobalScope(const JsText& texName, const JsText& nodeId) {
@@ -511,8 +576,7 @@ private:
     // chain-scoped name; any other node, of the same or another effect, gets
     // its own (reference expander.js claimSizeParam). Inherited dimensions
     // bypass the claim.
-    JsText claimSizeParam(const JsText& scopedParam, bool inherit, bool isPrivate, const JsText& nodeId) {
-        if (inherit) return scopedParam;
+    JsText claimSizeParam(const JsText& scopedParam, bool isPrivate, const JsText& nodeId) {
         const auto owner = sizeParamOwners_.find(scopedParam);
         const bool claimed = owner != sizeParamOwners_.end();
         if (!claimed) sizeParamOwners_.insert(scopedParam, nodeId);
@@ -711,21 +775,26 @@ private:
             return texName;
         }
         if (!texName.startsWith(JsText(u"global_"))) return texName;
-        JsText group;
-        JsText role;
-        if (findCooperatingGroupResource(currentEffectDef_, texName, group, role)) {
-            if (group == JsText(u"particles")) {
-                const JsText scope = !currentParticlePipelineId_.isEmpty()
-                    ? currentParticlePipelineId_
-                    : resolvePrivateGlobalScope(texName, nodeId);
-                return texName + u'_' + scope;
+        if (const auto resource = findCooperatingGroupResource(currentEffectDef_, texName)) {
+            if (resource->group == JsText(u"particles")) {
+                const bool inPipeline = !currentParticlePipelineId_.isEmpty();
+                const JsText virtualTexId = texName + u'_'
+                    + (inPipeline ? currentParticlePipelineId_ : resolvePrivateGlobalScope(texName, nodeId));
+                const bool isOwner = resource->role == JsText(u"owner") || currentCreatesParticleTextures_ || !inPipeline;
+                recordState(texName, virtualTexId, isOwner);
+                if (!isOwner) recordSharedBinding(texName, *resource, currentParticleOwner_, virtualTexId);
+                return virtualTexId;
             }
-            const JsText scope = chainCooperatingGroupScopes_.contains(group)
-                ? chainCooperatingGroupScopes_.value(group)
-                : chainScopeId_;
-            return texName + u'_' + scope;
+            const CooperatingGroup info = chainCooperatingGroups_.value(resource->group);
+            const JsText virtualTexId = texName + u'_' + (info.scopeId.isEmpty() ? chainScopeId_ : info.scopeId);
+            const bool isOwner = isGroupOwnerRole(resource->role);
+            recordState(texName, virtualTexId, isOwner);
+            if (!isOwner) recordSharedBinding(texName, *resource, info.owner, virtualTexId);
+            return virtualTexId;
         }
-        return texName + u'_' + resolvePrivateGlobalScope(texName, nodeId);
+        const JsText virtualTexId = texName + u'_' + resolvePrivateGlobalScope(texName, nodeId);
+        recordState(texName, virtualTexId, true);
+        return virtualTexId;
     }
 
     ExpandedPass makeBlit(const JsText& id, const JsText& src, const JsText& dst,
@@ -769,6 +838,7 @@ private:
         currentInputRgba_.clear();
         lastInlineWriteTarget_ = JsValue(JsValue::Null);
         currentParticlePipelineId_.clear();
+        currentParticleOwner_ = {};
         currentParticleHeightTex_.clear();
         currentParticleDiffuseTex_.clear();
         currentParticleFieldActive_ = 0;
@@ -784,7 +854,15 @@ private:
         seenEffects_.clear();
         sizeParamOwners_.clear();
         seenPrivateGlobals_.clear();
-        collectChainCooperatingGroups(chain);
+        if (legacy1x_) chainCooperatingGroups_.clear();
+        else collectChainCooperatingGroups(chain);
+        // A group scoped by the chain holds its resources' chain-scoped names.
+        for (auto it = chainCooperatingGroups_.constBegin(); it != chainCooperatingGroups_.constEnd(); ++it) {
+            if (it.value().scopeId != chainScopeId_) continue;
+            for (const JsText& resource : it.value().resources) {
+                seenPrivateGlobals_.insert(resource, JsText(u"group:") + it.key());
+            }
+        }
         for (int stepPos = 0; stepPos < std::ssize(chain); ++stepPos) {
             const JsObject step = chain.at(stepPos).toObject();
             const bool builtin = step.value(JsText(u"builtin")).toBool(false);
@@ -901,6 +979,7 @@ private:
                         }
                         if (currentInputGeo_ != targetGeo) {
                             passes_.append(makeBlit(nodeId + JsText(u"_write3d_geo_blit"), currentInputGeo_, targetGeo, nodeId, temp, true));
+                            ensureBlitProgram();
                         }
                     }
                 }
@@ -950,6 +1029,7 @@ private:
             const JsText targetSurface = JsText(u"global_") + outName;
             if (currentInput_ != targetSurface) {
                 passes_.append(makeBlit(JsText(u"final_blit_") + outName, currentInput_, targetSurface, JsText(), 0, false));
+                ensureBlitProgram();
             }
         }
     }
@@ -957,16 +1037,22 @@ private:
     // reference/03 §4.4-§4.10 — one real effect step.
     void expandEffectStep(const JsObject& effectDef, const JsObject& step, const JsObject& stepArgs,
                            const JsText& effectName, const JsText& nodeId, int temp, int stepPos, const JsObject& plan) {
-        GraphMap<JsText, JsText> scopedParamMap;
+        JsObject scopedParamMap;  // original sizing param -> scoped name, in the order first scoped
 
         currentEffectDef_ = effectDef;
         currentStep_ = step;
         currentStepArgs_ = stepArgs;
-        stepStateKey_ = stepElementStateKey(step, stepArgs, effectName);
+        stepIdentity_ = stepElementIdentity(step, stepArgs);
+        stepStateKey_ = elementStateKey(stepIdentity_, effectName);
+        stepOwnState_ = JsObject();
+        stepShared_ = JsObject();
+        stepElementState_ = JsObject();
         stepStateId_ = !stepStateKey_.isEmpty() ? stepStateKey_ : nodeId;
         nodePrivateScopes_.clear();
         inlineBoundInputs_.clear();
-        stepColorModeUniforms_.clear();
+        inlineBoundVolume_ = false;
+        inlineBoundGeo_ = false;
+        stepColorModeUniforms_ = JsObject();
 
         // Preserve legacy IDs for the first instance. Repeated private state
         // gets a node suffix; cooperating effects retain the shared chain
@@ -1009,8 +1095,6 @@ private:
             const JsObject globalsObj = effectDef.value(JsText(u"globals")).toObject();
             const JsList globalOrder = orderedGlobalKeys(registry_, effectName, globalsObj);
             bool bound2d = false;
-            bool bound3d = false;
-            bool boundGeo = false;
             for (const JsText& gName : globalOrder) {
                 if (authoredSet.contains(gName)) continue;
                 const JsObject gDef = globalsObj.value(gName).toObject();
@@ -1018,12 +1102,12 @@ private:
                 if (gType == JsText(u"surface") && !bound2d && !upstream2d.isEmpty()) {
                     inlineBoundInputs_.insert(gName, upstream2d);
                     bound2d = true;
-                } else if (gType == JsText(u"volume") && !bound3d && !upstream3d.isEmpty()) {
+                } else if (gType == JsText(u"volume") && !inlineBoundVolume_ && !upstream3d.isEmpty()) {
                     inlineBoundInputs_.insert(gName, upstream3d);
-                    bound3d = true;
-                } else if (gType == JsText(u"geometry") && !boundGeo && !upstreamGeo.isEmpty()) {
+                    inlineBoundVolume_ = true;
+                } else if (gType == JsText(u"geometry") && !inlineBoundGeo_ && !upstreamGeo.isEmpty()) {
                     inlineBoundInputs_.insert(gName, upstreamGeo);
-                    boundGeo = true;
+                    inlineBoundGeo_ = true;
                 }
             }
         }
@@ -1032,7 +1116,9 @@ private:
         const JsObject textures = effectDef.value(JsText(u"textures")).toObject();
         currentCreatesParticleTextures_ = textures.contains(JsText(u"global_xyz"));
         if (currentCreatesParticleTextures_) {
-            currentParticlePipelineId_ = !stepStateKey_.isEmpty() ? stepStateKey_ : nodeId;
+            currentParticlePipelineId_ = stepStateId_;
+            currentParticleOwner_ = {step.value(JsText(u"temp")), effectName, stepIdentity_,
+                                     stepStateKey_.isEmpty() ? JsValue(JsValue::Null) : JsValue(stepStateKey_)};
             currentInputXyz_.clear();
             currentInputVel_.clear();
             currentInputRgba_.clear();
@@ -1068,11 +1154,11 @@ private:
             if (!stepStateKey_.isEmpty()) {
                 stepVolumeSizeParam_ = JsText(u"volumeSize_") + stepStateKey_;
             } else {
-                stepVolumeSizeParam_ = claimSizeParam(volumeSizeParam_, false, true, nodeId);
+                stepVolumeSizeParam_ = claimSizeParam(volumeSizeParam_, true, nodeId);
             }
             currentVolumeSizeParam_ = stepVolumeSizeParam_;
         }
-        inheritsUpstreamStateSize_ = !legacy1x_ && !currentParticlePipelineId_.isEmpty()
+        inheritsUpstreamStateSize_ = !currentParticlePipelineId_.isEmpty()
             && !currentCreatesParticleTextures_ && pipelineUniforms_.contains(JsText(u"stateSize"));
 
         // 2. Compile-time defines (§4.5) — see file header for the
@@ -1090,9 +1176,18 @@ private:
         if (hasOverride) {
             shadersSource = overrideValue.toObject();
         } else {
-            // Embedded catalog definitions retain shader bytes separately;
-            // their pass definitions supply the program names.
             const JsObject effectShaders = effectDef.value(JsText(u"shaders")).toObject();
+            // The bundled edition supplies its shader table in manifest order.
+            // The current catalog instead loads programs in pass order.
+            if (legacyEdition_) {
+                const JsText key = effectDef.value(JsText(u"namespace")).toString() + u'/' +
+                                   effectDef.value(JsText(u"func")).toString();
+                const auto table = legacyEdition_->shaderIndex.find(key);
+                if (table != legacyEdition_->shaderIndex.end()) {
+                    for (const auto& entry : table->second)
+                        shadersSource.insert(entry.first, effectShaders.value(entry.first).toObject());
+                }
+            }
             for (const JsValue& passValue : effectDef.value(JsText(u"passes")).toArray()) {
                 const JsText progName = passValue.toObject().value(JsText(u"program")).toString();
                 if (!progName.isEmpty() && !shadersSource.contains(progName)) {
@@ -1164,7 +1259,44 @@ private:
                      compileTimeDefines, programDefineSuffix, scopedParamMap);
 
         // 10. Cursor updates (§4.10).
+        if (step.value(JsText(u"inlineStarter")).toBool(false)) clearReplacedChannels(effectDef, nodeId);
         updateCursorsAfterPasses(effectDef, nodeId, step.value(JsText(u"from")));
+
+        JsObject record;
+        record.insert(JsText(u"op"), effectName);
+        record.insert(JsText(u"state"), stepOwnState_);
+        if (!stepShared_.isEmpty()) record.insert(JsText(u"shared"), stepShared_);
+        stepStateKeys_.insert(stepKey, record);
+        if (!stepStateKey_.isEmpty()) {
+            JsObject element;
+            element.insert(JsText(u"op"), effectName);
+            element.insert(JsText(u"key"), stepStateKey_);
+            element.insert(JsText(u"state"), stepElementState_);
+            elementKeys_.insert(stepIdentity_.toString(), element);
+        }
+    }
+
+    // An inline starter that replaces the chain image without consuming or
+    // producing a 3D, geometry or particle channel clears the upstream one.
+    void clearReplacedChannels(const JsObject& effectDef, const JsText& nodeId) {
+        auto declares = [&](const char16_t* field) {
+            const JsValue value = effectDef.value(JsText(field));
+            return value.isString() && !value.toString().isEmpty();
+        };
+        if (!inlineBoundVolume_ && !declares(u"outputTex3d")
+            && textureMap_.value(nodeId + JsText(u"_out3d")).isEmpty()) {
+            currentInput3d_.clear();
+        }
+        if (!inlineBoundGeo_ && !declares(u"outputGeo")) currentInputGeo_.clear();
+        if (!currentCreatesParticleTextures_ && !declares(u"outputXyz")
+            && textureMap_.value(nodeId + JsText(u"_outXyz")).isEmpty()
+            && !findCooperatingGroupResource(effectDef, JsText(u"global_xyz"))) {
+            currentInputXyz_.clear();
+            currentInputVel_.clear();
+            currentInputRgba_.clear();
+            currentParticlePipelineId_.clear();
+            currentParticleOwner_ = {};
+        }
     }
 
     // reference/03 §4.5. Sorted by GLOBAL name (verified against the live
@@ -1200,66 +1332,61 @@ private:
 
     const JsObject& std_() const { return registry_.enums().std(); }
 
-    void collectTextures2d(const JsObject& effectDef, const JsText& nodeId, GraphMap<JsText, JsText>& scopedParamMap) {
+    void collectTextures2d(const JsObject& effectDef, const JsText& nodeId, JsObject& scopedParamMap) {
         const JsObject textures = effectDef.value(JsText(u"textures")).toObject();
         for (auto it = textures.constBegin(); it != textures.constEnd(); ++it) {
             const JsText texName = it.key();
             const JsObject spec = it.value().toObject();
-            JsText coopGroup;
-            JsText coopRole;
-            const bool isSharedParticle = legacy1x_
-                ? isParticleTexture(texName)
-                : (findCooperatingGroupResource(effectDef, texName, coopGroup, coopRole)
-                   && coopGroup == JsText(u"particles"));
+            const bool isGlobal = texName.startsWith(JsText(u"global_"));
+            bool isSharedParticle = legacy1x_ && isParticleTexture(texName);
+            if (!legacy1x_ && isGlobal) {
+                const auto resource = findCooperatingGroupResource(effectDef, texName);
+                isSharedParticle = resource && resource->group == JsText(u"particles");
+            }
             const bool shouldScopeAsParticle = isSharedParticle && !currentParticlePipelineId_.isEmpty();
-            const bool shouldScopeAsChain = texName.startsWith(JsText(u"global_")) && !isSharedParticle;
 
-            JsText virtualTexId;
-            if (texName.startsWith(JsText(u"global_"))) {
-                virtualTexId = scopeChainTex(texName, nodeId);
-            } else {
-                virtualTexId = stepStateId_ + u'_' + texName;
+            const JsText virtualTexId = isGlobal ? scopeChainTex(texName, nodeId) : (stepStateId_ + u'_' + texName);
+            if (!isGlobal) {
+                recordState(texName, virtualTexId, true);
+            } else if (legacy1x_) {
+                recordState(texName, virtualTexId,
+                            shouldScopeAsParticle ? currentCreatesParticleTextures_ : isPrivateGlobal(texName));
             }
 
-            const bool hasParamRef = dim::referencesParam(spec.value(JsText(u"width")))
-                                      || dim::referencesParam(spec.value(JsText(u"height")));
-            JsObject resolvedSpec = spec;
-            const bool shouldScopeParams = shouldScopeAsParticle || shouldScopeAsChain
-                                            || (!currentParticlePipelineId_.isEmpty() && !texName.startsWith(JsText(u"global_")))
-                                            || hasParamRef;
-            if (shouldScopeParams) {
-                const JsText scopeSuffix = shouldScopeAsParticle ? currentParticlePipelineId_ : chainScopeId_;
-                // A non-global, non-particle-scoped texture (shouldScopeAsParticle false) that
-                // still references `stateSize` (e.g. heightGrid's pass-through/agent programs)
-                // must scope THAT param to the particle pipeline id, not this texture's own
-                // chain scope — reference expander.js's inline `dimensionScope` ternary.
-                const bool inheritsEmitterState = !currentParticlePipelineId_.isEmpty()
-                    && !currentCreatesParticleTextures_
-                    && (legacy1x_ ? !texName.startsWith(JsText(u"global_")) : true);
-                const JsText stateSizeScope = inheritsEmitterState
-                                                    ? currentParticlePipelineId_
-                                                    : JsText();
-                const bool recordStateSizeParam = legacy1x_ || !inheritsEmitterState;
-                // Reference expander.js's chainSizeParam: particle-scoped
-                // textures and inherited dimensions bypass the claim.
-                dim::SizeParamClaim claim;
-                if (!shouldScopeAsParticle) {
-                    const bool isPrivateTex = !texName.startsWith(JsText(u"global_")) || isPrivateGlobal(texName);
-                    claim = [this, nodeId, scopeSuffix, isPrivateTex](const JsText& scopedParam, bool inherit) {
-                        if (inherit) return scopedParam;
-                        if (!stepStateKey_.isEmpty() && isPrivateTex) {
-                            const JsText tail = JsText(u"_") + scopeSuffix;
-                            const JsText prefix = scopedParam.endsWith(tail)
-                                ? JsText(scopedParam.substr(0, scopedParam.size() - tail.size()))
-                                : scopedParam;
-                            return JsText(prefix + u'_' + stepStateKey_);
-                        }
-                        return claimSizeParam(scopedParam, false, isPrivateTex, nodeId);
-                    };
+            const bool isPrivateTex = !isGlobal || isPrivateGlobal(texName);
+            // Scope a dimension's param to this pipeline, element or chain, and
+            // keep the mapping so its uniform value reaches the scoped name.
+            auto scopedName = [&](const JsText& original) -> JsText {
+                if (shouldScopeAsParticle) return original + u'_' + currentParticlePipelineId_;
+                if (!stepStateKey_.isEmpty() && isPrivateTex) return original + u'_' + stepStateKey_;
+                return claimSizeParam(original + u'_' + chainScopeId_, isPrivateTex, nodeId);
+            };
+            auto scopeDimension = [&](const JsValue& dimension) -> JsValue {
+                if (!dimension.isObject()) return dimension;
+                JsObject scopedDimension = dimension.toObject();
+                for (const char16_t* field : {u"param", u"screenDivide"}) {
+                    const JsText member(field);
+                    if (!scopedDimension.contains(member)) continue;
+                    const JsText original = scopedDimension.value(member).toString();
+                    const bool isParam = member == JsText(u"param");
+                    const bool isVolumeSize = isParam && original == JsText(u"volumeSize");
+                    // A downstream particle effect reads the emitter's size
+                    // and never writes its own default over it.
+                    const bool inheritsEmitterSize = isParam && original == JsText(u"stateSize")
+                        && !currentParticlePipelineId_.isEmpty() && !currentCreatesParticleTextures_;
+                    const JsText scoped = isVolumeSize ? stepVolumeSizeParam_
+                        : inheritsEmitterSize ? JsText(original + u'_' + currentParticlePipelineId_) : scopedName(original);
+                    recordState(original, scoped, isVolumeSize ? ownsVolumeSize_
+                        : shouldScopeAsParticle || inheritsEmitterSize ? currentCreatesParticleTextures_ : isPrivateTex);
+                    if (!inheritsEmitterSize) scopedParamMap.insert(original, scoped);
+                    scopedDimension.insert(member, scoped);
+                    break;
                 }
-                resolvedSpec.insert(JsText(u"width"), dim::scope(spec.value(JsText(u"width")), scopeSuffix, scopedParamMap, stateSizeScope, claim, recordStateSizeParam, stepVolumeSizeParam_));
-                resolvedSpec.insert(JsText(u"height"), dim::scope(spec.value(JsText(u"height")), scopeSuffix, scopedParamMap, stateSizeScope, claim, recordStateSizeParam, stepVolumeSizeParam_));
-            }
+                return scopedDimension;
+            };
+            JsObject resolvedSpec = spec;
+            resolvedSpec.insert(JsText(u"width"), scopeDimension(spec.value(JsText(u"width"))));
+            resolvedSpec.insert(JsText(u"height"), scopeDimension(spec.value(JsText(u"height"))));
             textureSpecs_.insert(virtualTexId, resolvedSpec);
         }
     }
@@ -1268,8 +1395,9 @@ private:
         const JsObject textures3d = effectDef.value(JsText(u"textures3d")).toObject();
         for (auto it = textures3d.constBegin(); it != textures3d.constEnd(); ++it) {
             const JsText texName = it.key();
-            const JsText virtualTexId = texName.startsWith(JsText(u"global_")) ? scopeChainTex(texName, nodeId)
-                                                                                        : (stepStateId_ + u'_' + texName);
+            const bool isGlobal = texName.startsWith(JsText(u"global_"));
+            const JsText virtualTexId = isGlobal ? scopeChainTex(texName, nodeId) : (stepStateId_ + u'_' + texName);
+            if (!isGlobal || legacy1x_) recordState(texName, virtualTexId, !isGlobal || isPrivateGlobal(texName));
             JsObject spec = it.value().toObject();
             spec.insert(JsText(u"is3D"), true);
             textureSpecs_.insert(virtualTexId, spec);
@@ -1286,8 +1414,8 @@ private:
             const JsValue defaultVal = def.value(JsText(u"default"));
             if (uniformVal.isString() && !isMissing(defaultVal)) {
                 const JsText uniformName = uniformVal.toString();
-                const bool resetOwnVolume = !legacy1x_ && uniformName == JsText(u"volumeSize") && ownsVolumeSize_;
-                const bool resetOwnState = !legacy1x_ && uniformName == JsText(u"stateSize") && currentCreatesParticleTextures_;
+                const bool resetOwnVolume = uniformName == JsText(u"volumeSize") && ownsVolumeSize_;
+                const bool resetOwnState = uniformName == JsText(u"stateSize") && currentCreatesParticleTextures_;
                 if (resetOwnVolume || resetOwnState || !pipelineUniforms_.contains(uniformName)) {
                     JsValue val = resolveMemberIfNeeded(std_(), def, defaultVal);
                     pipelineUniforms_.insert(uniformName, val);
@@ -1336,12 +1464,15 @@ private:
                 continue;
             }
             const JsValue arg = it.value();
-            if (!isTextureArg(arg)) continue;
             const JsObject globalDef = globals.value(it.key()).toObject();
+            if (!isTextureArg(arg)
+                && !(arg.isString() && globalDef.value(JsText(u"type")).toString() == JsText(u"surface"))) {
+                continue;
+            }
             const JsValue cmu = globalDef.value(JsText(u"colorModeUniform"));
             if (cmu.isString()) {
                 const JsText cmuName = cmu.toString();
-                const bool isNone = arg.toObject().value(JsText(u"name")).toString() == JsText(u"none");
+                const bool isNone = (arg.isString() ? arg : arg.toObject().value(JsText(u"name"))) == JsText(u"none");
                 const int activeVal = isNone ? 0 : 1;
                 stepColorModeUniforms_.insert(cmuName, activeVal);
                 if (!isParticleForwardedFlag(it.key(), cmuName)) {
@@ -1358,7 +1489,7 @@ private:
         for (auto it = stepArgs.constBegin(); it != stepArgs.constEnd(); ++it) {
             const JsText argName = it.key();
             const JsValue arg = it.value();
-            if (isTextureArg(arg) || argName == JsText(u"_id") || argName == JsText(u"_skip")) continue;
+            if (isTextureArg(arg) || argName == JsText(u"_id") || argName == JsText(u"_seed") || argName == JsText(u"_drawOp")) continue;
 
             JsText uniformName = argName;
             const JsObject globalDef = globals.value(argName).toObject();
@@ -1366,10 +1497,7 @@ private:
             if (uniformOverride.isString()) uniformName = uniformOverride.toString();
 
             if (colorModeControlled.contains(uniformName)) continue;
-            if (uniformName == JsText(u"volumeSize") && !currentInput3d_.isEmpty()
-                && pipelineUniforms_.contains(JsText(u"volumeSize"))) {
-                continue;
-            }
+            if (uniformName == JsText(u"volumeSize") && inheritsUpstreamVolumeSize_) continue;
             if (uniformName == JsText(u"stateSize") && inheritsUpstreamStateSize_) {
                 continue;
             }
@@ -1468,7 +1596,7 @@ private:
     void expandPasses(const JsObject& effectDef, const JsObject& step, const JsObject& stepArgs,
                        const JsText& effectName, const JsText& nodeId, int temp, int stepPos, const JsObject& plan,
                        const JsObject& compileTimeDefines, const JsText& programDefineSuffix,
-                       GraphMap<JsText, JsText>& scopedParamMap) {
+                       const JsObject& scopedParamMap) {
         const JsArray effectPasses = effectDef.value(JsText(u"passes")).toArray();
         const JsObject globals = effectDef.value(JsText(u"globals")).toObject();
         const JsList orderedGlobals = orderedGlobalKeys(registry_, effectName, globals);
@@ -1512,7 +1640,6 @@ private:
             pass.conditions = passDef.value(JsText(u"conditions"));
             pass.workgroups = passDef.value(JsText(u"workgroups"));
             pass.storageBuffers = passDef.value(JsText(u"storageBuffers"));
-            pass.storageTextures = passDef.value(JsText(u"storageTextures"));
             // Pass-field propagation (reference fa83eeabf): copied verbatim.
             pass.passName = passDef.value(JsText(u"name"));
             pass.passType = passDef.value(JsText(u"type"));
@@ -1561,14 +1688,10 @@ private:
             pass.effectNamespace = (sourceNsVal.isString() && !sourceNsVal.toString().isEmpty())
                 ? sourceNsVal : JsValue(JsValue::Null);
             pass.nodeId = nodeId;
+            pass.stateId = stepStateKey_;
             pass.stepIndex = temp;
-
-            if (!currentInput3d_.isEmpty() && pipelineUniforms_.contains(JsText(u"volumeSize")) && !ownsVolumeSize_) {
-                pass.inheritsVolumeSize = true;
-            }
-            if (inheritsUpstreamStateSize_) {
-                pass.inheritsStateSize = true;
-            }
+            pass.inheritsVolumeSize = inheritsUpstreamVolumeSize_;
+            pass.inheritsStateSize = inheritsUpstreamStateSize_;
 
             pass.uniforms = pipelineUniforms_;
             for (auto scIt = stepColorModeUniforms_.constBegin(); scIt != stepColorModeUniforms_.constEnd(); ++scIt) {
@@ -1605,6 +1728,9 @@ private:
                     range.insert(JsText(u"max"), maxVal.isDouble() ? maxVal : JsValue(100));
                     pass.uniformSpecs.insert(uName, range);
                 } else if (type == JsText(u"int") && hasChoices) {
+                    // Under a 1.x edition only the selectors that pass
+                    // conditions read carry a spec.
+                    if (legacy1x_ && !conditionalUniforms.contains(uName)) continue;
                     JsObject spec;
                     spec.insert(JsText(u"type"), JsText(u"int"));
                     if (conditionalUniforms.contains(uName)) {
@@ -1617,6 +1743,15 @@ private:
                         spec.insert(JsText(u"max"), maxVal);
                     }
                     pass.uniformSpecs.insert(uName, spec);
+                } else if (type == JsText(u"vec3")) {
+                    const JsArray min = vec3Bound(def.value(JsText(u"min")));
+                    const JsArray max = vec3Bound(def.value(JsText(u"max")));
+                    if (min.isEmpty() || max.isEmpty()) continue;
+                    JsObject range;
+                    range.insert(JsText(u"type"), type);
+                    range.insert(JsText(u"min"), min);
+                    range.insert(JsText(u"max"), max);
+                    pass.uniformSpecs.insert(uName, range);
                 }
             }
 
@@ -1624,7 +1759,7 @@ private:
             for (auto it = stepArgs.constBegin(); it != stepArgs.constEnd(); ++it) {
                 const JsText argName = it.key();
                 const JsValue arg = it.value();
-                if (isTextureArg(arg) || argName == JsText(u"_id") || argName == JsText(u"_skip")) continue;
+                if (isTextureArg(arg) || argName == JsText(u"_id") || argName == JsText(u"_seed") || argName == JsText(u"_drawOp")) continue;
 
                 JsText uniformName = argName;
                 const JsObject globalDef = globals.value(argName).toObject();
@@ -1671,8 +1806,10 @@ private:
                     pass.uniformAliases.insert(uniformName, globalRef);
                     if (globals.contains(globalRef)) {
                         const JsObject gdef = globals.value(globalRef).toObject();
-                        if (gdef.value(JsText(u"type")).toString() == JsText(u"int")
-                            && !pass.uniformSpecs.contains(uniformName)) {
+                        // A renamed vec3 uniform keeps its parameter's component ranges.
+                        const JsText gType = gdef.value(JsText(u"type")).toString();
+                        if (gType == JsText(u"vec3")
+                            || (gType == JsText(u"int") && !pass.uniformSpecs.contains(uniformName))) {
                             const JsText gUniform = gdef.value(JsText(u"uniform")).isString()
                                 ? gdef.value(JsText(u"uniform")).toString() : globalRef;
                             if (pass.uniformSpecs.contains(gUniform)) {
@@ -1699,21 +1836,21 @@ private:
 
             // steps 10/11: inputs / outputs
             mapInputs(effectDef, passDef, step, stepArgs, nodeId, plan, i, keyOrders, pass);
+            mapStorageTextures(passDef, nodeId, plan, i, effectPasses.size(), stepPos, pass);
             mapOutputs(passDef, nodeId, plan, i, effectPasses.size(), stepPos, keyOrders, pass);
 
             // step 12: scoped-param propagation
             for (auto spIt = scopedParamMap.constBegin(); spIt != scopedParamMap.constEnd(); ++spIt) {
                 const JsText orig = spIt.key();
-                const JsText scoped = spIt.value();
+                const JsText scoped = spIt.value().toString();
                 if (pass.uniforms.contains(orig)) {
                     pass.uniforms.insert(scoped, pass.uniforms.value(orig));
                     pipelineUniforms_.insert(scoped, pass.uniforms.value(orig));
                 }
             }
-            if (!scopedParamMap.isEmpty()) {
-                JsObject sp;
-                for (auto spIt = scopedParamMap.constBegin(); spIt != scopedParamMap.constEnd(); ++spIt) sp.insert(spIt.key(), spIt.value());
-                pass.scopedParams = sp;
+            pass.scopedParams = scopedParamMap;
+            for (const JsText& bound : orderedGlobals) {
+                if (inlineBoundInputs_.contains(bound)) pass.inlineInputs.insert(bound, inlineBoundInputs_.value(bound));
             }
 
             passes_.append(pass);
@@ -1729,10 +1866,7 @@ private:
             const JsValue indexVal = pass.uniforms.value(uName);
             if (!indexVal.isDouble()) continue;
             const double index = indexVal.toDouble();
-            if (index <= 0.0 || index > 55.0) continue;
-            if (!std::isfinite(index) || std::trunc(index) != index) {
-                throw std::runtime_error("Cannot read properties of undefined (reading 'offset')");
-            }
+            if (!(index > 0.0 && index <= 55.0) || std::trunc(index) != index) continue;
             const JsObject expanded = expandPaletteVectors(static_cast<int>(index));
             if (expanded.isEmpty()) continue;
             for (auto it = expanded.constBegin(); it != expanded.constEnd(); ++it) {
@@ -1805,6 +1939,7 @@ private:
                 resolved = !stepStateKey_.isEmpty()
                     ? (stepStateKey_ + u'_' + texRef)
                     : (texRef + JsText(u"_step_") + JsText::fromLatin1(std::to_string(step.value(u"temp").toInt()).c_str()));
+                recordState(texRef, resolved, true);
                 if (!mediaStepIds_.contains(resolved)) {
                     mediaStepIds_.insert(resolved);
                     JsObject media;
@@ -1900,6 +2035,65 @@ private:
         if (name.startsWith(JsText(u"global_"))) return name;
         if (isSurfaceRef(name)) return JsText(u"global_") + name;
         return name;
+    }
+
+    // Maps storage texture targets into the names sampled inputs and render
+    // outputs use. A pass that writes only through storage has no outputs.
+    void mapStorageTextures(const JsObject& passDef, const JsText& nodeId, const JsObject& plan, int passIndex,
+                            int passCount, int stepPos, ExpandedPass& pass) {
+        const JsValue declared = passDef.value(JsText(u"storageTextures"));
+        if (!declared.isObject()) return;
+        const JsObject targets = declared.toObject();
+        const JsArray chain = plan.value(JsText(u"chain")).toArray();
+        const bool isLastPass = passIndex == passCount - 1;
+        auto writeTarget = [&](const JsObject& target, const JsValue& kind) {
+            lastWrittenSurface_ = target.value(JsText(u"name")).toString();
+            return JsText((kind.toString() == JsText(u"feedback") ? JsText(u"feedback_") : JsText(u"global_"))
+                          + lastWrittenSurface_);
+        };
+        JsObject mapped;
+        for (auto it = targets.constBegin(); it != targets.constEnd(); ++it) {
+            const JsText texRef = it.value().toString();
+            if (texRef.isEmpty()) continue;
+            JsText virtualTex;
+            if (texRef == JsText(u"outputTex")) {
+                // The last pass writes straight to the surface that a write()
+                // after this step, or the chain's own write, names.
+                JsObject inlineWrite;
+                if (isLastPass && stepPos + 1 < std::ssize(chain)) {
+                    const JsObject next = chain.at(stepPos + 1).toObject();
+                    if (next.value(JsText(u"builtin")).toBool(false) && next.value(JsText(u"op")) == JsText(u"_write")) {
+                        inlineWrite = next.value(JsText(u"args")).toObject().value(JsText(u"tex")).toObject();
+                    }
+                }
+                const JsValue write = plan.value(JsText(u"write"));
+                if (!inlineWrite.isEmpty() && inlineWrite.value(JsText(u"name")) != JsText(u"none")) {
+                    virtualTex = writeTarget(inlineWrite, inlineWrite.value(JsText(u"kind")));
+                } else if (isLastPass && stepPos == std::ssize(chain) - 1 && write.isObject()) {
+                    virtualTex = writeTarget(write.toObject(), write.toObject().value(JsText(u"kind")));
+                } else {
+                    virtualTex = nodeId + JsText(u"_out");
+                }
+                textureMap_.insert(nodeId + JsText(u"_out"), virtualTex);
+            } else if (texRef.startsWith(JsText(u"global_"))) {
+                virtualTex = scopeChainTex(texRef, nodeId);
+            } else {
+                virtualTex = stepStateId_ + u'_' + texRef;
+                if (textureSpecs_.contains(virtualTex)) {
+                    JsObject spec = textureSpecs_.value(virtualTex).toObject();
+                    JsArray usage = spec.value(JsText(u"usage")).isArray()
+                        ? spec.value(JsText(u"usage")).toArray()
+                        : JsArray{JsText(u"render"), JsText(u"sample"), JsText(u"copySrc"), JsText(u"copyDst")};
+                    const JsValue storage = JsText(u"storage");
+                    if (std::find(usage.begin(), usage.end(), storage) == usage.end()) usage.append(storage);
+                    spec.insert(JsText(u"usage"), usage);
+                    textureSpecs_.insert(virtualTex, spec);
+                }
+            }
+            mapped.insert(it.key(), virtualTex);
+        }
+        pass.storageTextures = mapped;
+        pass.hasOutputs = passDef.value(JsText(u"outputs")).isObject();
     }
 
     // reference/03 §5.2 + §5.3 last-pass-to-surface optimization.
@@ -2114,9 +2308,11 @@ Value toRawPassJson(const ExpandedPass& pass) {
         if (!kv.second.isEmpty()) inputs.insert(kv.first, kv.second);
     }
     out.insert(JsText(u"inputs"), inputs);
-    JsObject outputs;
-    for (const auto& kv : pass.outputs) outputs.insert(kv.first, kv.second);
-    out.insert(JsText(u"outputs"), outputs);
+    if (pass.hasOutputs) {
+        JsObject outputs;
+        for (const auto& kv : pass.outputs) outputs.insert(kv.first, kv.second);
+        out.insert(JsText(u"outputs"), outputs);
+    }
     out.insert(JsText(u"uniforms"), pass.uniforms);
 
     if (pass.isBlit) {
@@ -2127,14 +2323,33 @@ Value toRawPassJson(const ExpandedPass& pass) {
         out.insert(JsText(u"effectFunc"), pass.effectFunc);
         out.insert(JsText(u"effectNamespace"), pass.effectNamespace);
         out.insert(JsText(u"nodeId"), pass.nodeId);
+        if (!pass.stateId.isEmpty()) out.insert(JsText(u"stateId"), pass.stateId);
         out.insert(JsText(u"stepIndex"), pass.stepIndex);
         if (pass.inheritsVolumeSize) out.insert(JsText(u"inheritsVolumeSize"), true);
         if (pass.inheritsStateSize) out.insert(JsText(u"inheritsStateSize"), true);
         if (pass.hasUniformSpecs) out.insert(JsText(u"uniformSpecs"), pass.uniformSpecs);
         if (!pass.uniformAliases.isEmpty()) out.insert(JsText(u"uniformAliases"), pass.uniformAliases);
         if (!pass.scopedParams.isEmpty()) out.insert(JsText(u"scopedParams"), pass.scopedParams);
+        if (!pass.inlineInputs.isEmpty()) out.insert(JsText(u"inlineInputs"), pass.inlineInputs);
     }
     return out.raw();
+}
+
+Object expandResultJson(const ExpandResult& expanded) {
+    Array passes;
+    passes.reserve(expanded.passes.size());
+    for (const auto& pass : expanded.passes) passes.push_back(toRawPassJson(pass));
+    Object out;
+    out.set(u"passes", Value(std::move(passes)));
+    out.set(u"errors", expanded.errors.raw());
+    out.set(u"programs", expanded.programs.raw());
+    out.set(u"textureSpecs", expanded.textureSpecs.raw());
+    out.set(u"renderSurface", expanded.renderSurface.raw());
+    out.set(u"mediaSteps", expanded.mediaSteps.raw());
+    out.set(u"elementKeys", expanded.elementKeys.raw());
+    out.set(u"stepStateKeys", expanded.stepStateKeys.raw());
+    out.set(u"cooperatingBindings", expanded.cooperatingBindings.raw());
+    return out;
 }
 
 } // namespace libnoisemaker

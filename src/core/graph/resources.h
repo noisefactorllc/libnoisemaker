@@ -8,6 +8,7 @@ struct PassIO {
     JsVector<JsText> inputs;
     JsVector<JsText> outputs;
     JsText nodeId{};
+    JsText stateId{};  // the prefix of the node's own textures, when it is not nodeId
 };
 
 struct TexLifetime {

@@ -14,13 +14,14 @@
 //     errors the others do not.
 // Each call's buffer size and bytes, or its error name and message, must equal
 // the reference's. Corpus calls must not throw, and every corpus program must
-// compile. {"$float32": [numbers]} and
+// compile or reproduce its checked refusal. {"$float32": [numbers]} and
 // {"$float32bits": [hex]} carry a Float32Array to both sides
 // (tools/reference-uniforms.mjs).
 //
 //   NM_REFERENCE_ROOT=<checkout> NM_DSL=<nm-dump> node parity/check_uniforms.mjs [--verbose]
+import { devicePrograms } from '../tools/fixture-routing.mjs'
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -72,15 +73,10 @@ const validSingle = value => typeof value === 'number' || typeof value === 'bool
 const mod = await bootstrapReference()
 const programsDir = join(ROOT, 'parity/programs')
 const sizes = [[1024, 1024], [640, 360], [333, 517]]
-const corpusSources = readdirSync(programsDir).filter(f => f.endsWith('.dsl')).sort()
-  .map(file => [file, readFileSync(join(programsDir, file), 'utf8')])
-corpusSources.push(['audio/scope', 'search synth\nscope().write(o0)\nrender(o0)'],
-  ['audio/spectrum', 'search synth\nspectrum().write(o0)\nrender(o0)'])
+const audio = [['audio/scope', 'search synth\nscope().write(o0)\nrender(o0)'],
+  ['audio/spectrum', 'search synth\nspectrum().write(o0)\nrender(o0)']]
 let corpusPrograms = 0
-const uncompiled = []
-for (const [index, [file, source]] of corpusSources.entries()) {
-  let graph
-  try { graph = mod.compileGraph(source) } catch { uncompiled.push(file); continue }
+for await (const { index, file, graph } of devicePrograms(mod, programsDir, audio)) {
   corpusPrograms++
   const [width, height] = sizes[index % sizes.length]
   const calls = []
@@ -201,8 +197,6 @@ for (const op of ops) {
     err(`  ${op.id}: reference ${JSON.stringify(ref).slice(0, 300)} vs candidate ${JSON.stringify(cand).slice(0, 300)}`)
   }
 }
-for (const file of uncompiled) err(`  corpus/${file}: the reference does not compile it`)
-total += uncompiled.length
 out(`Uniforms: ${matched}/${total} match (${sequences} sequences: ${corpusPrograms} corpus graphs, 60 random, ` +
   `${synthetic.sequences.length} synthetic; ${errors} matching errors)`)
 process.exitCode = matched === total ? 0 : 1

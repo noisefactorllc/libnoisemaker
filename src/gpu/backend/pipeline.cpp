@@ -1,6 +1,10 @@
 #include "gpu/backend/pipeline.h"
 
 #include "gpu/backend/automation.h"
+#include "gpu/backend/default_view.h"
+#include "core/js/js_syntax.h"
+#include "core/lang/discrete_int.h"
+#include "core/lang/shaders_pragma.h"
 
 #include "core/catalog/catalog.h"
 #include "core/edit/program_state/host.h"
@@ -14,6 +18,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <limits>
+#include <numbers>
 #include <functional>
 #include <cmath>
 #include <unordered_map>
@@ -122,6 +128,31 @@ const EffectHooks* getEffect(const Value& key) {
     return it == index.end() ? nullptr : &it->second;
 }
 bool hasLifecycleHook(const std::vector<JsString>& hooks, const char16_t* hook) { return contains(hooks, JsString(hook)); }
+
+// The catalog stores hook names, not the provider descriptor. These renderers
+// use program-camera@1 only to check the renderer's view globals on update.
+bool usesViewProvider(const EffectHooks& effect) {
+    return effect.hooks.size() == 1 && effect.hooks.front() == u"onUpdate" &&
+           (effect.id == u"render/pointsRender" || effect.id == u"render/pointsBillboardRender" ||
+            effect.id == u"render/renderLit3d" || effect.id == u"render/renderLandscape3d" ||
+            effect.id == u"render/meshRender");
+}
+
+void validateViewGlobals(const Object& globals) {
+    const auto finite = [](const Value& value) { return value.is_number() && std::isfinite(value.as_number()); };
+    const auto require = [&](const JsString& name, size_t size = 0) {
+        const Value* value = globals.find(name);
+        if (value && (size == 0 ? finite(*value)
+                               : value->is_array() && value->as_array().size() == size &&
+                                     std::all_of(value->as_array().begin(), value->as_array().end(), finite))) return;
+        throw JsError(u"Error", u"ERR_PORTABLE_EXECUTION_CAPABILITY: noisemaker/program-camera@1 requires renderer global " + name);
+    };
+    require(u"viewMatrix", 16);
+    require(u"projectionMatrix", 16);
+    require(u"inverseViewProjection", 16);
+    require(u"viewPosition", 3);
+    for (const auto* key : {u"viewNear", u"viewFar", u"viewTanHalfFov", u"viewOrthoHeight"}) require(key);
+}
 
 }  // namespace
 
@@ -236,16 +267,19 @@ Value Pipeline::resolveProgramSpec(const Value& pass, const Value* graph) const 
 void Pipeline::resize(double width, double height) {
     width_ = width;
     height_ = height;
+    const auto before = simulationTextureRecords();
     createSurfaces();
     refreshMipTargets();
     const Value defaultUniforms = collectDefaultUniforms();
     recreateTextures(defaultUniforms);
-    initAsyncEffects();
     initLifecycleEffects();
+    initAsyncEffects();
+    resetIfRecreated(before);
 }
 
 void Pipeline::recompile(Value graph) {
     graph_ = std::move(graph);
+    simulation_.reset();
     createSurfaces();
     const Value defaultUniforms = collectDefaultUniforms();
     recreateTextures(defaultUniforms);
@@ -278,7 +312,7 @@ void Pipeline::initLifecycleEffects() {
         }
         const JsString& key = effectKey.as_string();
         if (!contains(lifecycleEffects_, key)) lifecycleEffects_.push_back(key);
-        // synth/media is the catalog's only effect with these hooks.
+        if (usesViewProvider(*effect)) continue;
         if (effect->id != u"synth/media") throw JsError(u"Error", u"the lifecycle hooks of " + effect->id + u" are outside the port");
         if (hasLifecycleHook(*hooks, u"onInit") && !initLifecycleDone_.contains(key)) {
             initLifecycleDone_.insert(key);
@@ -475,6 +509,11 @@ void Pipeline::createSurfaces() {
         if (contains(writtenSurfaces, name)) feedbackSurfaces_->push_back(name);
     }
 
+    if (!simulation_) {
+        simulation_ = analyzeSimulation(defaultUniforms);
+        clock_.reset();
+    }
+
     needsMidiNoteGrid_ = false;
     if (list) {
         for (const Value& pass : *list) {
@@ -566,6 +605,13 @@ void Pipeline::createSurfaces() {
 }
 
 void Pipeline::recreateTextures(const Value& uniforms) {
+    // The reference reads resource dependencies before computing the pool,
+    // even for a graph whose outputs are supplied by the host.
+    if (const auto* list = passes()) {
+        for (const auto& pass : *list) {
+            if (nullish(pass)) jsv::get(pass, u"nodeId");
+        }
+    }
     if (!textures()) return;
 
     // The pooling plan, after applyMrtFormatBudget() so demoted formats count.
@@ -573,7 +619,8 @@ void Pipeline::recreateTextures(const Value& uniforms) {
     std::vector<std::pair<JsString, JsString>> nextAliases =
         texturePooling_ ? buildTexturePoolingPlan() : std::vector<std::pair<JsString, JsString>>{};
     const std::vector<std::pair<JsString, JsString>> previousAliases = std::exchange(textureAliases_, std::move(nextAliases));
-    releaseRegroupedTextures(previousAliases, textureAliases_);
+    std::vector<Handle> destroyed;
+    releaseRegroupedTextures(previousAliases, textureAliases_, destroyed);
 
     // Each spec is read where the loop reaches it: the specs are the graph's
     // own objects, which nothing in the loop changes.
@@ -626,8 +673,11 @@ void Pipeline::recreateTextures(const Value& uniforms) {
 
             const bool is3D = jsv::truthy(jsv::get(spec, u"is3D"));
             if (const TextureRecord* existing = backend_.texture(texId)) {
+                const auto usage = jsv::get(spec, u"usage");
+                const auto required = usage.is_array() ? backend_.resolveUsage(usage) : 0u;
                 if (jsv::strict_equals(existing->width, Value(width)) && jsv::strict_equals(existing->height, Value(height)) &&
-                    jsv::strict_equals(existing->format, jsv::get(spec, u"format"))) {
+                    jsv::strict_equals(existing->format, jsv::get(spec, u"format")) &&
+                    (existing->usage & required) == required) {
                     if (!is3D) continue;
                     // existing.depth is read before the spec's depth resolves.
                     const Value existingDepth = existing->depth;
@@ -635,6 +685,7 @@ void Pipeline::recreateTextures(const Value& uniforms) {
                         continue;
                     }
                 }
+                destroyed.push_back(existing->handle);
             }
 
             Object resized;
@@ -653,13 +704,15 @@ void Pipeline::recreateTextures(const Value& uniforms) {
             }
         }
     }
-    applyTextureAliases();
+    applyTextureAliases(destroyed);
     refreshMipTargets();
 }
 
 void Pipeline::updateParameterTextures(const Value& uniforms) {
+    const auto before = simulationTextureRecords();
     recreateTextures(uniforms);
     refreshMipTargets();
+    resetIfRecreated(before);
 }
 
 std::vector<std::pair<JsString, JsString>> Pipeline::buildTexturePoolingPlan() const {
@@ -674,6 +727,7 @@ std::vector<std::pair<JsString, JsString>> Pipeline::buildTexturePoolingPlan() c
     std::vector<std::pair<JsString, bool>> firstTouchIsWrite;
     std::vector<JsString> selfSampled;
     std::vector<JsString> partiallyWritten;
+    std::vector<JsString> storageTargets;
     const auto touch = [&](const JsString& texId, bool write) {
         for (const auto& [id, isWrite] : firstTouchIsWrite) if (id == texId) return;
         firstTouchIsWrite.emplace_back(texId, write);
@@ -683,10 +737,19 @@ std::vector<std::pair<JsString, JsString>> Pipeline::buildTexturePoolingPlan() c
             const Value passInputs = jsv::get(pass, u"inputs");
             const Value passOutputs = jsv::get(pass, u"outputs");
             const Array inputs = jsv::values(jsv::truthy(passInputs) ? passInputs : Value(Object{}));
-            const Array outputs = jsv::values(jsv::truthy(passOutputs) ? passOutputs : Value(Object{}));
+            Array outputs = jsv::values(jsv::truthy(passOutputs) ? passOutputs : Value(Object{}));
+            const Value storage = jsv::get(pass, u"storageTextures");
+            if (jsv::truthy(storage)) {
+                for (const auto& id : jsv::values(storage)) {
+                    if (!id.is_string()) continue;
+                    addUnique(storageTargets, id.as_string());
+                    outputs.push_back(id);
+                }
+            }
             // A pass that leaves its target's previous contents observable
             // (scatter draw modes, blending, a viewport that does not clear).
             const bool partial = jsv::truthy(jsv::get(pass, u"drawMode")) || jsv::truthy(jsv::get(pass, u"blend")) ||
+                jsv::truthy(jsv::get(pass, u"conditions")) ||
                 (jsv::truthy(jsv::get(pass, u"viewport")) && !jsv::truthy(jsv::get(pass, u"clear")));
             if (partial) {
                 for (const Value& texId : outputs) if (texId.is_string()) addUnique(partiallyWritten, texId.as_string());
@@ -717,6 +780,7 @@ std::vector<std::pair<JsString, JsString>> Pipeline::buildTexturePoolingPlan() c
         if (!jsv::truthy(physicalId) || !specs->find(texId)) continue;
         // Global surfaces are double-buffered and never pooled.
         if (startsWith(texId, u"global")) continue;
+        if (simulation_ && contains(simulation_->clearKeys, texId)) continue;
         const auto first = std::find_if(firstTouchIsWrite.begin(), firstTouchIsWrite.end(),
                                         [&](const auto& entry) { return entry.first == texId; });
         if (first != firstTouchIsWrite.end() && !first->second) continue;
@@ -747,10 +811,23 @@ std::vector<std::pair<JsString, JsString>> Pipeline::buildTexturePoolingPlan() c
         if (!poolable) continue;
         for (const JsString& id : members) {
             const Value spec = *specs->find(id);
-            const Value signature(Array{jsv::get(spec, u"width"), jsv::get(spec, u"height"), jsv::get(spec, u"format")});
+            const auto usage = jsv::get(spec, u"usage");
+            auto flags = usage.is_array() ? usage.as_array() : strings({u"render", u"sample", u"copySrc", u"copyDst"}).as_array();
+            if (contains(storageTargets, id) && std::none_of(flags.begin(), flags.end(), [](const Value& flag) {
+                    return flag.is_string() && flag.as_string() == u"storage";
+                })) {
+                poolable = false;
+                break;
+            }
+            std::stable_sort(flags.begin(), flags.end(), [](const Value& a, const Value& b) {
+                return jsv::to_string(a) < jsv::to_string(b);
+            });
+            flags.erase(std::unique(flags.begin(), flags.end(), jsv::same_value_zero), flags.end());
+            const Value signature(Array{jsv::get(spec, u"width"), jsv::get(spec, u"height"), jsv::get(spec, u"format"),
+                                        Value(std::move(flags))});
             signatures.push_back(utf8_to_js(json::stringify(signature)));
         }
-        if (std::any_of(signatures.begin(), signatures.end(), [&](const JsString& s) { return s != signatures[0]; })) continue;
+        if (!poolable || std::any_of(signatures.begin(), signatures.end(), [&](const JsString& s) { return s != signatures[0]; })) continue;
         for (const JsString& member : members) {
             bool replaced = false;
             for (auto& [id, storage] : aliases) {
@@ -766,7 +843,8 @@ std::vector<std::pair<JsString, JsString>> Pipeline::buildTexturePoolingPlan() c
 }
 
 void Pipeline::releaseRegroupedTextures(const std::vector<std::pair<JsString, JsString>>& previousAliases,
-                                        const std::vector<std::pair<JsString, JsString>>& nextAliases) {
+                                        const std::vector<std::pair<JsString, JsString>>& nextAliases,
+                                        std::vector<Handle>& destroyed) {
     if (previousAliases.empty()) return;
     std::vector<std::pair<JsString, std::vector<JsString>>> groups;
     for (const auto& [member, storage] : previousAliases) {
@@ -784,18 +862,36 @@ void Pipeline::releaseRegroupedTextures(const std::vector<std::pair<JsString, Js
         });
         if (unchanged) continue;
         for (const JsString& member : members) {
-            if (backend_.texture(member)) backend_.destroyTexture(member);
+            const auto* existing = backend_.texture(member);
+            if (!existing) continue;
+            if (contains(destroyed, existing->handle)) {
+                backend_.removeTextureAlias(member);
+            } else {
+                destroyed.push_back(existing->handle);
+                backend_.destroyTexture(member);
+            }
         }
     }
 }
 
-void Pipeline::applyTextureAliases() {
+void Pipeline::applyTextureAliases(std::vector<Handle>& destroyed) {
     for (const auto& [member, storage] : textureAliases_) {
         if (member == storage) continue;
         const std::shared_ptr<TextureRecord> record = backend_.textureRecord(storage);
         if (!record) continue;
         const std::shared_ptr<TextureRecord> existing = backend_.textureRecord(member);
-        if (existing && existing != record) backend_.destroyTexture(member);
+        if (existing && existing != record) {
+            const auto& ids = backend_.textureIds();
+            const bool shared = std::any_of(ids.begin(), ids.end(), [&](const auto& id) {
+                return id != member && backend_.texture(id) == existing.get();
+            });
+            if (shared || contains(destroyed, existing->handle)) {
+                backend_.removeTextureAlias(member);
+            } else {
+                destroyed.push_back(existing->handle);
+                backend_.destroyTexture(member);
+            }
+        }
         backend_.setTexture(member, record);
     }
 }
@@ -847,75 +943,80 @@ Value Pipeline::getResourcePlan() const {
     return Value(std::move(plan));
 }
 
-double Pipeline::resolveDimension(const Value& spec, double screenSize, const Value& uniforms) {
-    if (spec.is_number()) return js::max(1, std::floor(spec.as_number()));
-
-    // 'input' and 'resolution' are recognized keywords whose resolution is the
-    // screen dimension; they add no diagnostic.
+double Pipeline::resolveDimension(const Value& spec, double screenSize, const Value& uniforms, double minimum) {
+    const double fallback = std::isfinite(screenSize) ? js::max(minimum, std::floor(screenSize)) : minimum;
+    const auto dimension = [&](double raw) {
+        return std::isfinite(raw) ? js::max(minimum, std::floor(raw)) : fallback;
+    };
+    if (spec.is_number()) return dimension(spec.as_number());
     if (spec.is_string()) {
         const JsString& text = spec.as_string();
-        if (text == u"screen" || text == u"auto" || text == u"input" || text == u"resolution") return screenSize;
-        if (!text.empty() && text.back() == u'%') {
-            const double percent = js::parseFloat(text);
-            return js::max(1, std::floor(screenSize * percent / 100));
-        }
+        if (text == u"screen" || text == u"auto" || text == u"input" || text == u"resolution") return fallback;
+        if (!text.empty() && text.back() == u'%') return dimension(screenSize * js::parseFloat(text) / 100);
     }
 
-    if (isObjectType(spec)) {
-        // { param, multiply, power, paramDefault, default }
-        if (!jsv::get(spec, u"param").is_undefined()) {
-            const Value param = jsv::get(spec, u"param");
+    if (isObjectType(spec) && !spec.is_null()) {
+        const auto number = [](const Value& value) -> double {
+            try {
+                const double n = jsv::to_number(value);
+                if (std::isfinite(n)) return n;
+            } catch (const std::runtime_error&) {
+                // Non-coercible dimensions take the same fallback as nonfinite values.
+            }
+            return std::numeric_limits<double>::quiet_NaN();
+        };
+        const auto uniform = [&](const Value& name) {
+            if (!name.is_string() || !uniforms.is_object()) return Value();
+            const Value* entry = uniforms.as_object().find(name.as_string());
+            return entry ? *entry : Value();
+        };
+        const Value authored = jsv::get(spec, u"default");
+        const Value param = jsv::get(spec, u"param");
+        if (!param.is_undefined()) {
             const Value multiply = jsv::get(spec, u"multiply");
             const Value power = jsv::get(spec, u"power");
-            const Value fallback = jsv::get(spec, u"default");
-            const bool hasTransform = !power.is_undefined() || !multiply.is_undefined();
             const Value paramDefault = orElse(jsv::get(spec, u"paramDefault"), Value(64.0));
-
-            Value value = orElse(jsv::get_v(uniforms, param), paramDefault);
-            const auto transform = [&] {
-                if (!multiply.is_undefined()) {
-                    const double base = jsv::to_number(value);
-                    value = Value(base * jsv::to_number(multiply));
-                }
-                if (!power.is_undefined()) {
-                    const double base = jsv::to_number(value);
-                    value = Value(js::pow(base, jsv::to_number(power)));
-                }
+            const Value value = uniform(param);
+            if (value.is_undefined() && (!multiply.is_undefined() || !power.is_undefined()) && !authored.is_undefined())
+                return dimension(number(authored));
+            const double multiplier = multiply.is_undefined() ? 1 : number(multiply);
+            const double exponent = power.is_undefined() ? 1 : number(power);
+            const auto transform = [&](const Value& input) {
+                const double n = number(input);
+                if (!std::isfinite(n) || !std::isfinite(multiplier) || !std::isfinite(exponent))
+                    return std::numeric_limits<double>::quiet_NaN();
+                return js::pow(n * multiplier, exponent);
             };
-            transform();
-            // A transformed default stands in when the param is not set.
-            if (hasTransform && jsv::get_v(uniforms, param).is_undefined() && !fallback.is_undefined()) value = fallback;
-
-            // A nonnumeric authored value (a Func wrapper) falls back to the
-            // spec's numeric default.
-            if (!std::isfinite(jsv::to_number(value))) {
-                if (!fallback.is_undefined()) {
-                    value = fallback;
-                } else {
-                    value = paramDefault;
-                    transform();
-                }
-            }
-            return js::max(1, std::floor(jsv::to_number(value)));
+            const double computed = transform(orElse(value, paramDefault));
+            if (std::isfinite(computed)) return dimension(computed);
+            return dimension(authored.is_undefined() ? transform(paramDefault) : number(authored));
         }
 
-        // { screenDivide }: screenSize / uniforms[param], for per-effect zoom.
-        if (!jsv::get(spec, u"screenDivide").is_undefined()) {
-            const Value fallback = jsv::get(spec, u"default");
-            Value divisor = orElse(orElse(jsv::get_v(uniforms, jsv::get(spec, u"screenDivide")), fallback), Value(1.0));
-            if (!std::isfinite(jsv::to_number(divisor))) divisor = orElse(fallback, Value(1.0));
-            return js::max(1, js::round(screenSize / jsv::to_number(divisor)));
+        const Value screenDivide = jsv::get(spec, u"screenDivide");
+        if (!screenDivide.is_undefined()) {
+            const auto divisor = [&](const Value& value) {
+                if (nullish(value) || value.is_bool() || (value.is_string() && value.as_string().empty())) return 0.0;
+                const double n = number(value);
+                return n > 0 ? n : 0.0;
+            };
+            double d = divisor(uniform(screenDivide));
+            if (!d) d = divisor(authored);
+            const double resolved = screenSize / (d ? d : 1);
+            return std::isfinite(resolved) ? js::max(minimum, js::round(resolved)) : fallback;
         }
 
-        // { scale, clamp: { min, max } }
-        if (!jsv::get(spec, u"scale").is_undefined()) {
-            double computed = std::floor(screenSize * jsv::to_number(jsv::get(spec, u"scale")));
+        const Value scale = jsv::get(spec, u"scale");
+        if (!scale.is_undefined()) {
+            const double scaled = screenSize * number(scale);
+            double computed = std::isfinite(scaled) ? std::floor(scaled) : fallback;
             const Value clamp = jsv::get(spec, u"clamp");
             if (jsv::truthy(clamp)) {
-                if (!jsv::get(clamp, u"min").is_undefined()) computed = js::max(jsv::to_number(jsv::get(clamp, u"min")), computed);
-                if (!jsv::get(clamp, u"max").is_undefined()) computed = js::min(jsv::to_number(jsv::get(clamp, u"max")), computed);
+                const auto low = jsv::get(clamp, u"min");
+                const auto high = jsv::get(clamp, u"max");
+                if (jsv::is_finite_number(low)) computed = js::max(low.as_number(), computed);
+                if (jsv::is_finite_number(high)) computed = js::min(high.as_number(), computed);
             }
-            return js::max(1, computed);
+            return dimension(computed);
         }
     }
 
@@ -936,7 +1037,7 @@ double Pipeline::resolveDimension(const Value& spec, double screenSize, const Va
             if (diagnostics_.size() > 64) diagnostics_.erase(diagnostics_.begin());
         }
     }
-    return screenSize;
+    return fallback;
 }
 
 // The frame.
@@ -1057,7 +1158,12 @@ void Pipeline::clearTileRegion() {
 void Pipeline::updateGlobalUniforms(double time, double deltaTime) {
     ++globalUniformsVersion_;
     Object& g = globalUniforms_.as_object();
-    const double aspectValue = width_ / height_;
+    const auto valid = [](double size) { return size > 0 && std::isfinite(size); };
+    const double safeWidth = valid(width_) ? width_ : 1;
+    const double safeHeight = valid(height_) ? height_ : 1;
+    const double w = fullResolution_ && valid((*fullResolution_)[0]) ? (*fullResolution_)[0] : safeWidth;
+    const double h = fullResolution_ && valid((*fullResolution_)[1]) ? (*fullResolution_)[1] : safeHeight;
+    const double aspect = valid(w / h) ? w / h : 1;
     g.set(u"time", Value(time));
     g.set(u"deltaTime", Value(deltaTime));
     g.set(u"frame", Value(frameIndex_));
@@ -1069,21 +1175,12 @@ void Pipeline::updateGlobalUniforms(double time, double deltaTime) {
     if (!jsv::truthy(jsv::member(globalUniforms_, u"fullResolution"))) g.set(u"fullResolution", pair(width_, height_));
     if (tileOffset_) setPair(g, u"tileOffset", (*tileOffset_)[0], (*tileOffset_)[1]);
     else setPair(g, u"tileOffset", 0, 0);
-    if (fullResolution_) {
-        setPair(g, u"fullResolution", (*fullResolution_)[0], (*fullResolution_)[1]);
-        // A tile's aspect is the full image's.
-        const double fullAspect = (*fullResolution_)[0] / (*fullResolution_)[1];
-        g.set(u"aspect", Value(fullAspect));
-        g.set(u"aspectRatio", Value(fullAspect));
-        g.set(u"aspectInv", Value(1.0 / fullAspect));
-        g.set(u"invFullResolution", pair(1.0 / (*fullResolution_)[0], 1.0 / (*fullResolution_)[1]));
-    } else {
-        setPair(g, u"fullResolution", width_, height_);
-        g.set(u"aspect", Value(aspectValue));
-        g.set(u"aspectRatio", Value(aspectValue));
-        g.set(u"aspectInv", Value(1.0 / aspectValue));
-        g.set(u"invFullResolution", pair(1.0 / width_, 1.0 / height_));
-    }
+    setPair(g, u"fullResolution", fullResolution_ ? (*fullResolution_)[0] : width_,
+            fullResolution_ ? (*fullResolution_)[1] : height_);
+    g.set(u"aspect", Value(aspect));
+    g.set(u"aspectRatio", Value(aspect));
+    g.set(u"aspectInv", Value(std::isfinite(1 / aspect) ? 1 / aspect : 1));
+    g.set(u"invFullResolution", pair(std::isfinite(1 / w) ? 1 / w : 0, std::isfinite(1 / h) ? 1 / h : 0));
     // this._renderScale || 1.0
     g.set(u"renderScale", Value(renderScale_ && *renderScale_ != 0 && !std::isnan(*renderScale_) ? *renderScale_ : 1.0));
 
@@ -1110,6 +1207,26 @@ void Pipeline::updateGlobalUniforms(double time, double deltaTime) {
     }
     const Value clockCount = jsv::member(globalUniforms_, u"midiClockCount");
     g.set(u"midiClockCount", jsv::truthy(clockCount) ? clockCount : Value(0.0));
+
+    const auto matrix = [](const DefaultView::Matrix& data) {
+        Array values;
+        values.reserve(data.size());
+        for (float entry : data) values.emplace_back(static_cast<double>(entry));
+        return Value(std::move(values));
+    };
+    try {
+        const DefaultView view(width_, height_, tileOffset_, fullResolution_);
+        g.set(u"viewMatrix", matrix(view.view));
+        g.set(u"projectionMatrix", matrix(view.projection));
+        g.set(u"inverseViewProjection", matrix(view.inverseViewProjection));
+        g.set(u"viewPosition", Value(Array{Value(0.0), Value(0.0), Value(view.distance)}));
+        g.set(u"viewNear", Value(view.nearPlane));
+        g.set(u"viewFar", Value(view.farPlane));
+        g.set(u"viewTanHalfFov", Value(view.tanHalfFov));
+        g.set(u"viewOrthoHeight", Value(2.0));
+    } catch (const std::range_error& error) {
+        throw JsError(u"RangeError", utf8_to_js(error.what()));
+    }
 }
 
 // Every managed effect's onUpdate, and the uniforms it returns.
@@ -1119,6 +1236,10 @@ void Pipeline::invokeUpdateHooks() {
     for (const JsString& key : lifecycleEffects_) {
         const EffectHooks* effect = getEffect(Value(key));
         if (!effect || !hasLifecycleHook(effect->hooks, u"onUpdate")) continue;
+        if (usesViewProvider(*effect)) {
+            validateViewGlobals(globalUniforms_.as_object());
+            continue;
+        }
         // synth/media's onUpdate: its media dimensions as imageSize.
         const auto orOne = [](double v) { return v == 0 || std::isnan(v) ? 1.0 : v; };
         Object uniforms;
@@ -1126,6 +1247,33 @@ void Pipeline::invokeUpdateHooks() {
         runtimeUniforms_.emplace_back(key, Value(std::move(uniforms)));
         hasRuntimeUniforms_ = true;
     }
+}
+
+namespace {
+bool legacyGraph(const Value& graph) {
+    const Value version = jsv::get_opt(graph, u"shaders");
+    return version.is_string() && isLegacy1xShadersVersion(version.as_string());
+}
+
+bool boundVector(const Value& value) {
+    return value.is_array() && std::any_of(value.as_array().begin(), value.as_array().end(), isAutomationValue);
+}
+
+bool boundValue(const Value& value) {
+    return isAutomationValue(value) || boundVector(value);
+}
+
+Value componentRange(const Value& spec, size_t index) {
+    Object bounds;
+    for (const auto key : {u"min", u"max"}) {
+        const Value bound = jsv::get_opt(spec, key);
+        if (bound.is_array() && index >= bound.as_array().size()) return {};
+        const Value& number = bound.is_array() ? bound.as_array()[index] : bound;
+        if (!jsv::is_finite_number(number)) return {};
+        bounds.set(key, number);
+    }
+    return Value(std::move(bounds));
+}
 }
 
 // The pass, or the proxy carrying its uniforms with automation values
@@ -1142,27 +1290,35 @@ Value* Pipeline::resolvePassUniforms(Value& pass, double time) {
     const Value uniformSpecs = jsv::get(pass, u"uniformSpecs");
     for (const auto& [name, value] : jsv::entries(uniforms)) {
         const Value spec = nullish(uniformSpecs) ? Value() : jsv::get(uniformSpecs, name);
-        if (isAutomationValue(value)) {
-            double result = evaluateAutomation(value, time, spec, external_, wallClock_());
-            const bool isInt = !nullish(spec) && jsv::strict_equals(jsv::get(spec, u"type"), Value(u"int"));
-            if (isInt) {
-                const bool legacy1x = !nullish(jsv::get(graph_, u"shaders"))
-                    || !nullish(jsv::get(graph_, u"shadersEdition"));
-                if (legacy1x) {
-                    if (jsv::strict_equals(jsv::get(spec, u"legacyRound"), Value(true))) {
-                        result = js::round(result);
-                    }
+        const bool frameFunction = isRuntimeIntegerFunction(value, spec, graph_) && [&] {
+            const auto scoped = jsv::get_opt(pass, u"scopedParams");
+            // A size allocated from a scoped default stays fixed for its consumers too.
+            return !(scoped.is_object() && scoped.as_object().has(name)) &&
+                   !(name == u"stateSize" && jsv::truthy(jsv::get(pass, u"inheritsStateSize"))) &&
+                   !(name == u"volumeSize" && jsv::truthy(jsv::get(pass, u"inheritsVolumeSize")));
+        }();
+        if (boundVector(value)) {
+            Array components = value.as_array();
+            for (size_t i = 0; i < components.size(); ++i) {
+                if (!isAutomationValue(components[i])) continue;
+                components[i] = Value(evaluateAutomation(components[i], time, componentRange(spec, i), external_, wallClock_()));
+            }
+            jsv::set_plain(resolved, name, Value(std::move(components)));
+            hasOscillators = true;
+        } else if (frameFunction || isAutomationValue(value)) {
+            double result = frameFunction
+                ? js::evaluateFrameNumber(jsv::get(value, u"fn").as_string(), globalUniforms_.as_object(),
+                                          jsv::get(value, kIntegerCallSeed).as_number())
+                : evaluateAutomation(value, time, spec, external_, wallClock_());
+            if (jsv::strict_equals(jsv::get_opt(spec, u"type"), Value(u"int"))) {
+                if (legacyGraph(graph_)) {
+                    if (jsv::truthy(jsv::get(spec, u"legacyRound"))) result = js::round(result);
                 } else {
-                    result = js::round(result);
-                    if (result == 0.0) result = 0.0;
-                    const Value minVal = jsv::get(spec, u"min");
-                    const Value maxVal = jsv::get(spec, u"max");
-                    if (minVal.is_number() && std::isfinite(minVal.as_number()) && result < minVal.as_number()) {
-                        result = minVal.as_number();
-                    }
-                    if (maxVal.is_number() && std::isfinite(maxVal.as_number()) && result > maxVal.as_number()) {
-                        result = maxVal.as_number();
-                    }
+                    const auto integer = coerceDiscreteInt(result, jsv::get(spec, u"min"), jsv::get(spec, u"max"), frameFunction);
+                    if (!integer.ok)
+                        throw JsError(u"RangeError", u"Automation value for integer parameter must be finite and within |round(value)| < 2^24 (got " +
+                                      jsv::to_string(Value(result)) + u")");
+                    result = integer.value;
                 }
             }
             jsv::set_plain(resolved, name, Value(result));
@@ -1178,7 +1334,7 @@ Value* Pipeline::resolvePassUniforms(Value& pass, double time) {
     Object& proxy = oscillatorPassProxy_.as_object();
     for (const char16_t* key : {u"id", u"program", u"inputs", u"outputs", u"clear", u"blend", u"drawMode", u"count",
                                 u"repeat", u"conditions", u"viewport", u"viewportResolved", u"drawBuffers",
-                                u"storageTextures", u"samplerTypes", u"entryPoint"}) {
+                                u"storageTextures", u"samplerTypes", u"entryPoint", u"uniformSpecs"}) {
         proxy.set(key, jsv::get(pass, key));
     }
     // The proxy takes the resolved object; the next resolution fills the other.
@@ -1191,24 +1347,22 @@ bool Pipeline::shouldSkipPass(const Value& pass) const {
     if (!jsv::truthy(conditions)) return false;
     const Value skipIf = jsv::get(conditions, u"skipIf");
     const Value runIf = jsv::get(conditions, u"runIf");
-    // pass.uniforms?.[name] ?? this.globalUniforms[name]
-    const auto valueOf = [&](const Value& condition) {
-        const Value name = jsv::get(condition, u"uniform");
-        const Value uniforms = jsv::get(pass, u"uniforms");
-        const Value own = nullish(uniforms) ? Value() : jsv::get_v(uniforms, name);
-        return nullish(own) ? jsv::get_v(globalUniforms_, name) : own;
+    const auto matches = [&](const Value& condition) {
+        const auto name = jsv::to_property_key(jsv::get(condition, u"uniform"));
+        const auto own = [&](const Value& obj) {
+            return obj.is_object() && obj.as_object().has(name) ? jsv::get(obj, name) : Value();
+        };
+        const auto local = own(jsv::get(pass, u"uniforms"));
+        return jsv::strict_equals(nullish(local) ? own(globalUniforms_) : local, jsv::get(condition, u"equals"));
     };
-    if (jsv::truthy(skipIf)) {
-        for (const Value& condition : jsv::iterate(skipIf, u"skipIf")) {
-            // The value is read before equals: C++ leaves argument order unspecified.
-            const Value value = valueOf(condition);
-            if (jsv::strict_equals(value, jsv::get(condition, u"equals"))) return true;
+    if (skipIf.is_array()) {
+        for (const auto& condition : skipIf.as_array()) {
+            if (!condition.is_null() && isObjectType(condition) && matches(condition)) return true;
         }
     }
-    if (jsv::truthy(runIf)) {
-        for (const Value& condition : jsv::iterate(runIf, u"runIf")) {
-            const Value value = valueOf(condition);
-            if (!jsv::strict_equals(value, jsv::get(condition, u"equals"))) return true;
+    if (runIf.is_array()) {
+        for (const auto& condition : runIf.as_array()) {
+            if (!condition.is_null() && isObjectType(condition) && !matches(condition)) return true;
         }
     }
     return false;
@@ -1263,13 +1417,10 @@ void Pipeline::resolvePassViewport(Value& pass, Value& cacheHolder) {
     }
 
     // The reference writes each member into its one box as it resolves it.
-    // A throw here comes only from a null width or height spec, which throws
-    // on every resolution, before the box is ever assigned, so writing the
-    // four members after resolving them leaves the same state.
     const Value passUniforms = jsv::get(pass, u"uniforms");
     const Value uniforms = jsv::truthy(passUniforms) ? passUniforms : Value(Object{});
-    const double x = resolveDimension(orElse(jsv::get(spec, u"x"), Value(0.0)), width_, uniforms);
-    const double y = resolveDimension(orElse(jsv::get(spec, u"y"), Value(0.0)), height_, uniforms);
+    const double x = resolveDimension(orElse(jsv::get(spec, u"x"), Value(0.0)), width_, uniforms, 0);
+    const double y = resolveDimension(orElse(jsv::get(spec, u"y"), Value(0.0)), height_, uniforms, 0);
     const Value widthSpec = orElse(jsv::get(spec, u"w"), jsv::get(spec, u"width"));
     const Value heightSpec = orElse(jsv::get(spec, u"h"), jsv::get(spec, u"height"));
     const double w = widthSpec.is_undefined() ? width_ : resolveDimension(widthSpec, width_, uniforms);
@@ -1316,17 +1467,216 @@ void Pipeline::updateFrameSurfaceBindings(const Value& pass, const FrameState& s
     }
 }
 
+namespace {
+Array passTargets(const Value& pass) {
+    const Value outputs = jsv::get(pass, u"outputs");
+    const Value written = jsv::truthy(outputs) ? outputs : jsv::get(pass, u"storageTextures");
+    return jsv::truthy(written) ? jsv::values(written) : Array{};
+}
+}
+
+bool Pipeline::viewportCoversOutputs(const Value& pass, const Value& defaults) {
+    const Value viewport = jsv::get(pass, u"viewport");
+    if (!viewport.is_object()) return false;
+    for (const auto key : {u"x", u"y"}) {
+        if (!jsv::strict_equals(orElse(jsv::get(viewport, key), Value(0.0)), Value(0.0))) return false;
+    }
+    const Value w = orElse(jsv::get(viewport, u"width"), jsv::get(viewport, u"w"));
+    const Value h = orElse(jsv::get(viewport, u"height"), jsv::get(viewport, u"h"));
+    if (w.is_undefined() || h.is_undefined()) return false;
+    Value scoped = defaults;
+    const Value uniforms = jsv::get(pass, u"uniforms");
+    if (jsv::truthy(uniforms)) jsv::spread_into(scoped.as_object(), uniforms);
+    const double width = resolveDimension(w, width_, scoped);
+    const double height = resolveDimension(h, height_, scoped);
+    const Object* specs = textures();
+    const Array targets = passTargets(pass);
+    if (!specs || targets.empty()) return false;
+    for (const auto& id : targets) {
+        if (!id.is_string()) return false;
+        const Value* spec = specs->find(id.as_string());
+        if (!spec || !jsv::truthy(*spec) ||
+            resolveDimension(jsv::get(*spec, u"width"), width_, defaults) != width ||
+            resolveDimension(jsv::get(*spec, u"height"), height_, defaults) != height) return false;
+    }
+    return true;
+}
+
+// A texture read before a definite write carries state across renders.
+// Step its readers, writers and their dependencies in graph order.
+Pipeline::Simulation Pipeline::analyzeSimulation(const Value& defaults) {
+    Simulation sim;
+    const Array* list = passes();
+    if (!list) return sim;
+    const size_t count = list->size();
+    sim.stepPasses.resize(count);
+    using Keys = std::vector<JsString>;
+    std::vector<Keys> reads(count), writes(count);
+    const auto keys = [](const Array& ids) {
+        Keys result;
+        for (const auto& id : ids) {
+            if (!id.is_string() || id.as_string().empty()) continue;
+            if (const auto name = parseGlobalName(id)) {
+                if (!isMeshTextureName(*name)) addUnique(result, u"global:" + *name);
+            } else addUnique(result, id.as_string());
+        }
+        return result;
+    };
+    const auto inputs = [](const Value& pass) {
+        const Value values = jsv::get(pass, u"inputs");
+        return jsv::truthy(values) ? jsv::values(values) : Array{};
+    };
+    std::unordered_set<JsString> written, definite;
+    Keys readBeforeWrite;
+    std::unordered_map<JsString, std::vector<size_t>> readers;
+    for (size_t i = 0; i < count; ++i) {
+        const Value& pass = (*list)[i];
+        reads[i] = keys(inputs(pass));
+        writes[i] = keys(passTargets(pass));
+        const bool partialViewport = jsv::truthy(jsv::get(pass, u"viewport")) &&
+            !jsv::truthy(jsv::get(pass, u"clear")) && !viewportCoversOutputs(pass, defaults);
+        const bool partial = partialViewport || jsv::truthy(jsv::get(pass, u"drawMode")) || jsv::truthy(jsv::get(pass, u"blend"));
+        if (partial) for (const auto& key : writes[i]) addUnique(reads[i], key);
+        for (const auto& key : reads[i]) {
+            if (definite.contains(key)) continue;
+            addUnique(readBeforeWrite, key);
+            readers[key].push_back(i);
+        }
+        for (const auto& key : writes[i]) {
+            written.insert(key);
+            if (!partial && !jsv::truthy(jsv::get(pass, u"conditions"))) definite.insert(key);
+        }
+    }
+    Keys state;
+    for (const auto& key : readBeforeWrite) if (written.contains(key)) state.push_back(key);
+    if (state.empty()) return sim;
+
+    std::vector<size_t> steps;
+    const auto addStep = [&](size_t i) {
+        if (sim.stepPasses[i]) return;
+        sim.stepPasses[i] = true;
+        steps.push_back(i);
+    };
+    const auto intersects = [](const Keys& a, const Keys& b) {
+        return std::any_of(a.begin(), a.end(), [&](const auto& key) { return contains(b, key); });
+    };
+    for (size_t i = 0; i < count; ++i) if (intersects(writes[i], state)) addStep(i);
+    for (const auto& key : state) for (const auto reader : readers[key]) addStep(reader);
+
+    // Retain earlier producers, earlier writes and reads before a later
+    // overwrite. Moving any of these to draw time would change what is read.
+    for (size_t n = 0; n < steps.size(); ++n) {
+        const auto i = steps[n];
+        for (size_t j = 0; j < i; ++j) {
+            if (sim.stepPasses[j]) continue;
+            if (intersects(writes[j], reads[i]) || intersects(writes[j], writes[i]) ||
+                intersects(reads[j], writes[i])) addStep(j);
+        }
+    }
+    sim.clearKeys = state;
+    const Object* specs = textures();
+    for (const auto i : steps) {
+        const Value& pass = (*list)[i];
+        for (const auto& id : inputs(pass)) {
+            const Value* spec = specs && id.is_string() ? specs->find(id.as_string()) : nullptr;
+            if (spec && jsv::strict_equals(jsv::get_opt(*spec, u"mipmaps"), Value(true))) {
+                throw JsError(u"Error", u"Pass " + jsv::to_string(jsv::get(pass, u"id")) +
+                    u" is a simulation step that samples the mipmapped texture " + id.as_string() +
+                    u"; its mips regenerate once a render, not once a step");
+            }
+        }
+        for (const auto& key : writes[i]) addUnique(sim.clearKeys, key);
+    }
+    for (size_t i = 0; i < count; ++i) {
+        for (const auto& key : writes[i]) {
+            if (startsWith(key, u"global:") && !contains(state, key))
+                addUnique(sim.stepPasses[i] ? sim.stepSurfaces : sim.drawSurfaces, key.substr(7));
+        }
+    }
+    std::erase_if(sim.drawSurfaces, [&](const JsString& name) { return contains(sim.stepSurfaces, name); });
+    return sim;
+}
+
+Pipeline::TextureHandles Pipeline::simulationTextureRecords() const {
+    TextureHandles records;
+    if (!simulation_) return records;
+    const auto remember = [&](const JsString& id) {
+        if (const auto* record = backend_.texture(id)) records.emplace_back(id, record->handle);
+    };
+    for (const auto& key : simulation_->clearKeys) {
+        if (startsWith(key, u"global:")) {
+            const JsString id = u"global_" + key.substr(7);
+            remember(id + u"_read");
+            remember(id + u"_write");
+        } else remember(key);
+    }
+    return records;
+}
+
+void Pipeline::resetIfRecreated(const TextureHandles& before) {
+    const Object* specs = textures();
+    for (const auto& [id, handle] : before) {
+        if (const auto* current = backend_.texture(id); current && current->handle == handle) continue;
+        JsString base = id;
+        if (base.ends_with(u"_read")) base.resize(base.size() - 5);
+        else if (base.ends_with(u"_write")) base.resize(base.size() - 6);
+        const Value* spec = specs ? specs->find(parseGlobalName(Value(base)) ? base : id) : nullptr;
+        if (spec && jsv::strict_equals(jsv::get_opt(*spec, u"persistent"), Value(true))) continue;
+        clock_.reset();
+        return;
+    }
+}
+
+void Pipeline::resetSimulation(std::optional<double> time) {
+    if (simulation_) {
+        for (const auto& key : simulation_->clearKeys) {
+            if (startsWith(key, u"global:")) clearSurface(key.substr(7));
+            else if (backend_.texture(key)) backend_.clearTexture(key);
+        }
+    }
+    clock_.reset();
+    if (time) syncTime(*time);
+}
+
+void Pipeline::syncTime(double time) {
+    lastTime_ = time;
+    hasTimeReference_ = true;
+    clock_.seek(time);
+}
+
+bool Pipeline::keepsFinalBindings(const JsString& name) const {
+    if (isStateSurface(name) || (feedbackSurfaces_ && contains(*feedbackSurfaces_, name))) return true;
+    const Object* specs = textures();
+    const Value* spec = specs ? specs->find(u"global_" + name) : nullptr;
+    return spec && jsv::strict_equals(jsv::get_opt(*spec, u"persistent"), Value(true));
+}
+
+void Pipeline::swapPhaseSurfaces(const std::vector<JsString>& names, PhaseStart& previous) {
+    PhaseStart next;
+    for (const auto& name : names) {
+        if (keepsFinalBindings(name)) continue;
+        const auto* read = frameReadTextures_.get(name);
+        const auto* write = frameWriteTextures_.get(name);
+        if (!read || !write || !*read || !*write) continue;
+        if (const auto prior = previous.find(name); prior != previous.end()) {
+            const auto& [r, w] = prior->second;
+            if ((**read == r && **write == w) || (**read == w && **write == r)) {
+                frameReadTextures_.set(name, w);
+                frameWriteTextures_.set(name, r);
+            }
+        }
+        next.emplace(name, std::make_pair(**read, **write));
+    }
+    previous = std::move(next);
+}
+
 // State, feedback and persistent surfaces keep the frame's final bindings;
 // display surfaces swap.
 void Pipeline::swapBuffers() {
     for (auto& [name, target] : surfaces_) {
         target.currentFrame = frameIndex_;
         if (target.mesh) target.meshCurrentFrame = true;
-        const Object* specs = textures();
-        const Value* spec = specs ? specs->find(u"global_" + name) : nullptr;
-        const bool persistent = spec && !nullish(*spec) && jsv::strict_equals(jsv::member(*spec, u"persistent"), Value(true));
-        const bool feedback = feedbackSurfaces_ && contains(*feedbackSurfaces_, name);
-        if (isStateSurface(name) || feedback || persistent) {
+        if (keepsFinalBindings(name)) {
             const auto* finalRead = frameReadTextures_.get(name);
             const auto* finalWrite = frameWriteTextures_.get(name);
             if (finalRead && *finalRead && !(*finalRead)->empty() && finalWrite && *finalWrite && !(*finalWrite)->empty()) {
@@ -1371,6 +1721,12 @@ void Pipeline::resetFrameState() {
     spectrumAliased_ = false;
     frameIndex_ = 0;
     lastTime_ = 0;
+    hasTimeReference_ = false;
+    // The page clears presentation state without rewinding the simulation.
+}
+
+bool Pipeline::hasSimulation() const {
+    return simulation_ && !simulation_->clearKeys.empty() && !legacyGraph(graph_);
 }
 
 // The global uniforms are copied when they have changed since the last call
@@ -1407,16 +1763,88 @@ void Pipeline::clearSurface(const JsString& name) {
     if (target->write) backend_.clearTexture(*target->write);
 }
 
+double Pipeline::executeGraphPass(Value& originalPass, double time, std::unordered_set<JsString>* written) {
+    double passCount = 0;
+    // The authored viewport resolves before and after the uniforms do.
+    const bool hasViewport = !jsv::get(originalPass, u"viewport").is_undefined();
+    if (hasViewport) resolvePassViewport(originalPass, originalPass);
+    Value* pass = resolvePassUniforms(originalPass, time);
+    if (hasViewport) resolvePassViewport(*pass, originalPass);
+    // onUpdate uniforms bind only where the pass resolves no value. A
+    // pass rendered through the oscillator proxy gets none: the proxy
+    // carries no effectKey, in the reference as here.
+    Value withRuntime;
+    if (hasRuntimeUniforms_) {
+        const Value effectKey = jsv::get(*pass, u"effectKey");
+        const Value* runtime = nullptr;
+        if (effectKey.is_string()) {
+            for (const auto& [key, uniforms] : runtimeUniforms_) if (key == effectKey.as_string()) runtime = &uniforms;
+        }
+        if (runtime) {
+            const Value passUniforms = jsv::get(*pass, u"uniforms");
+            Object merged;
+            if (!nullish(passUniforms)) jsv::spread_into(merged, passUniforms);
+            for (const auto& [key, value] : jsv::entries(*runtime)) {
+                if (jsv::member(Value(merged), key).is_undefined()) merged.set(key, value);
+            }
+            Object copy;
+            jsv::spread_into(copy, *pass);
+            copy.set(u"uniforms", Value(std::move(merged)));
+            withRuntime = Value(std::move(copy));
+            pass = &withRuntime;
+        }
+    }
+    const Value func = jsv::get(originalPass, u"effectFunc");
+    Value rotated;
+    if (jsv::strict_equals(jsv::get(originalPass, u"effectNamespace"), Value(u"render")) && func.is_string() &&
+        (func.as_string() == u"renderLandscape3d" || func.as_string() == u"pointsRender" ||
+         func.as_string() == u"pointsBillboardRender") && !legacyGraph(graph_)) {
+        const Value degrees = jsv::get_opt(jsv::get(*pass, u"uniforms"), u"rotation");
+        if (degrees.is_number() || degrees.is_array() || degrees.is_float32_array()) {
+            const auto radians = [](const Value& v) { return Value(jsv::to_number(v) * std::numbers::pi / 180); };
+            Value rotation;
+            if (degrees.is_number()) rotation = radians(degrees);
+            else {
+                Array angles = jsv::values(degrees);
+                for (auto& value : angles) value = radians(value);
+                rotation = Value(std::move(angles));
+            }
+            rotated = *pass;
+            rotated.as_object()[u"uniforms"].as_object().set(u"rotation", std::move(rotation));
+            pass = &rotated;
+        }
+    }
+    if (shouldSkipPass(*pass)) return 0;
+
+    const double repeatCount = resolveRepeatCount(*pass);
+    for (double iteration = 0; iteration < repeatCount; ++iteration) {
+        const FrameState& state = getFrameState();
+        backend_.executePass(*pass, state);
+        ++passCount;
+        updateFrameSurfaceBindings(*pass, state);
+        if (repeatCount > 1) adoptIterationBindings(*pass);
+    }
+    if (written && passCount > 0) {
+        for (const auto& output : passTargets(*pass))
+            if (const auto name = parseGlobalName(output)) written->insert(*name);
+    }
+    return passCount;
+}
+
 void Pipeline::render(double time) {
-    // Programs still compiling.
     if (isCompiling_) return;
 
-    // Normalized time wraps from about 1 to about 0: then a small positive delta.
-    double deltaTime = lastTime_ > 0 ? time - lastTime_ : 0;
-    if (deltaTime < 0) deltaTime = 1.0 / 60.0 / 10.0;
+    const bool simulate = hasSimulation();
+    SimulationClock::Result tick;
+    double delta = hasTimeReference_ ? time - lastTime_ : 0;
+    if (delta < 0) delta += 1;
+    if (simulate) {
+        tick = clock_.advance(time, !loopRunning_);
+        delta = tick.deltaTime;
+    }
+    hasTimeReference_ = true;
     lastTime_ = time;
-
-    updateGlobalUniforms(time, deltaTime);
+    updateGlobalUniforms(time, delta);
     invokeUpdateHooks();
 
     frameReadTextures_.clear();
@@ -1425,64 +1853,76 @@ void Pipeline::render(double time) {
         frameReadTextures_.set(name, target.read);
         frameWriteTextures_.set(name, target.write);
     }
+    if (simulate) {
+        if (tick.start) {
+            stepStart_.clear();
+            drawStart_.clear();
+        }
+        swapPhaseSurfaces(simulation_->drawSurfaces, drawStart_);
+    }
 
-    backend_.beginFrame();
     double passCount = 0;
-    if (Array* list = passes()) {
-        for (size_t i = 0; i < list->size(); ++i) {
-            Value& originalPass = (*list)[i];
-            // The authored viewport resolves before and after the uniforms do.
-            const bool hasViewport = !jsv::get(originalPass, u"viewport").is_undefined();
-            if (hasViewport) resolvePassViewport(originalPass, originalPass);
-            Value* pass = resolvePassUniforms(originalPass, time);
-            if (hasViewport) resolvePassViewport(*pass, originalPass);
-            // onUpdate uniforms bind only where the pass resolves no value. A
-            // pass rendered through the oscillator proxy gets none: the proxy
-            // carries no effectKey, in the reference as here.
-            Value withRuntime;
-            if (hasRuntimeUniforms_) {
-                const Value effectKey = jsv::get(*pass, u"effectKey");
-                const Value* runtime = nullptr;
-                if (effectKey.is_string()) {
-                    for (const auto& [key, uniforms] : runtimeUniforms_) if (key == effectKey.as_string()) runtime = &uniforms;
-                }
-                if (runtime) {
-                    const Value passUniforms = jsv::get(*pass, u"uniforms");
-                    Object merged;
-                    if (!nullish(passUniforms)) jsv::spread_into(merged, passUniforms);
-                    for (const auto& [key, value] : jsv::entries(*runtime)) {
-                        if (jsv::member(Value(merged), key).is_undefined()) merged.set(key, value);
-                    }
-                    Object copy;
-                    jsv::spread_into(copy, *pass);
-                    copy.set(u"uniforms", Value(std::move(merged)));
-                    withRuntime = Value(std::move(copy));
-                    pass = &withRuntime;
+    std::unordered_set<JsString> written;
+    Array* list = passes();
+    backend_.beginFrame();
+    try {
+        if (simulate) {
+            const auto setTime = [&](double t, double dt, double frame) {
+                ++globalUniformsVersion_;
+                Object& g = globalUniforms_.as_object();
+                g.set(u"time", Value(t));
+                g.set(u"deltaTime", Value(dt));
+                g.set(u"frame", Value(frame));
+            };
+            int64_t frame = clock_.stepsSinceStart() - static_cast<int64_t>(tick.steps.size());
+            for (const auto step : tick.steps) {
+                swapPhaseSurfaces(simulation_->stepSurfaces, stepStart_);
+                const double stepTime = clock_.stepTime(step);
+                setTime(stepTime, clock_.stepSize(), static_cast<double>(frame++));
+                for (size_t i = 0; i < list->size(); ++i) {
+                    if (simulation_->stepPasses[i]) passCount += executeGraphPass((*list)[i], stepTime, &written);
                 }
             }
-            if (shouldSkipPass(*pass)) continue;
-
-            const double repeatCount = resolveRepeatCount(*pass);
-            for (double iteration = 0; iteration < repeatCount; ++iteration) {
-                const FrameState& state = getFrameState();
-                backend_.executePass(*pass, state);
-                ++passCount;
-                updateFrameSurfaceBindings(*pass, state);
-                if (repeatCount > 1) adoptIterationBindings(*pass);
+            setTime(time, delta, frameIndex_);
+        }
+        if (list) {
+            for (size_t i = 0; i < list->size(); ++i) {
+                if (simulate && simulation_->stepPasses[i]) continue;
+                passCount += executeGraphPass((*list)[i], time, simulate ? &written : nullptr);
             }
         }
+    } catch (...) {
+        if (simulate) backend_.endFrame();
+        else backend_.abortFrame();
+        throw;
     }
 
-    // Mip chains regenerate from the level 0 this frame wrote.
-    if (!mipTargets_.empty()) {
-        std::vector<JsString> ids;
-        for (const auto& id : mipTargets_) if (id) ids.push_back(*id);
-        backend_.generateMipmaps(ids);
+    try {
+        if (!mipTargets_.empty()) {
+            std::vector<JsString> ids;
+            for (const auto& id : mipTargets_) if (id) ids.push_back(*id);
+            backend_.generateMipmaps(ids);
+        }
+        backend_.endFrame();
+    } catch (...) {
+        backend_.abortFrame();
+        throw;
     }
-    backend_.endFrame();
-    swapBuffers();
+    if (simulate) {
+        for (auto& [name, target] : surfaces_) {
+            target.currentFrame = frameIndex_;
+            if (target.mesh) target.meshCurrentFrame = true;
+            if (!written.contains(name)) continue;
+            const auto* read = frameReadTextures_.get(name);
+            const auto* write = frameWriteTextures_.get(name);
+            if (read && *read && write && *write) {
+                target.read = *read;
+                target.write = *write;
+            }
+        }
+    } else swapBuffers();
     lastPassCount_ = passCount;
-    frameIndex_ += 1;
+    ++frameIndex_;
 }
 
 // Parameters.
@@ -1536,15 +1976,15 @@ void Pipeline::setUniform(const JsString& name, Value value) {
         for (Value& pass : *list) {
             const Value uniforms = jsv::get(pass, u"uniforms");
             // Automation values the DSL set keep priority.
-            if (jsv::truthy(uniforms) && jsv::in_operator(Value(name), uniforms)) {
-                if (!isAutomationValue(jsv::get(uniforms, name))) jsv::set_plain(pass.as_object()[u"uniforms"].as_object(), name, value);
+            if (uniforms.is_object() && uniforms.as_object().has(name)) {
+                if (!boundValue(jsv::get(uniforms, name))) jsv::set_plain(pass.as_object()[u"uniforms"].as_object(), name, value);
             }
             // Shader uniforms fed from this parameter under another name.
             const Value aliases = jsv::get(pass, u"uniformAliases");
             if (jsv::truthy(aliases) && jsv::truthy(jsv::get(pass, u"uniforms"))) {
                 for (const auto& [shaderName, globalName] : jsv::entries_strict(aliases)) {
                     if (!jsv::strict_equals(globalName, Value(name))) continue;
-                    if (isAutomationValue(jsv::get(jsv::get(pass, u"uniforms"), shaderName))) continue;
+                    if (boundValue(jsv::get(jsv::get(pass, u"uniforms"), shaderName))) continue;
                     jsv::set_plain(pass.as_object()[u"uniforms"].as_object(), shaderName, value);
                 }
             }
@@ -1554,7 +1994,7 @@ void Pipeline::setUniform(const JsString& name, Value value) {
                     if (!startsWith(key, (name + u"_node_").c_str()) &&
                         !startsWith(key, (name + u"_chain_").c_str()) &&
                         !startsWith(key, (name + u"_id_").c_str())) continue;
-                    if (isAutomationValue(jsv::get(jsv::get(pass, u"uniforms"), key))) continue;
+                    if (boundValue(jsv::get(jsv::get(pass, u"uniforms"), key))) continue;
                     jsv::set_plain(pass.as_object()[u"uniforms"].as_object(), key, value);
                     jsv::set_plain(globalUniforms_.as_object(), key, value);
                     ++globalUniformsVersion_;
@@ -1593,12 +2033,11 @@ void Pipeline::setUniform(const JsString& name, Value value) {
 
 void Pipeline::broadcastChainScopedParam(size_t sourcePass, const JsString& uniformName, const JsString& scopedName) {
     Array* list = passes();
-    if (!list) return;
-    // sourcePass.uniforms on a pass that is not there.
-    if (sourcePass >= list->size()) throw JsError(u"TypeError", u"Cannot read properties of undefined (reading 'uniforms')");
+    if (!list || sourcePass >= list->size()) return;
     Value& source = (*list)[sourcePass];
-    if (!jsv::truthy(jsv::get(source, u"uniforms"))) return;
-    Value value = jsv::get(jsv::get(source, u"uniforms"), uniformName);
+    const auto own = jsv::get_opt(source, u"uniforms");
+    if (!own.is_object()) return;
+    Value value = own.as_object().has(uniformName) ? jsv::get(own, uniformName) : Value();
     if (uniformName == u"volumeSize" && value.is_number()) {
         const Value clamped = clampVolumeSize(value);
         if (!jsv::strict_equals(clamped, value)) {
@@ -1606,18 +2045,18 @@ void Pipeline::broadcastChainScopedParam(size_t sourcePass, const JsString& unif
             // The source keeps what the chain gets.
             Object& sourceUniforms = source.as_object()[u"uniforms"].as_object();
             jsv::set_plain(sourceUniforms, uniformName, clamped);
-            if (jsv::in_operator(Value(scopedName), source.as_object()[u"uniforms"])) jsv::set_plain(sourceUniforms, scopedName, clamped);
+            if (sourceUniforms.has(scopedName)) jsv::set_plain(sourceUniforms, scopedName, clamped);
         }
     }
     for (size_t i = 0; i < list->size(); ++i) {
         if (i == sourcePass) continue;
         Value& other = (*list)[i];
         const Value uniforms = jsv::get(other, u"uniforms");
-        if (!jsv::truthy(uniforms) || !jsv::in_operator(Value(scopedName), uniforms)) continue;
+        if (!uniforms.is_object() || !uniforms.as_object().has(scopedName)) continue;
         jsv::set_plain(other.as_object()[u"uniforms"].as_object(), scopedName, value);
         if (((uniformName == u"volumeSize" && jsv::truthy(jsv::get(other, u"inheritsVolumeSize"))) ||
              (uniformName == u"stateSize" && jsv::truthy(jsv::get(other, u"inheritsStateSize")))) &&
-            jsv::in_operator(Value(uniformName), other.as_object()[u"uniforms"])) {
+            uniforms.as_object().has(uniformName)) {
             jsv::set_plain(other.as_object()[u"uniforms"].as_object(), uniformName, value);
         }
     }
@@ -1684,6 +2123,7 @@ void Pipeline::applyStepParameterValues(const Value& stepParameterValues,
             if (isAutomationControlled(value)) continue;
             const Value spec = jsv::member(globals, paramName);
             if (!jsv::truthy(spec) || jsv::strict_equals(jsv::member(spec, u"type"), Value(u"surface"))) continue;
+            if (isRuntimeIntegerFunction(value, spec, graph_)) continue;
             const Value specUniform = jsv::member(spec, u"uniform");
             const Value uniformName = jsv::truthy(specUniform) ? specUniform : Value(paramName);
             if (controlled(uniformName)) continue;

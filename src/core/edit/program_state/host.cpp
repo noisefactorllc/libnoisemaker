@@ -1,4 +1,5 @@
 #include "core/edit/program_state/host.h"
+#include "core/lang/discrete_int.h"
 #include "core/lang/effect_registry.h"
 
 #include <algorithm>
@@ -12,20 +13,13 @@ Value field(const Value& value, const JsString& key) { return jsv::member(value,
 bool named(const std::vector<JsString>& names, const JsString& name) {
     return std::find(names.begin(), names.end(), name) != names.end();
 }
-double js_round(double value) {
-    if (!std::isfinite(value) || value == 0.0) return value;
-    if (value < 0.0 && value >= -0.5) return -0.0;
-    const double floor = std::floor(value);
-    return value - floor >= 0.5 ? floor + 1.0 : floor;
-}
-Value hex_to_rgb(const JsString& text) {
-    Array rgb;
-    for (std::size_t start : {std::size_t(1), std::size_t(3), std::size_t(5)}) {
-        const std::size_t end = std::min(start + 2, text.size());
-        rgb.emplace_back(start >= text.size() ? std::numeric_limits<double>::quiet_NaN()
-                                             : parse_js_int_value(Value(text.substr(start, end - start)), 16) / 255.0);
+// Text for any value, also for one whose conversion to text throws.
+JsString format_value_safely(const Value& value) {
+    try {
+        return jsv::to_string(value);
+    } catch (const JsError&) {
+        return value.is_object() || value.is_array() ? utf8_to_js(json::stringify(value)) : JsString(u"[unformattable value]");
     }
-    return Value(std::move(rgb));
 }
 void record(MockPipeline& pipeline, const JsString& name,
             const std::vector<std::pair<JsString, Value>>& args) {
@@ -102,36 +96,69 @@ double parse_js_int_value(const Value& value, int radix) {
     return negative ? -magnitude : magnitude;
 }
 
+double parse_float_safely(const Value& value) {
+    if (value.is_number()) return value.as_number();
+    try {
+        return parse_js_float_value(value);
+    } catch (const JsError&) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+}
+
+std::optional<Array> parse_hex_rgb(const Value& value) {
+    if (!value.is_string() || value.as_string().empty() || value.as_string()[0] != u'#') return std::nullopt;
+    const JsString hex = value.as_string().substr(1);
+    const bool digits = std::all_of(hex.begin(), hex.end(), [](char16_t ch) {
+        const int digit = radix_digit(ch);
+        return digit >= 0 && digit < 16;
+    });
+    const bool shorthand = hex.size() == 3 || hex.size() == 4;
+    if (!digits || !(shorthand || hex.size() == 6 || hex.size() == 8)) return std::nullopt;
+    Array rgb;
+    for (std::size_t i = 0; i < 3; ++i) {
+        const int high = radix_digit(hex[shorthand ? i : 2 * i]);
+        const int low = shorthand ? high : radix_digit(hex[2 * i + 1]);
+        rgb.emplace_back((high * 16 + low) / 255.0);
+    }
+    return rgb;
+}
+
+double discrete_int_input(const Value& value) {
+    if (value.is_bool()) return value.as_bool() ? 1.0 : 0.0;
+    if (value.is_number()) return value.as_number();
+    if (value.is_string() && !std::all_of(value.as_string().begin(), value.as_string().end(), js_space)) return jsv::to_number(value);
+    return std::numeric_limits<double>::quiet_NaN();
+}
+
 MockMethods MockMethods::from_names(const std::vector<JsString>& names) {
     return {named(names, u"broadcastChainScopedParam"), named(names, u"checkAsyncRegen"),
             named(names, u"recreateTextures"), named(names, u"collectDefaultUniforms"),
-            named(names, u"setUniform")};
+            named(names, u"setUniform"), named(names, u"markEdit"), named(names, u"stateIdOf")};
 }
 
 Value resolve_enum_value(const Value& path, const Value& enums) {
     if (path.is_undefined() || path.is_null()) return Value::null();
     if (path.is_number() || path.is_bool()) return path;
     if (!path.is_string()) return Value::null();
-    Value node = enums;
+    const Value* node = &enums;
     const JsString& name = path.as_string();
+    bool any = false;
     std::size_t start = 0;
     while (start <= name.size()) {
         const std::size_t stop = name.find(u'.', start);
         const JsString part = name.substr(start, stop == JsString::npos ? JsString::npos : stop - start);
         if (!part.empty()) {
-            if (!jsv::truthy(node)) return Value::null();
-            node = field(node, part);
-            if (node.is_undefined()) return Value::null();
+            any = true;
+            node = node->is_object() ? node->as_object().find(part) : nullptr;
+            if (!node) return Value::null();
         }
         if (stop == JsString::npos) break;
         start = stop + 1;
     }
-    if (node.is_number() || node.is_bool()) return node;
-    if (node.is_object() || node.is_array()) {
-        Value resolved = field(node, u"value");
-        return resolved.is_undefined() ? Value::null() : resolved;
-    }
-    return Value::null();
+    if (!any) return Value::null();
+    if (node->is_number() || node->is_bool()) return *node;
+    const Value* resolved = node->is_object() ? node->as_object().find(u"value") : nullptr;
+    return resolved && !resolved->is_undefined() ? *resolved : Value::null();
 }
 
 namespace {
@@ -195,61 +222,40 @@ Value convert_parameter_for_uniform(const Value& value, const Value& spec, const
     const JsString type_name = type.is_string() ? type.as_string() : JsString();
     if (type_name == u"boolean" || type_name == u"button") return Value(jsv::truthy(value));
     if (type_name == u"int") {
-        constexpr double kDiscreteIntLimit = 16777216.0;
-        double raw = std::numeric_limits<double>::quiet_NaN();
-        if (value.is_bool()) {
-            raw = value.as_bool() ? 1.0 : 0.0;
-        } else if (value.is_number()) {
-            raw = value.as_number();
-        } else if (value.is_string()) {
-            const JsString& text = value.as_string();
-            std::size_t first = 0;
-            while (first < text.size() && js_space(text[first])) ++first;
-            if (first < text.size()) raw = jsv::to_number(value);
-        }
-        if (!std::isfinite(raw) || std::fabs(raw) >= kDiscreteIntLimit) {
+        const DiscreteIntResult coerced = coerceDiscreteInt(discrete_int_input(value), field(spec, u"min"), field(spec, u"max"));
+        if (!coerced.ok) {
             throw JsError(u"RangeError",
                           u"Integer parameter must be a finite number with |round(value)| < 16777216 (got " +
-                              jsv::to_string(value) + u")");
+                              format_value_safely(value) + u")");
         }
-        double rounded = js_round(raw);
-        if (!std::isfinite(rounded) || std::fabs(rounded) >= kDiscreteIntLimit) {
-            throw JsError(u"RangeError",
-                          u"Integer parameter must be a finite number with |round(value)| < 16777216 (got " +
-                              jsv::to_string(value) + u")");
-        }
-        if (rounded == 0.0) rounded = 0.0;
-        const Value min_v = field(spec, u"min");
-        const Value max_v = field(spec, u"max");
-        double clamped = rounded;
-        if (min_v.is_number() && std::isfinite(min_v.as_number()) && clamped < min_v.as_number()) {
-            clamped = min_v.as_number();
-        }
-        if (max_v.is_number() && std::isfinite(max_v.as_number()) && clamped > max_v.as_number()) {
-            clamped = max_v.as_number();
-        }
-        if (clamped == 0.0) clamped = 0.0;
-        return Value(clamped);
+        return Value(coerced.value);
     }
-    if (type_name == u"float") return value.is_number() ? value : Value(parse_js_float_value(value));
+    if (type_name == u"float") return Value(parse_float_safely(value));
     if (type_name == u"color") {
         if (value.is_array()) {
             Array rgb;
             for (const Value& component : value.as_array()) {
                 if (rgb.size() == 3) break;
-                rgb.push_back(component.is_number() ? component : Value(parse_js_float_value(component)));
+                rgb.emplace_back(parse_float_safely(component));
             }
             while (rgb.size() < 3) rgb.emplace_back(0);
             return Value(std::move(rgb));
         }
         if (value.is_string() && !value.as_string().empty() && value.as_string()[0] == u'#') {
-            return hex_to_rgb(value.as_string());
+            if (auto rgb = parse_hex_rgb(value)) return Value(std::move(*rgb));
+            const Value fallback = field(spec, u"default");
+            if (fallback.is_array() && fallback.as_array().size() >= 3) {
+                Array rgb(fallback.as_array().begin(), fallback.as_array().begin() + 3);
+                if (std::all_of(rgb.begin(), rgb.end(), jsv::is_finite_number)) return Value(std::move(rgb));
+            }
+            if (auto rgb = parse_hex_rgb(fallback)) return Value(std::move(*rgb));
+            return Value(Array(3, Value(0)));
         }
     }
     if ((type_name == u"vec3" || type_name == u"vec4") && value.is_array()) {
         Array values;
         for (const Value& component : value.as_array()) {
-            values.push_back(component.is_number() ? component : Value(parse_js_float_value(component)));
+            values.emplace_back(parse_float_safely(component));
         }
         return Value(std::move(values));
     }
@@ -260,15 +266,14 @@ bool write_uniform_aliases(Value& pass, const JsString& param_name,
                            const Value& uniform_name, const Value& value) {
     if (!pass.is_object()) return false;
     const Value aliases = field(pass, u"uniformAliases");
-    const Value uniforms = field(pass, u"uniforms");
-    if (!jsv::truthy(aliases) || !jsv::truthy(uniforms)) return false;
+    if (!aliases.is_object() || !jsv::is_object_like(field(pass, u"uniforms"))) return false;
     bool wrote = false;
     for (const auto& [shader_name, global_name] : jsv::entries(aliases)) {
-        if (!jsv::strict_equals(global_name, Value(param_name)) &&
-            !jsv::strict_equals(global_name, uniform_name)) continue;
-        Value* target = &pass.as_object()[u"uniforms"];
-        if (!target->is_object()) throw JsError(u"TypeError", u"Cannot set properties of undefined (setting '" + shader_name + u"')");
-        jsv::set_plain(target->as_object(), shader_name, value);
+        if (shader_name == u"__proto__" || shader_name == u"constructor" || shader_name == u"prototype") continue;
+        if (!global_name.is_string() || global_name.as_string().empty()) continue;
+        if (global_name.as_string() != param_name && !jsv::strict_equals(global_name, uniform_name)) continue;
+        Value& uniforms = pass.as_object()[u"uniforms"];
+        if (uniforms.is_object()) jsv::set_plain(uniforms.as_object(), shader_name, value);
         wrote = true;
     }
     return wrote;
@@ -311,6 +316,23 @@ void MockHost::recreate_textures(const Object& uniforms) {
 void MockHost::set_uniform(const JsString& name, const Value& value) {
     auto& p = require_pipeline(pipeline, u"setUniform");
     record(p, u"setUniform", {{u"name", Value(name)}, {u"value", value}});
+}
+void MockHost::mark_edit() {
+    auto& p = require_pipeline(pipeline, u"markEdit");
+    record(p, u"markEdit", {});
+}
+Value MockHost::state_id_of(const JsString& node_id) const {
+    const Value passes = pipeline ? field(pipeline->graph, u"passes") : Value();
+    if (passes.is_array()) for (const Value& pass : passes.as_array()) {
+        if (!jsv::strict_equals(field(pass, u"nodeId"), Value(node_id))) continue;
+        const Value state_id = field(pass, u"stateId");
+        return state_id.is_undefined() || state_id.is_null() ? Value(node_id) : state_id;
+    }
+    return Value(node_id);
+}
+EffectRegistry* MockHost::legacy_registry(const JsString& version) {
+    const auto edition = legacy_editions.find(version);
+    return edition == legacy_editions.end() ? nullptr : edition->second.get();
 }
 std::vector<Value> MockHost::take_calls() {
     if (!pipeline) return {};

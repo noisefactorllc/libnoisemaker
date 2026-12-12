@@ -1,10 +1,14 @@
 #include "js_syntax.h"
 
+#include "core/edit/jsv.h"
+#include "core/value/js_math.h"
+#include "core/value/js_number.h"
 #include "js_regexp.h"
 #include "js_unicode.h"
 #include "text.h"
 
 
+#include <cmath>
 #include <cstdint>
 #include <unordered_map>
 #include <unordered_set>
@@ -1016,6 +1020,7 @@ private:
 
 public:
     void run(const JsText& param);
+    double frameNumber(const Object& globals, double seed);
 
 private:
     // Statements, expressions, lval: defined below.
@@ -2856,7 +2861,71 @@ void Parser::run(const JsText& param) {
     exitScope();
 }
 
+// Interpret numeric nodes only. Authored source never runs as host code.
+double Parser::frameNumber(const Object& globals, double seed) {
+    enterScope(SCOPE_FUNCTION);
+    nextToken();
+    const int root = parseExpression();
+    if (tok_.type != Tk::Eof) unexpected();
+    exitScope();
+    const auto read = [&](const auto& self, int index, int depth) -> double {
+        if (depth > kMaxDepth || index < 0) throw Undecidable{u"invalid numeric expression"};
+        const Node& node = N(index);
+        const auto operand = [&](int child) { return self(self, child, depth + 1); };
+        if (node.kind == NK::Literal) {
+            return stringToNumber(src_.mid(node.start, node.end - node.start));
+        }
+        if (node.kind == NK::Ident) {
+            const Value* value = globals.find(node.name);
+            if (value && value->is_number()) return value->as_number();
+            if (node.name == u"seed" && (!value || value->is_null() || value->is_undefined())) return seed;
+            if (!value) throw JsError(u"ReferenceError", node.name + u" is not defined");
+            throw JsError(u"RangeError", u"Integer function needs numeric state");
+        }
+        if (node.kind == NK::Unary) {
+            if (node.name == u"+") return operand(node.a);
+            if (node.name == u"-") return -operand(node.a);
+        }
+        if (node.kind == NK::Binary) {
+            const double left = operand(node.a);
+            const double right = operand(node.b);
+            if (node.name == u"+") return left + right;
+            if (node.name == u"-") return left - right;
+            if (node.name == u"*") return left * right;
+            if (node.name == u"/") return left / right;
+            if (node.name == u"%") return std::fmod(left, right);
+            if (node.name == u"**") return js::pow(left, right);
+        }
+        if (node.kind == NK::Call && node.list.size() == 1) {
+            const Node& callee = N(node.a);
+            if (callee.kind == NK::Member && !callee.computed && N(callee.a).kind == NK::Ident &&
+                N(callee.a).name == u"Math") {
+                const auto& name = N(callee.b).name;
+                const double x = operand(node.list.front());
+                if (name == u"sin") return js::sin(x);
+                if (name == u"cos") return js::cos(x);
+                if (name == u"round") return js::round(x);
+                if (name == u"floor") return std::floor(x);
+                if (name == u"ceil") return std::ceil(x);
+                if (name == u"abs") return std::abs(x);
+            }
+        }
+        throw Undecidable{u"unsupported numeric expression"};
+    };
+    return read(read, root, 0);
+}
+
 } // namespace
+
+double evaluateFrameNumber(const JsString& source, const Object& globals, double seed) {
+    try {
+        return Parser(source).frameNumber(globals, seed);
+    } catch (const SyntaxFail& e) {
+        throw JsError(u"SyntaxError", e.why);
+    } catch (const Undecidable& e) {
+        throw JsError(u"TypeError", e.what);
+    }
+}
 
 CheckResult checkFunctionBody(const JsString& param, const JsString& body) {
     CheckResult result;

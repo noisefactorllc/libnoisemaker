@@ -48,15 +48,16 @@ int main() {
     const std::string overflow = R"({"type":"Number","value":"1e)" + std::string(310, '9') + R"("})";
     expect_range_error(overflow.c_str(), u"Invalid count value: Infinity");
     expect_type_error(R"({"type":"ArrayLiteral","elements":[{"type":"Member","path":"a.b"}]})",
-                      u"(node.path ?? []).join is not a function");
-    expect_text(R"({"type":"ArrayLiteral","elements":[{"type":"Member","path":null}]})", u"[]");
-    expect_type_error(R"({"type":"ArrayLiteral","elements":[{"type":"Color","value":null}]})",
-                      u"components is not iterable");
+                      u"expr.path.join is not a function");
+    expect_type_error(R"({"type":"ArrayLiteral","elements":[{"type":"Member","path":null}]})",
+                      u"Cannot read properties of null (reading 'join')");
+    expect_text(R"({"type":"ArrayLiteral","elements":[{"type":"Color","value":null}]})",
+                u"[[object Object]]");
     expect_text(R"({"type":"ArrayLiteral","elements":[{"type":"Color","value":"red"}]})",
-                u"[#NaNNaNNaN]");
+                u"[[object Object]]");
     expect_text(R"({"type":"ArrayLiteral","elements":[{"type":"Color","value":"rgba"}]})",
-                u"[#NaNNaNNaNNaN]");
+                u"[[object Object]]");
     expect_text(R"({"type":"ArrayLiteral","elements":[{"type":"Color","value":[1,0,0,"x"]}]})",
-                u"[#ff0000NaN]");
+                u"[#ff0000]");
     return 0;
 }

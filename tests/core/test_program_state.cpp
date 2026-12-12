@@ -1,8 +1,13 @@
+#include "core/catalog/legacy_1x.h"
 #include "core/edit/program_state/program_state.h"
+#include "core/graph/dsl_compiler.h"
+#include "core/js/js_syntax.h"
+#include "core/lang/discrete_int.h"
 
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <vector>
 
@@ -77,19 +82,18 @@ void test_validate_value_negative_zero_and_unicode_hex() {
         const double c0 = colorVal.as_array()[0].as_number();
         const double c1 = colorVal.as_array()[1].as_number();
         const double c2 = colorVal.as_array()[2].as_number();
-        check(c0 == 0.0 && !std::signbit(c0), "color component \"-0\" normalizes to +0");
+        check(c0 == 0.0 && std::signbit(c0), "color component \"-0\" keeps its sign");
         check(c1 == 0.5, "color component 0.5 preserved");
-        check(c2 == 0.0 && !std::signbit(c2), "color component \"-0.0\" normalizes to +0");
+        check(c2 == 0.0 && std::signbit(c2), "color component \"-0.0\" keeps its sign");
     }
 
     state.set_value(u"step_0", u"color", libnoisemaker::Value(u"#\u00a0f\u00a0f\u00a0f"));
     const libnoisemaker::Value hexVal = state.get_value(u"step_0", u"color");
     check(hexVal.is_array() && hexVal.as_array().size() == 3, "unicode-whitespace hex color validated to length 3");
     if (hexVal.is_array() && hexVal.as_array().size() == 3) {
-        const double expected = 15.0 / 255.0;
         for (std::size_t i = 0; i < 3; ++i) {
             const double ch = hexVal.as_array()[i].as_number();
-            check(std::isfinite(ch) && std::abs(ch - expected) < 1e-12, "hex channel skips NBSP and parses 0xf/255");
+            check(ch == 0.5, "invalid hex with embedded NBSP falls back to the default color");
         }
     }
 
@@ -104,9 +108,96 @@ void test_validate_value_negative_zero_and_unicode_hex() {
     if (vec2Val.is_array() && vec2Val.as_array().size() == 2) {
         const double v0 = vec2Val.as_array()[0].as_number();
         const double v1 = vec2Val.as_array()[1].as_number();
-        check(v0 == 0.0 && !std::signbit(v0), "vec2 component \"-0\" normalizes to +0");
-        check(v1 == 0.0 && !std::signbit(v1), "vec2 component -0.0 normalizes to +0");
+        check(v0 == 0.0 && std::signbit(v0), "vec2 component \"-0\" keeps its sign");
+        check(v1 == 0.0 && std::signbit(v1), "vec2 component -0.0 keeps its sign");
     }
+}
+
+void test_pinned_draw_keeps_its_value_across_seed_changes() {
+    libnoisemaker::EffectRegistry registry;
+    registry.loadEmbedded();
+    libnoisemaker::ProgramState<> state(registry, libnoisemaker::MockHost{});
+    const libnoisemaker::JsString source =
+        u"search synth\nseed 7\nnoise(scaleY: rand(min: 1, max: 10)).write(o0)";
+    state.renderer_mut()->set_dsl_value(libnoisemaker::Value(source));
+    state.from_dsl(source);
+    const auto scale = [&] { return state.get_value(u"step_0", u"scaleY").as_number(); };
+    check(state.get_seed().as_number() == 7 && scale() == 9.735397398471832,
+          "the program seed determines the first draw");
+    state.pin(u"step_0", u"scaleY");
+    state.set_seed(libnoisemaker::Value(8.0));
+    check(state.get_seed().as_number() == 8 && scale() == 9.735397398471832,
+          "the pinned draw survives the program seed change");
+    check(state.to_dsl().find(u"rand(min: 1, max: 10, seed: 627545671)") != libnoisemaker::JsString::npos,
+          "the DSL preserves the draw seed");
+    state.unpin(u"step_0", u"scaleY");
+    check(scale() == 5.552167356014252 && state.to_dsl().find(u"seed:") == libnoisemaker::JsString::npos,
+          "the unpinned draw follows the new program seed");
+}
+
+void test_legacy_edition_is_scoped_to_the_program() {
+    libnoisemaker::EffectRegistry registry;
+    registry.loadEmbedded();
+    libnoisemaker::MockHost host;
+    const auto& edition = libnoisemaker::getLegacy1xEdition(libnoisemaker::JsText(u"1"));
+    host.legacy_editions[u"1"] = std::make_shared<libnoisemaker::EffectRegistry>(
+        libnoisemaker::buildLegacy1xRegistryWithUserOverlay(edition, registry));
+    libnoisemaker::ProgramState<> state(registry, std::move(host));
+    const auto load = [&](const libnoisemaker::JsString& source) {
+        state.renderer_mut()->set_dsl_value(libnoisemaker::Value(source));
+        state.from_dsl(source);
+    };
+    load(u"search classicNoisedeck\nshaders 1\ncaustic(seed: 7).write(o0)\nrender(o0)");
+    const auto seed = state.get_value(u"step_0", u"seed");
+    check(seed.is_number() && seed.as_number() == 7, "the host edition supplies the legacy step");
+    check(!registry.hasEffect(libnoisemaker::JsText(u"classicNoisedeck.caustic")),
+          "loading a legacy program leaves the current registry unchanged");
+    load(u"search synth\nnoise(scaleY: 3).write(o0)\nrender(o0)");
+    const auto scale = state.get_value(u"step_0", u"scaleY");
+    check(scale.is_number() && scale.as_number() == 3, "a current program can replace the legacy program");
+}
+
+void test_integer_frame_values() {
+    using namespace libnoisemaker;
+    const Value max(10);
+    check(!coerceDiscreteInt(kDiscreteIntLimit, Value(), max).ok, "authored numbers check precision before clamping");
+    check(!coerceDiscreteInt(kDiscreteIntLimit, Value(), Value(), true).ok, "a frame cannot upload an inexact integer");
+    check(!coerceDiscreteInt(std::numeric_limits<double>::infinity(), Value(), max, true).ok, "frames require finite values");
+    const auto clamped = coerceDiscreteInt(-kDiscreteIntLimit, Value(-10), Value(), true);
+    check(clamped.ok && clamped.value == -10, "frame values check precision after clamping");
+    Object globals;
+    globals.set(u"frame", Value(3));
+    globals.set(u"time", Value(0));
+    globals.set(u"seed", Value(8));
+    const auto read = [&](const JsString& source) { return js::evaluateFrameNumber(source, globals, 5); };
+    check(read(u"frame + 0.5") == 3.5 && read(u"seed + 1") == 9, "live state overrides the call seed");
+    check(read(u"Math.sin(time) * 4 + 5") == 5 && read(u"Math.cos(time)") == 1, "numeric frame functions");
+    check(read(u"Math.round(-2.5) + Math.abs(+2)") == 0 && read(u"Math.ceil(1.2) - Math.floor(0.7)") == 2,
+          "math and unary operators preserve JavaScript rounding");
+    check(read(u"(2 ** 4) / 2 % 3") == 2, "frame arithmetic uses expression precedence");
+    bool refused = false;
+    try { (void)read(u"Math.random()"); } catch (const JsError&) { refused = true; }
+    check(refused, "unsupported function calls cannot run");
+
+    EffectRegistry registry;
+    registry.loadEmbedded();
+    MockHost host;
+    const JsString source = u"search synth, filter\nseed 5\nsolid().seamless(repeat: () => seed + 1).write(o0)\nrender(o0)";
+    host.set_dsl_value(Value(source));
+    host.pipeline.emplace();
+    host.pipeline->graph = Value(compileGraphJson(source, registry));
+    ProgramState<> state(registry, std::move(host));
+    state.from_dsl(source);
+    state.apply_to_pipeline();
+    bool found = false;
+    for (const auto& pass : *state.renderer_mut()->graph_passes()) {
+        const auto repeat = jsv::get_opt(jsv::get_opt(pass, u"uniforms"), u"repeat");
+        const auto fn = jsv::get_opt(repeat, u"fn");
+        if (!fn.is_function()) continue;
+        const auto seed = jsv::get_opt(repeat, kIntegerCallSeed);
+        found = seed.is_number() && js::evaluateFrameNumber(fn.as_string(), Object{}, seed.as_number()) == 6;
+    }
+    check(found, "the step preserves its compiled expression and call seed");
 }
 
 void test_convert_parameter_for_uniform_discrete_int() {
@@ -165,6 +256,9 @@ int main() {
     test_once_registration_can_be_removed_by_id();
     test_runtime_error_does_not_stop_dispatch();
     test_validate_value_negative_zero_and_unicode_hex();
+    test_pinned_draw_keeps_its_value_across_seed_changes();
+    test_legacy_edition_is_scoped_to_the_program();
+    test_integer_frame_values();
     test_convert_parameter_for_uniform_discrete_int();
     if (failures) return 1;
     std::puts("PASS: ProgramState event listeners");

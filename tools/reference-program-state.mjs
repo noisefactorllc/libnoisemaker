@@ -11,8 +11,8 @@
 // Object.create(CanvasRenderer.prototype) with `_currentDsl`, `_enums` and a
 // `_pipeline` whose `graph` is the reference compileGraph() output and whose
 // members (broadcastChainScopedParam, checkAsyncRegen, recreateTextures,
-// collectDefaultUniforms, setUniform; each optional) only record their
-// calls. The Rust driver (nm-program-state) builds the same mock
+// collectDefaultUniforms, setUniform, markEdit, stateIdOf; each optional) only
+// record their calls. The Rust driver (nm-program-state) builds the same mock
 // (noisemaker_dsl::program_state::MockHost) over its own compile_graph().
 //
 // A suite (parity/program-state/*.json) is {scenarios: [...]}; a scenario is
@@ -32,7 +32,8 @@
 // per-fixture sequence), edits, initControls (demo-ui's control
 // initialization), reload (toDsl, recompile, reload), serializeRoundTrip,
 // insertAndLoad, deleteAndLoad, effectProgram (the demo's one-effect
-// program) and defineWalk (test-define-variants). An op's `"save": name`
+// program), defineWalk (test-define-variants) and seeds (bindings, a new
+// program seed, pins and an unpin). An op's `"save": name`
 // keeps its result for later `{"$var": name}` fields; `stepOf: effectKey`
 // names the step of an effect.
 //
@@ -69,8 +70,8 @@ const REFERENCE_ROOT = resolve(process.env.NM_REFERENCE_ROOT)
 const SHADERS = join(REFERENCE_ROOT, 'shaders')
 const TAG = '$js'
 
-const EVENTS = ['change', 'stepchange', 'structurechange', 'reset', 'load', 'recompileNeeded', 'mediachange', 'textchange']
-const ALL_METHODS = ['broadcastChainScopedParam', 'checkAsyncRegen', 'recreateTextures', 'collectDefaultUniforms', 'setUniform']
+const EVENTS = ['change', 'stepchange', 'structurechange', 'reset', 'load', 'recompileNeeded', 'mediachange', 'textchange', 'seedchange']
+const ALL_METHODS = ['broadcastChainScopedParam', 'checkAsyncRegen', 'recreateTextures', 'collectDefaultUniforms', 'setUniform', 'markEdit', 'stateIdOf']
 const DEFAULT_HOST = { renderer: true, enums: 'host', convert: 'canvas', methods: ALL_METHODS }
 
 // ---------------------------------------------------------------------------
@@ -213,6 +214,8 @@ function makePipeline (ctx, graph) {
   if (has('setUniform')) {
     p.setUniform = (name, value) => { ctx.calls.push({ fn: 'setUniform', name: enc(name), value: enc(value) }) }
   }
+  if (has('markEdit')) p.markEdit = () => { ctx.calls.push({ fn: 'markEdit' }) }
+  if (has('stateIdOf')) p.stateIdOf = nodeId => graph.passes.find(pass => pass.nodeId === nodeId)?.stateId ?? nodeId
   return p
 }
 
@@ -225,6 +228,8 @@ function passSummary (pass) {
     uniforms: pass.uniforms,
     scopedParams: pass.scopedParams,
     inheritsVolumeSize: pass.inheritsVolumeSize,
+    inheritsStateSize: pass.inheritsStateSize,
+    stateId: pass.stateId,
     uniformAliases: pass.uniformAliases
   })
 }
@@ -476,6 +481,11 @@ function runOp (ctx, op) {
     case 'getTextInput': return s.getTextInput(a('stepIndex'))
     case 'removeTextInput': return s.removeTextInput(a('stepIndex'))
     case 'getAllTextInputs': return s.getAllTextInputs()
+    case 'getSeed': return s.getSeed()
+    case 'setSeed': return s.setSeed(a('seed'))
+    case 'getBinding': return s.getBinding(op.stepKey, op.paramName)
+    case 'pin': return s.pin(op.stepKey, op.paramName)
+    case 'unpin': return s.unpin(op.stepKey, op.paramName, op.keep)
     case 'applyToPipeline': return s.applyToPipeline()
     case 'serialize': return s.serialize()
     case 'deserialize': return s.deserialize(a('data'))
@@ -646,6 +656,29 @@ function expand (ctx, op) {
       }
       return
     }
+    case 'seeds': {
+      // Read every parameter's binding, then reseed, pin the first bound
+      // parameters, reseed again and unpin the first of them.
+      ctx.exec({ op: 'getSeed' })
+      const bound = []
+      for (const effect of effectSteps(ctx)) {
+        const stepKey = `step_${effect.stepIndex}`
+        for (const paramName of Object.keys(M.getEffect(effect.effectKey).globals)) {
+          if (ctx.exec({ op: 'getBinding', stepKey, paramName }).value) bound.push({ stepKey, paramName })
+        }
+      }
+      ctx.exec({ op: 'setSeed', seed: 7 })
+      for (const at of bound.slice(0, 3)) ctx.exec({ op: 'pin', ...at })
+      ctx.exec({ op: 'setSeed', seed: 11 })
+      if (bound.length) {
+        const keep = bound.slice(1, 2).map(at => [at.stepKey, at.paramName])
+        ctx.exec({ op: 'unpin', ...bound[0], keep })
+        ctx.exec({ op: 'unpin', ...bound[0], keep: [] })
+      }
+      ctx.exec({ op: 'setSeed', seed: null })
+      ctx.exec({ op: 'getSeed' })
+      return
+    }
     case 'fixture': {
       const src = op.dsl
       ctx.exec({ op: 'host.load', dsl: src })
@@ -680,6 +713,9 @@ function expand (ctx, op) {
       expand(ctx, { op: 'deleteAndLoad', stepIndex: 1 })
       ctx.exec({ op: 'toDsl' })
       ctx.exec({ op: 'getAllStepValues' })
+      ctx.exec({ op: 'host.load', dsl: src })
+      ctx.exec({ op: 'fromDsl', dsl: src })
+      expand(ctx, { op: 'seeds' })
       return
     }
     default: {

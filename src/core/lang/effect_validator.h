@@ -27,6 +27,9 @@
 //     present values receive the reference's non-function error.
 //   - Converter metadata such as `starter` and `jsHooks` is unknown to the
 //     reference definition grammar and is rejected here.
+//   - A definition with the `format` marker is checked as a Portable package:
+//     its version is admitted, its passes may be a map, and it may carry the
+//     package fields. Without the marker those fields are unknown.
 //   - builtinMeshes accepts both the reference's map form
 //     ({name: "path"}) and the port's generated array form
 //     ([{name, path}] -- see effects/render/meshLoader.json), which the

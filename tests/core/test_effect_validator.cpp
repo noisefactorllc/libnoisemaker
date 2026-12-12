@@ -231,6 +231,21 @@ void mutateFirstPassNested(libnoisemaker::JsObject& def, const libnoisemaker::Js
     def.insert("passes", passes);
 }
 
+// The value with the member at a path of object keys and array indexes set.
+libnoisemaker::JsValue withMember(const libnoisemaker::JsValue& host, const libnoisemaker::JsList& path,
+                                  const libnoisemaker::JsValue& value) {
+    if (path.isEmpty()) return value;
+    if (host.isArray()) {
+        libnoisemaker::JsArray items = host.toArray();
+        const std::size_t index = std::stoul(path.first().toStdString());
+        items.replace(index, withMember(items.at(index), path.mid(1), value));
+        return items;
+    }
+    libnoisemaker::JsObject members = host.toObject();
+    members.insert(path.first(), withMember(members.value(path.first()), path.mid(1), value));
+    return members;
+}
+
 } // namespace
 
 int main() {
@@ -681,6 +696,18 @@ int main() {
         def.insert("uniformLayout", l);
         checkAnyError(def, "duplicate layout entries diagnosed");
     }
+    for (const bool duplicate : {true, false}) {
+        auto def = validDefinition();
+        const libnoisemaker::JsObject invalidName{{"toString", 5}};
+        libnoisemaker::JsArray layout;
+        layout.append(libnoisemaker::JsObject{{"name", invalidName}, {"slot", 2}, {"components", "x"}});
+        layout.append(libnoisemaker::JsObject{{"name", "q"}, {"slot", 2}, {"components", duplicate ? "x" : "xy"}});
+        def.insert("uniformLayout", layout);
+        checkMessage(def, duplicate
+                     ? "duplicate layout entries '[object Object]' and 'q' claim slot 2 components 'x'"
+                     : "layout conflict at slot 2: '[object Object]' (x) overlaps 'q' (xy)",
+                     "a non-callable toString on a layout name preserves the conflict diagnostic");
+    }
     {
         libnoisemaker::JsObject def = validDefinition();
         libnoisemaker::JsArray layout;
@@ -919,7 +946,61 @@ int main() {
             }
         }
         std::printf("[definition corpus] expected=%d pass=%d\n", expected, passed);
-        if (expected != 210 || passed != expected) ++g_failures;
+        if (expected != 203 || passed != expected) ++g_failures;
+    }
+
+    // Rules of the definition grammar, with the reference's own errors. Each
+    // case sets members of validDefinition() by path.
+    {
+        const libnoisemaker::JsArray cases = libnoisemaker::JsValue(libnoisemaker::json::parse(R"json([
+{"id":"percentage ends with a point","set":{"textures.scratch.height":"5.%"},"errors":["Texture 'scratch'.height: invalid dimension '5.%'"]},
+{"id":"screenDivide default must be positive","set":{"textures.scaled.height.default":0},"errors":["Texture 'scaled'.height: \"default\" must be a positive finite number"]},
+{"id":"scale and clamp must be positive","set":{"textures.scratch.width":{"scale":0,"clamp":{"min":-1,"max":0}}},"errors":["Texture 'scratch'.width: \"scale\" must be a positive finite number","Texture 'scratch'.width: \"clamp.min\" must be a positive finite number","Texture 'scratch'.width: \"clamp.max\" must be a positive finite number"]},
+{"id":"clamp min must not exceed max","set":{"textures.scratch.width":{"scale":1,"clamp":{"min":3,"max":2}}},"errors":["Texture 'scratch'.width: \"clamp.min\" must not exceed \"clamp.max\""]},
+{"id":"int bounds stay in the exact range","set":{"globals.mode.min":-16777216,"globals.mode.max":1.5},"errors":["Global 'mode': \"min\" must be a finite integer with |value| < 16777216 for type 'int'","Global 'mode': \"max\" must be a finite integer with |value| < 16777216 for type 'int'"]},
+{"id":"int step is a positive integer","set":{"globals.mode.step":0.5},"errors":["Global 'mode': \"step\" must be a positive integer with value < 16777216 for type 'int'"]},
+{"id":"scalar range rejects an array","set":{"globals.amount.min":[0]},"errors":["Global 'amount': \"min\" must be a finite number for scalar type 'float'"]},
+{"id":"inheritsSeed is true or absent","set":{"globals.amount.inheritsSeed":false},"errors":["Global 'amount': \"inheritsSeed\" must be true when present"]},
+{"id":"display order lists every choice","set":{"globals.mode.displayOrder":["Group:","on","off"]},"errors":[]},
+{"id":"display order problems","set":{"globals.mode.displayOrder":["A:","B:","on","on","B:"," :","gone"]},"errors":["Global 'mode': \"displayOrder\" section 'A:' has no choices","Global 'mode': \"displayOrder\" contains duplicate choice 'on'","Global 'mode': \"displayOrder\" contains duplicate header 'B:'","Global 'mode': \"displayOrder\" header ' :' must have a non-empty label","Global 'mode': \"displayOrder\" references unknown choice 'gone'","Global 'mode': \"displayOrder\" is missing choice 'off'"]},
+{"id":"display order entries are strings","set":{"globals.mode.displayOrder":["on",1]},"errors":["Global 'mode': \"displayOrder\" entries must be non-empty strings"]},
+{"id":"display order is not empty","set":{"globals.mode.displayOrder":[]},"errors":["Global 'mode': \"displayOrder\" must be a non-empty array of strings"]},
+{"id":"display order needs choices","set":{"globals.amount.displayOrder":["a"]},"errors":["Global 'amount': \"displayOrder\" requires \"choices\" or \"enum\""]},
+{"id":"display order of an enum","set":{"globals.kind":{"type":"int","default":0,"enum":"oscKind","displayOrder":["sine"]}},"errors":["Global 'kind': \"displayOrder\" is missing choice 'tri'","Global 'kind': \"displayOrder\" is missing choice 'saw'","Global 'kind': \"displayOrder\" is missing choice 'sawInv'","Global 'kind': \"displayOrder\" is missing choice 'square'","Global 'kind': \"displayOrder\" is missing choice 'noise'","Global 'kind': \"displayOrder\" is missing choice 'noise1d'","Global 'kind': \"displayOrder\" is missing choice 'noise2d'"]},
+{"id":"enum path reads own members only","set":{"globals.kind":{"type":"int","default":0,"enum":"__proto__"}},"errors":["Global 'kind': enum '__proto__' does not resolve to a std enum table"]},
+{"id":"workgroups are whole and positive","set":{"passes.0.workgroups":[8,0]},"errors":["Pass 0: \"workgroups\" must be an array of 1-3 positive integers or uniform names"]},
+{"id":"storage textures name a texture","set":{"passes.0.storageTextures":{"a":"scratch","b":"","c":1}},"errors":["Pass 0: storageTextures['b'] must be a non-empty texture reference string","Pass 0: storageTextures['c'] must be a non-empty texture reference string"]},
+{"id":"unknown feature","set":{"feature":{"a":1}},"errors":["\"feature\" must be a feature ID of the stability registry, got {\"a\":1}"]},
+{"id":"known feature","set":{"feature":"gltf"},"errors":[]},
+{"id":"unknown loop level","set":{"loopLevel":"all"},"errors":["\"loopLevel\" must be one of: noise, exact"]},
+{"id":"blank output","set":{"outputTex":" ","outputXyz":1,"outputRgba":"a"},"errors":["\"outputTex\" must be a non-empty string","\"outputXyz\" must be a non-empty string"]},
+{"id":"package fields need the format marker","set":{"capabilities":[],"includes":{},"version":2,"starter":true},"errors":["Unknown definition field 'capabilities'","Unknown definition field 'includes'","Unknown definition field 'version'","Unknown definition field 'starter'"]},
+{"id":"unknown tiling mode","set":{"tiling":"all"},"errors":["tiling must be one of exact, overlap, none"]},
+{"id":"exact contradicts a scatter pass and history","set":{"tiling":"exact","externalMesh":"m","textures.scratch.persistent":true,"textures.global_z":{},"passes.0.inputs.f":"selfTex","passes.0.outputs.f":"feedback_a","passes.0.outputs.s":"scratch"},"errors":["tiling \"exact\" contradicts effect state/history: declares persistent texture 'scratch'; reads host-filled mesh geometry ('m'); uses shared global state (global_z); reads previous-frame feedback (feedback_a, selfTex); uses full-frame geometry draw mode (points); reads previous-frame internal state (feedback_a, scratch)"]},
+{"id":"overlap with a covering viewport","set":{"tiling":"overlap","samplingRadius":1,"passes":[{"program":"a","viewport":{"width":64,"height":"100%"},"outputs":{"c":"scratch"}},{"program":"b","inputs":{"s":"scratch"},"outputs":{"c":"outputTex"}}]},"errors":[]},
+{"id":"overlap with a partial viewport","set":{"tiling":"overlap","samplingRadius":1,"passes":[{"program":"a","viewport":{"width":32,"height":"100%"},"outputs":{"c":"scratch"}},{"program":"b","inputs":{"s":"scratch"},"outputs":{"c":"outputTex"}}]},"errors":["tiling \"overlap\" contradicts effect state/history: reads previous-frame internal state (scratch)"]},
+{"id":"a cleared partial viewport covers","set":{"tiling":"overlap","samplingRadius":1,"passes":[{"program":"a","clear":true,"viewport":{"width":32,"height":"100%"},"outputs":{"c":"scratch"}},{"program":"b","inputs":{"s":"scratch"},"outputs":{"c":"outputTex"}}]},"errors":[]},
+{"id":"a conditional write does not cover","set":{"tiling":"exact","passes":[{"program":"a","conditions":{"runIf":[]},"outputs":{"c":"scratch"}},{"program":"b","inputs":{"s":"scratch"},"outputs":{"c":"outputTex"}}]},"errors":["tiling \"exact\" contradicts effect state/history: reads previous-frame internal state (scratch)"]}
+])json")).toArray();
+        for (const libnoisemaker::JsValue& caseValue : cases) {
+            const libnoisemaker::JsObject item = caseValue.toObject();
+            libnoisemaker::JsValue def = validDefinition();
+            const libnoisemaker::JsObject set = item.value(u"set").toObject();
+            for (auto it = set.constBegin(); it != set.constEnd(); ++it) {
+                def = withMember(def, it.key().split(u'.', false), it.value());
+            }
+            libnoisemaker::JsList want;
+            for (const libnoisemaker::JsValue& e : item.value(u"errors").toArray()) want.append(e.toString());
+            libnoisemaker::JsList got;
+            for (const std::string& e : validateEffectDefinition(def)) got.append(libnoisemaker::JsText::fromUtf8(e));
+            const bool ok = want == got;
+            std::printf("%s: %s", ok ? "PASS" : "FAIL", item.value(u"id").toString().toUtf8().c_str());
+            if (!ok) {
+                std::printf(": want %s; got %s", want.join(u'|').toUtf8().c_str(), got.join(u'|').toUtf8().c_str());
+                ++g_failures;
+            }
+            std::printf("\n");
+        }
     }
 
     // Overflowing and underflowing percentage dimensions match JS parseFloat semantics.
@@ -948,9 +1029,9 @@ int main() {
         };
         checkPct("1" + std::string(309, '0') + "%", false, "310-digit overflowing percentage rejected");
         checkPct("0." + std::string(350, '0') + "1%", false, "underflowing positive percentage rejected");
-        checkPct(".%", false, "bare dot percentage rejected");
         checkPct("1" + std::string(308, '0') + "%", true, "309-digit finite percentage accepted");
-        checkPct("0.5.3%", true, "multi-dot percentage uses parseFloat prefix 0.5");
+        checkPct(".5%", true, "percentage with no whole part accepted");
+        checkPct("0%", false, "zero percentage rejected");
     }
 
     std::printf("\n%s (%d failure%s)\n", g_failures == 0 ? "ALL PASS" : "FAILURES", g_failures,

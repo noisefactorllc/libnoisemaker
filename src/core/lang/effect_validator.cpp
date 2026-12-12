@@ -16,14 +16,17 @@
 
 #include "effect_validator.h"
 
+#include "discrete_int.h"
+
 #include "enums.h"
 #include "core/value/js_number.h"
-
+#include "core/value/json.h"
 
 #include <cmath>
 #include <iterator>
 #include <map>
 #include <set>
+#include <stdexcept>
 #include <vector>
 
 namespace libnoisemaker {
@@ -202,10 +205,9 @@ const JsList& dimSpecKeys() {
     return keys;
 }
 
-// Top-level grammar keys (reference TOP_LEVEL_KEYS) plus catalog/portable metadata.
+// Top-level grammar keys (reference TOP_LEVEL_KEYS).
 const JsList& topLevelKeys() {
     static const JsList keys = {
-        JsText(u"format"), JsText(u"version"), JsText(u"starter"),
         JsText(u"name"), JsText(u"namespace"), JsText(u"func"),
         JsText(u"description"), JsText(u"feature"), JsText(u"tags"),
         JsText(u"loopLevel"), JsText(u"globals"),
@@ -218,12 +220,33 @@ const JsList& topLevelKeys() {
         JsText(u"outputGeo"), JsText(u"outputXyz"), JsText(u"outputVel"),
         JsText(u"outputRgba"), JsText(u"cooperatingGroups"),
         JsText(u"tiling"), JsText(u"tilingReason"), JsText(u"samplingRadius"),
-        JsText(u"capabilities"), JsText(u"includes"),
         JsText(u"state"), JsText(u"uniforms"),
         JsText(u"onInit"), JsText(u"onUpdate"), JsText(u"onDestroy"),
         JsText(u"asyncInit"),
     };
     return keys;
+}
+
+// Fields that only a Portable package has (reference PACKAGE_KEYS without the
+// definition's own). A definition with no format marker is not a package.
+const JsList& packageKeys() {
+    static const JsList keys = {
+        JsText(u"format"), JsText(u"version"),
+        JsText(u"capabilities"), JsText(u"includes"),
+        JsText(u"starter"),
+    };
+    return keys;
+}
+
+// Feature IDs of the stability registry (reference FEATURES).
+const JsList& features() {
+    static const JsList ids = {
+        JsText(u"scene"), JsText(u"scene.deferred"), JsText(u"scene.volume"),
+        JsText(u"scene.inputs"), JsText(u"scene.cubemapExport"),
+        JsText(u"scene.tiledExport"), JsText(u"gltf"),
+        JsText(u"lang.mixedArguments"), JsText(u"lang.objectLiteral"),
+    };
+    return ids;
 }
 
 const JsList& inputTextureTypes() {
@@ -359,10 +382,29 @@ std::string toStd(const JsText& s) { return s.toStdString(); }
 // Number interpolation: the reference's `${number}` uses String(number).
 std::string numToStd(double value) { return toStd(js::numberToString(value)); }
 
-// JS String(value) over a JSON value (the reference's `${expr}` interpolation
-// where the operand is not statically known to be a string).
+// The reference's formatDiagnosticValue: String(value), or the object's tag
+// when its own toString is not callable.
 std::string jsStringOf(const JsValue& value) {
-    return toStd(value.toVariant());
+    try {
+        return toStd(value.toVariant());
+    } catch (const std::runtime_error&) {
+        return value.isArray() ? "[object Array]" : "[object Object]";
+    }
+}
+
+// The reference's formatFeatureValue: JSON, or String(value) for a value
+// JSON cannot carry.
+std::string jsonStringOf(const JsValue& value) {
+    if (value.isUndefined() || value.isFunction()) return jsStringOf(value);
+    return json::stringify(value.raw());
+}
+
+// Whether String.prototype.trim leaves nothing of the text.
+bool isBlank(const JsText& text) {
+    for (const char16_t c : text) {
+        if (!js::isWhiteSpaceOrLineTerminator(c)) return false;
+    }
+    return true;
 }
 
 void validateSamplingRadius(const JsValue& spec,
@@ -487,6 +529,189 @@ void validateSamplingRadius(const JsValue& spec,
     }
 }
 
+// The reference's isRecord over a member that may be absent.
+JsObject recordOf(const JsValue& value) {
+    return value.isObject() ? value.toObject() : JsObject();
+}
+
+bool isScreenDim(const JsValue& value) {
+    return value.isString() && (value.toString() == JsText(u"screen")
+        || value.toString() == JsText(u"full") || value.toString() == JsText(u"100%"));
+}
+
+bool dimSpecsEqual(const JsValue& a, const JsValue& b) {
+    if (isScreenDim(a) && isScreenDim(b)) return true;
+    if (a.isArray() || b.isArray()) return false; // Compared by identity.
+    if (!a.isObject() || !b.isObject()) return a == b;
+    const JsObject left = a.toObject();
+    const JsObject right = b.toObject();
+    if (left.size() != right.size()) return false;
+    for (auto it = left.constBegin(); it != left.constEnd(); ++it) {
+        if (!right.contains(it.key()) || !dimSpecsEqual(it.value(), right.value(it.key()))) return false;
+    }
+    return true;
+}
+
+// The string members of a pass's texture maps, in declaration order.
+JsList textureRefs(const JsObject& pass, std::initializer_list<const char16_t*> mapNames) {
+    JsList refs;
+    for (const char16_t* mapName : mapNames) {
+        const JsObject map = recordOf(pass.value(JsText(mapName)));
+        for (auto it = map.constBegin(); it != map.constEnd(); ++it) {
+            if (it.value().isString() && !refs.contains(it.value().toString())) {
+                refs.append(it.value().toString());
+            }
+        }
+    }
+    return refs;
+}
+
+bool viewportCoversOutputs(const JsObject& pass, const JsObject& textures, const JsObject& textures3d) {
+    const JsValue viewportV = pass.value(JsText(u"viewport"));
+    if (isFalsy(viewportV)) return true;
+    if (viewportV.isString()) return isScreenDim(viewportV);
+    if (!viewportV.isObject()) return false;
+    const JsObject viewport = viewportV.toObject();
+    auto either = [&](const char16_t* name, const char16_t* shortName) {
+        const JsValue value = viewport.value(JsText(name));
+        return value.isUndefined() || value.isNull() ? viewport.value(JsText(shortName)) : value;
+    };
+    for (const char16_t* axis : {u"x", u"y"}) {
+        const JsValue origin = viewport.value(JsText(axis));
+        if (origin.isUndefined() || origin.isNull()) continue;
+        if (!origin.isDouble() || origin.toDouble() != 0.0) return false;
+    }
+    const JsValue width = either(u"width", u"w");
+    const JsValue height = either(u"height", u"h");
+    if (width.isUndefined() || height.isUndefined()) return false;
+    const JsValue screen(u"screen");
+    bool any = false;
+    for (const char16_t* mapName : {u"outputs", u"storageTextures"}) {
+        const JsObject map = recordOf(pass.value(JsText(mapName)));
+        for (auto it = map.constBegin(); it != map.constEnd(); ++it) {
+            any = true;
+            if (!it.value().isString()) return false;
+            const JsText id = it.value().toString();
+            const JsValue specV = textures3d.contains(id) ? textures3d.value(id) : textures.value(id);
+            const JsObject spec = recordOf(specV);
+            const JsValue specWidth = spec.value(JsText(u"width"));
+            const JsValue specHeight = spec.value(JsText(u"height"));
+            if (!dimSpecsEqual(specWidth.isUndefined() ? screen : specWidth, width)
+                || !dimSpecsEqual(specHeight.isUndefined() ? screen : specHeight, height)) {
+                return false;
+            }
+        }
+    }
+    return any;
+}
+
+std::string joinSorted(const JsSet<JsText>& items) {
+    JsList list;
+    for (const JsText& item : items) list.append(item);
+    return toStd(list.join(JsText(u", ")));
+}
+
+// The reference's inferEffectTilingRestrictions: why the effect cannot be
+// rendered in tiles (previous-frame state, shared state, or geometry that
+// scatters across the full frame). Empty when nothing forbids it.
+std::vector<std::string> tilingRestrictions(const JsObject& source) {
+    std::vector<std::string> reasons;
+    const JsObject textures = recordOf(source.value(JsText(u"textures")));
+    const JsObject textures3d = recordOf(source.value(JsText(u"textures3d")));
+    const JsText globalPrefix(u"global_");
+
+    std::vector<JsObject> passes; // A pass that is not an object has no fields.
+    const JsValue passesV = source.value(JsText(u"passes"));
+    if (passesV.isArray()) {
+        for (const JsValue& pass : passesV.toArray()) passes.push_back(recordOf(pass));
+    } else if (passesV.isObject()) {
+        const JsObject passMap = passesV.toObject();
+        for (auto it = passMap.constBegin(); it != passMap.constEnd(); ++it) {
+            passes.push_back(recordOf(it.value()));
+        }
+    }
+
+    JsSet<JsText> persistentNames;
+    JsSet<JsText> globalRefs;
+    for (const JsObject* map : {&textures, &textures3d}) {
+        for (auto it = map->constBegin(); it != map->constEnd(); ++it) {
+            const JsValue persistent = recordOf(it.value()).value(JsText(u"persistent"));
+            if (persistent.toBool() && persistentNames.insert(it.key()).second) {
+                reasons.push_back("declares persistent texture '" + toStd(it.key()) + "'");
+            }
+            if (it.key().startsWith(globalPrefix)) globalRefs.insert(it.key());
+        }
+    }
+
+    const JsValue externalMesh = source.value(JsText(u"externalMesh"));
+    if (isNonEmptyString(externalMesh)) {
+        reasons.push_back("reads host-filled mesh geometry ('" + toStd(externalMesh.toString()) + "')");
+    }
+
+    const JsValue quad(u"quad");
+    auto scatters = [&](const JsObject& pass) {
+        const JsValue drawMode = pass.value(JsText(u"drawMode"));
+        return !isFalsy(drawMode) && drawMode != quad;
+    };
+    JsSet<JsText> feedbackRefs;
+    JsSet<JsText> scatterModes;
+    for (const JsObject& pass : passes) {
+        for (const JsText& ref : textureRefs(pass, {u"inputs", u"outputs", u"storageTextures"})) {
+            if (ref.startsWith(globalPrefix)) globalRefs.insert(ref);
+        }
+        const JsValue drawMode = pass.value(JsText(u"drawMode"));
+        if (drawMode.isString() && scatters(pass)) scatterModes.insert(drawMode.toString());
+        for (const JsText& ref : textureRefs(pass, {u"inputs"})) {
+            if (ref == JsText(u"feedback") || ref == JsText(u"selfTex")) feedbackRefs.insert(ref);
+        }
+        for (const JsText& ref : textureRefs(pass, {u"outputs", u"storageTextures"})) {
+            if (ref.startsWith(JsText(u"feedback_"))) feedbackRefs.insert(ref);
+        }
+    }
+    if (!globalRefs.isEmpty()) {
+        reasons.push_back("uses shared global state (" + joinSorted(globalRefs) + ")");
+    }
+    if (!feedbackRefs.isEmpty()) {
+        reasons.push_back("reads previous-frame feedback (" + joinSorted(feedbackRefs) + ")");
+    }
+    if (!scatterModes.isEmpty()) {
+        reasons.push_back("uses full-frame geometry draw mode (" + joinSorted(scatterModes) + ")");
+    }
+
+    // A texture read before a pass has definitely covered it holds the
+    // previous frame when some pass writes it.
+    JsSet<JsText> definitelyWritten;
+    JsSet<JsText> written;
+    JsSet<JsText> readBeforeWrite;
+    for (const JsObject& pass : passes) {
+        const JsList writes = textureRefs(pass, {u"outputs", u"storageTextures"});
+        JsList reads = textureRefs(pass, {u"inputs"});
+        const bool partialViewport = !isFalsy(pass.value(JsText(u"viewport")))
+            && isFalsy(pass.value(JsText(u"clear")))
+            && !viewportCoversOutputs(pass, textures, textures3d);
+        const bool partial = scatters(pass) || !isFalsy(pass.value(JsText(u"blend"))) || partialViewport;
+        if (partial) reads = reads + writes;
+        for (const JsText& key : reads) {
+            if (!definitelyWritten.contains(key)) readBeforeWrite.insert(key);
+        }
+        const bool definite = isFalsy(pass.value(JsText(u"conditions"))) && !partial;
+        for (const JsText& key : writes) {
+            written.insert(key);
+            if (definite) definitelyWritten.insert(key);
+        }
+    }
+    JsSet<JsText> history;
+    for (const JsText& key : readBeforeWrite) {
+        if (written.contains(key) && !key.startsWith(globalPrefix) && key != JsText(u"outputTex")) {
+            history.insert(key);
+        }
+    }
+    if (!history.isEmpty()) {
+        reasons.push_back("reads previous-frame internal state (" + joinSorted(history) + ")");
+    }
+    return reasons;
+}
+
 void validateTilingDeclaration(const JsObject& source, const JsValue& globalsV, Errors& errors) {
     const JsValue tilingV = source.value(JsText(u"tiling"));
     const JsValue reasonV = source.value(JsText(u"tilingReason"));
@@ -504,8 +729,7 @@ void validateTilingDeclaration(const JsObject& source, const JsValue& globalsV, 
         || (tilingV.toString() != JsText(u"exact")
             && tilingV.toString() != JsText(u"overlap")
             && tilingV.toString() != JsText(u"none"))) {
-        errors.push_back("Invalid \"tiling\" value '" + jsStringOf(tilingV)
-                         + "' (expected 'exact', 'overlap', or 'none')");
+        errors.push_back("tiling must be one of exact, overlap, none");
         return;
     }
     const JsText mode = tilingV.toString();
@@ -526,23 +750,23 @@ void validateTilingDeclaration(const JsObject& source, const JsValue& globalsV, 
             validateSamplingRadius(radiusV, globalsV, "samplingRadius", 0, errors);
         }
     } else if (mode == JsText(u"none")) {
-        bool nonEmptyTrimmed = false;
-        if (reasonV.isString()) {
-            const std::string s = toStd(reasonV.toString());
-            for (unsigned char c : s) {
-                if (c != ' ' && c != '\t' && c != '\n' && c != '\r') {
-                    nonEmptyTrimmed = true;
-                    break;
-                }
-            }
-        }
-        if (!nonEmptyTrimmed) {
+        if (!reasonV.isString() || isBlank(reasonV.toString())) {
             errors.push_back("tilingReason must be a non-empty string when tiling is \"none\"");
         }
         if (!radiusV.isUndefined()) {
             errors.push_back("samplingRadius must be omitted when tiling is \"none\"");
         }
+        return;
     }
+
+    const std::vector<std::string> reasons = tilingRestrictions(source);
+    if (reasons.empty()) return;
+    std::string message = "tiling \"" + toStd(mode) + "\" contradicts effect state/history: ";
+    for (std::size_t i = 0; i < reasons.size(); ++i) {
+        if (i) message += "; ";
+        message += reasons[i];
+    }
+    errors.push_back(message);
 }
 
 // --- std enum resolution (reference resolveStdEnum over std_enums.js) ---
@@ -560,6 +784,7 @@ const JsObject& stdEnumTable() {
 
 struct StdEnumResult {
     enum Kind { None, Leaf, Table } kind = None;
+    JsObject table; // The members of a Table.
 };
 
 // Walks the dotted path through the std enum tree. Leaves carry a `value` key
@@ -568,12 +793,6 @@ struct StdEnumResult {
 StdEnumResult resolveStdEnum(const JsText& pathStr) {
     StdEnumResult result;
     if (pathStr.isEmpty()) return result;
-    // The reference indexes a normal JS object, so its inherited prototype
-    // is itself a table for this specific path.
-    if (pathStr == JsText(u"__proto__")) {
-        result.kind = StdEnumResult::Table;
-        return result;
-    }
     JsValue node(stdEnumTable());
     const JsList parts = pathStr.split(u'.', false);
     for (const JsText& part : parts) {
@@ -588,6 +807,7 @@ StdEnumResult resolveStdEnum(const JsText& pathStr) {
     }
     if (node.isObject()) {
         result.kind = StdEnumResult::Table;
+        result.table = node.toObject();
         return result;
     }
     return result;
@@ -611,6 +831,10 @@ void validateUi(const JsValue& uiValue, Errors& errors, const std::string& label
                 const ValidatorContext& context);
 
 // --- validateDimSpec: reference lines 117-200 ---
+bool isPositiveFinite(const JsValue& value) {
+    return isFiniteNumber(value) && value.toDouble() > 0;
+}
+
 void validateDimSpec(const JsValue& spec, Errors& errors, const std::string& label) {
     if (spec.isDouble()) {
         if (!isFiniteNumber(spec) || spec.toDouble() <= 0) {
@@ -621,14 +845,18 @@ void validateDimSpec(const JsValue& spec, Errors& errors, const std::string& lab
     if (spec.isString()) {
         const JsText s = spec.toString();
         if (dimKeywords().contains(s)) return;
-        // PERCENT_PATTERN ^[\d.]+$ on the head before '%'; parseFloat over the
+        // PERCENT_PATTERN ^(?:\d+(?:\.\d+)?|\.\d+)$ on the head before '%':
+        // digits with at most one point, and a digit last. parseFloat over the
         // whole spec then re-checks finiteness/positivity.
         if (s.endsWith(u'%')) {
             const JsText head = s.left(s.size() - 1);
-            bool percentPattern = !head.isEmpty();
+            bool percentPattern = !head.isEmpty() && head.at(head.size() - 1) != u'.';
+            int points = 0;
             for (const char16_t c : head) {
-                if (!(c >= u'0' && c <= u'9') && c != u'.') { percentPattern = false; break; }
+                if (c == u'.') ++points;
+                else if (c < u'0' || c > u'9') percentPattern = false;
             }
+            percentPattern = percentPattern && points <= 1;
             if (percentPattern) {
                 const double percent = js::parseFloat(s);
                 if (!std::isfinite(percent) || percent <= 0) {
@@ -674,15 +902,15 @@ void validateDimSpec(const JsValue& spec, Errors& errors, const std::string& lab
                 errors.push_back(label + ": \"screenDivide\" must be a non-empty string");
             }
             const JsValue dflt = specObj.value(JsText(u"default"));
-            if (!dflt.isUndefined() && !isFiniteNumber(dflt)) {
-                errors.push_back(label + ": \"default\" must be a finite number");
+            if (!dflt.isUndefined() && !isPositiveFinite(dflt)) {
+                errors.push_back(label + ": \"default\" must be a positive finite number");
             }
             return;
         }
         if (!specObj.value(JsText(u"scale")).isUndefined()) {
             const JsValue scale = specObj.value(JsText(u"scale"));
-            if (!isFiniteNumber(scale)) {
-                errors.push_back(label + ": \"scale\" must be a finite number");
+            if (!isPositiveFinite(scale)) {
+                errors.push_back(label + ": \"scale\" must be a positive finite number");
             }
             const JsValue clamp = specObj.value(JsText(u"clamp"));
             if (!clamp.isUndefined()) {
@@ -691,12 +919,16 @@ void validateDimSpec(const JsValue& spec, Errors& errors, const std::string& lab
                 } else {
                     const JsObject clampObj = clamp.toObject();
                     const JsValue clampMin = clampObj.value(JsText(u"min"));
-                    if (!clampMin.isUndefined() && !isFiniteNumber(clampMin)) {
-                        errors.push_back(label + ": \"clamp.min\" must be a finite number");
+                    if (!clampMin.isUndefined() && !isPositiveFinite(clampMin)) {
+                        errors.push_back(label + ": \"clamp.min\" must be a positive finite number");
                     }
                     const JsValue clampMax = clampObj.value(JsText(u"max"));
-                    if (!clampMax.isUndefined() && !isFiniteNumber(clampMax)) {
-                        errors.push_back(label + ": \"clamp.max\" must be a finite number");
+                    if (!clampMax.isUndefined() && !isPositiveFinite(clampMax)) {
+                        errors.push_back(label + ": \"clamp.max\" must be a positive finite number");
+                    }
+                    if (isFiniteNumber(clampMin) && isFiniteNumber(clampMax)
+                        && clampMin.toDouble() > clampMax.toDouble()) {
+                        errors.push_back(label + ": \"clamp.min\" must not exceed \"clamp.max\"");
                     }
                     for (const JsText& key : clampObj.keys()) {
                         if (key != JsText(u"min") && key != JsText(u"max")) {
@@ -772,13 +1004,13 @@ void checkLayoutConflicts(const std::vector<SlotClaim>& entries, Errors& errors,
                 if (b.components.contains(c)) { overlap = true; break; }
             }
             if (a.components == b.components) {
-                errors.push_back(label + ": duplicate layout entries '" + toStd(a.name.toVariant()) + "' and '"
-                                 + toStd(b.name.toVariant()) + "' claim slot " + numToStd(a.slot)
+                errors.push_back(label + ": duplicate layout entries '" + jsStringOf(a.name) + "' and '"
+                                 + jsStringOf(b.name) + "' claim slot " + numToStd(a.slot)
                                  + " components '" + toStd(a.components) + "'");
             } else if (overlap) {
                 errors.push_back(label + ": layout conflict at slot " + numToStd(a.slot) + ": '"
-                                 + toStd(a.name.toVariant()) + "' (" + toStd(a.components) + ") overlaps '"
-                                 + toStd(b.name.toVariant()) + "' (" + toStd(b.components) + ")");
+                                 + jsStringOf(a.name) + "' (" + toStd(a.components) + ") overlaps '"
+                                 + jsStringOf(b.name) + "' (" + toStd(b.components) + ")");
             }
         }
     }
@@ -1071,8 +1303,9 @@ void validateDefault(const JsObject& spec, Errors& errors, const std::string& la
             errors.push_back(label + ": \"default\" must be a finite number");
         }
     } else if (type == JsText(u"int")) {
-        if (!isFiniteNumber(value) || !isJsInteger(value)) {
-            errors.push_back(label + ": \"default\" must be a finite integer");
+        if (!isValidDiscreteIntBound(value.raw())) {
+            errors.push_back(label + ": \"default\" must be a finite integer with |value| < "
+                             + numToStd(kDiscreteIntLimit));
         }
     } else if (type == JsText(u"boolean")) {
         if (!value.isBool()) {
@@ -1148,8 +1381,15 @@ void validateRangeBounds(const JsObject& spec, Errors& errors, const std::string
         const JsValue value = spec.value(JsText::fromLatin1(field));
         if (value.isUndefined()) continue;
         if (isFiniteNumber(value)) {
+            if (type == JsText(u"int") && !isValidDiscreteIntBound(value.raw())) {
+                errors.push_back(label + ": \"" + field + "\" must be a finite integer with |value| < "
+                                 + numToStd(kDiscreteIntLimit) + " for type 'int'");
+            }
             if (field[0] == 'm' && field[1] == 'i') { haveMin = true; minVals = {value.toDouble()}; }
             else { haveMax = true; maxVals = {value.toDouble()}; }
+        } else if (value.isArray() && dims == 1) {
+            errors.push_back(label + ": \"" + field + "\" must be a finite number for scalar type '"
+                             + (typeV.isString() ? toStd(type) : "unknown") + "'");
         } else if (value.isArray()) {
             const JsArray arr = value.toArray();
             bool allFinite = true;
@@ -1163,12 +1403,11 @@ void validateRangeBounds(const JsObject& spec, Errors& errors, const std::string
                 else { haveMax = true; maxVals = vals; }
             } else {
                 errors.push_back(label + ": \"" + field + "\" must be an array of " + std::to_string(dims)
-                                 + " finite numbers for type '"
-                                 + (type.isEmpty() ? "unknown" : toStd(type)) + "'");
+                                 + " finite numbers for type '" + toStd(type) + "'");
             }
         } else {
-            errors.push_back(label + ": \"" + field + "\" must be a finite number or an array of "
-                             + std::to_string(dims) + " finite numbers");
+            errors.push_back(label + ": \"" + field + "\" must be a finite number"
+                             + (dims > 1 ? " or an array of " + std::to_string(dims) + " finite numbers" : ""));
         }
     }
 
@@ -1216,6 +1455,82 @@ void validateRangeBounds(const JsObject& spec, Errors& errors, const std::string
     }
 }
 
+void validateDisplayOrder(const JsObject& spec, Errors& errors, const std::string& label) {
+    const std::string field = label + ": \"displayOrder\" ";
+    const JsValue orderV = spec.value(JsText(u"displayOrder"));
+    if (!orderV.isArray() || orderV.toArray().isEmpty()) {
+        errors.push_back(field + "must be a non-empty array of strings");
+        return;
+    }
+    const JsArray order = orderV.toArray();
+    for (const JsValue& entry : order) {
+        if (!isNonEmptyString(entry)) {
+            errors.push_back(field + "entries must be non-empty strings");
+            return;
+        }
+    }
+
+    JsList selectable;
+    const JsValue choices = spec.value(JsText(u"choices"));
+    const JsValue enumPath = spec.value(JsText(u"enum"));
+    if (choices.isObject()) {
+        const JsObject choicesObj = choices.toObject();
+        for (auto it = choicesObj.constBegin(); it != choicesObj.constEnd(); ++it) {
+            if (!it.value().isNull()) selectable.append(it.key());
+        }
+    } else if (isNonEmptyString(enumPath)) {
+        const StdEnumResult resolved = resolveStdEnum(enumPath.toString());
+        if (resolved.kind != StdEnumResult::Table) return; // Reported with "enum".
+        selectable = resolved.table.keys();
+    } else {
+        errors.push_back(field + "requires \"choices\" or \"enum\"");
+        return;
+    }
+
+    JsSet<JsText> seenChoices;
+    JsSet<JsText> seenHeaders;
+    JsText openHeader; // Empty before the first header.
+    int itemsUnderHeader = 0;
+    auto closeSection = [&] {
+        if (!openHeader.isEmpty() && itemsUnderHeader == 0) {
+            errors.push_back(field + "section '" + toStd(openHeader) + "' has no choices");
+        }
+    };
+    for (const JsValue& entryV : order) {
+        const JsText entry = entryV.toString();
+        if (entry.endsWith(u':')) {
+            if (isBlank(entry.left(entry.size() - 1))) {
+                errors.push_back(field + "header '" + toStd(entry) + "' must have a non-empty label");
+                continue;
+            }
+            if (seenHeaders.contains(entry)) {
+                errors.push_back(field + "contains duplicate header '" + toStd(entry) + "'");
+                continue;
+            }
+            closeSection();
+            seenHeaders.insert(entry);
+            openHeader = entry;
+            itemsUnderHeader = 0;
+            continue;
+        }
+        if (!selectable.contains(entry)) {
+            errors.push_back(field + "references unknown choice '" + toStd(entry) + "'");
+            continue;
+        }
+        if (!seenChoices.insert(entry).second) {
+            errors.push_back(field + "contains duplicate choice '" + toStd(entry) + "'");
+            continue;
+        }
+        ++itemsUnderHeader;
+    }
+    closeSection();
+    for (const JsText& choice : selectable) {
+        if (!seenChoices.contains(choice)) {
+            errors.push_back(field + "is missing choice '" + toStd(choice) + "'");
+        }
+    }
+}
+
 // --- validateGlobals: reference lines 578-688 ---
 void validateGlobals(const JsValue& globals, Errors& errors, const ValidatorContext& context) {
     if (globals.isUndefined() || globals.isNull()) {
@@ -1244,10 +1559,7 @@ void validateGlobals(const JsValue& globals, Errors& errors, const ValidatorCont
         }
 
         const JsValue typeV = spec.value(JsText(u"type"));
-        if (typeV.isUndefined() || typeV.isNull() ||
-            (typeV.isBool() && !typeV.toBool()) ||
-            (typeV.isString() && typeV.toString().isEmpty()) ||
-            (typeV.isDouble() && typeV.toDouble() == 0.0)) {
+        if (isFalsy(typeV)) {
             errors.push_back(label + ": Missing \"type\"");
         } else if (!typeV.isString() || !globalTypes().contains(typeV.toString())) {
             // String(spec.type) over a JSON value.
@@ -1268,6 +1580,16 @@ void validateGlobals(const JsValue& globals, Errors& errors, const ValidatorCont
             if (!v.isUndefined() && !isFiniteNumber(v)) {
                 errors.push_back(label + ": \"" + field + "\" must be a finite number");
             }
+        }
+        const JsValue step = spec.value(JsText(u"step"));
+        if (typeV == JsText(u"int") && isFiniteNumber(step)
+            && (!isValidDiscreteIntBound(step.raw()) || step.toDouble() <= 0)) {
+            errors.push_back(label + ": \"step\" must be a positive integer with value < "
+                             + numToStd(kDiscreteIntLimit) + " for type 'int'");
+        }
+        const JsValue inheritsSeed = spec.value(JsText(u"inheritsSeed"));
+        if (!inheritsSeed.isUndefined() && !inheritsSeed.toBool()) {
+            errors.push_back(label + ": \"inheritsSeed\" must be true when present");
         }
         const JsValue randChoices = spec.value(JsText(u"randChoices"));
         if (!randChoices.isUndefined()) {
@@ -1398,6 +1720,10 @@ void validateGlobals(const JsValue& globals, Errors& errors, const ValidatorCont
                                      + "' does not resolve to a std enum table");
                 }
             }
+        }
+
+        if (!spec.value(JsText(u"displayOrder")).isUndefined()) {
+            validateDisplayOrder(spec, errors, label);
         }
 
         const JsValue ui = spec.value(JsText(u"ui"));
@@ -1583,11 +1909,12 @@ void validatePass(const JsObject& source, const JsObject& pass, int index, Error
             const JsArray arr = workgroups.toArray();
             ok = arr.size() >= 1 && arr.size() <= 3;
             for (const JsValue& v : arr) {
-                if (!isFiniteNumber(v) && !isNonEmptyString(v)) { ok = false; break; }
+                // Zero, negative or fractional workgroups dispatch nothing.
+                if (!(isJsInteger(v) && v.toDouble() >= 1) && !isNonEmptyString(v)) { ok = false; break; }
             }
         }
         if (!ok) {
-            errors.push_back(label + ": \"workgroups\" must be an array of 1-3 numbers or uniform names");
+            errors.push_back(label + ": \"workgroups\" must be an array of 1-3 positive integers or uniform names");
         }
     }
     const JsValue storageBuffers = pass.value(JsText(u"storageBuffers"));
@@ -1595,8 +1922,18 @@ void validatePass(const JsObject& source, const JsObject& pass, int index, Error
         errors.push_back(label + ": \"storageBuffers\" must be an object");
     }
     const JsValue storageTextures = pass.value(JsText(u"storageTextures"));
-    if (!storageTextures.isUndefined() && !storageTextures.isObject()) {
-        errors.push_back(label + ": \"storageTextures\" must be an object");
+    if (!storageTextures.isUndefined()) {
+        if (!storageTextures.isObject()) {
+            errors.push_back(label + ": \"storageTextures\" must be an object");
+        } else {
+            const JsObject bindings = storageTextures.toObject();
+            for (auto it = bindings.constBegin(); it != bindings.constEnd(); ++it) {
+                if (!isNonEmptyString(it.value())) {
+                    errors.push_back(label + ": storageTextures['" + toStd(it.key())
+                                     + "'] must be a non-empty texture reference string");
+                }
+            }
+        }
     }
     const JsValue viewport = pass.value(JsText(u"viewport"));
     if (!viewport.isUndefined()) {
@@ -1702,12 +2039,7 @@ void validatePass(const JsObject& source, const JsObject& pass, int index, Error
     JsSet<JsText> declaredTextures;
     {
         auto addKeys = [&](const JsValue& value) {
-            if (value.isObject()) {
-                for (const JsText& key : value.toObject().keys()) declaredTextures.insert(key);
-            } else if (value.isArray() || value.isString()) {
-                const std::size_t size = value.isArray() ? value.toArray().size() : value.toString().size();
-                for (std::size_t i = 0; i < size; ++i) declaredTextures.insert(js::numberToString(i));
-            }
+            for (const JsText& key : recordOf(value).keys()) declaredTextures.insert(key);
         };
         addKeys(source.value(JsText(u"textures")));
         addKeys(source.value(JsText(u"textures3d")));
@@ -1836,17 +2168,6 @@ std::vector<std::string> validateEffectDefinition(const JsValue& def) {
                              + "' (supported versions: 2)");
         }
     }
-    validateTilingDeclaration(source, globalsV, errors);
-    const JsValue loopLevelV = source.value(JsText(u"loopLevel"));
-    if (!loopLevelV.isUndefined()) {
-        const bool ok = loopLevelV.isString()
-            && (loopLevelV.toString() == JsText(u"noise")
-                || loopLevelV.toString() == JsText(u"exact"));
-        if (!ok) {
-            errors.push_back("Invalid \"loopLevel\" value '" + jsStringOf(loopLevelV)
-                             + "' (expected 'noise' or 'exact')");
-        }
-    }
 
     // --- name (existing message preserved) ---
     if (!isNonEmptyString(source.value(JsText(u"name")))) {
@@ -1865,6 +2186,11 @@ std::vector<std::string> validateEffectDefinition(const JsValue& def) {
     const JsValue description = source.value(JsText(u"description"));
     if (!description.isUndefined() && !description.isString()) {
         errors.push_back("\"description\" must be a string");
+    }
+    const JsValue feature = source.value(JsText(u"feature"));
+    if (!feature.isUndefined() && !(feature.isString() && features().contains(feature.toString()))) {
+        errors.push_back("\"feature\" must be a feature ID of the stability registry, got "
+                         + jsonStringOf(feature));
     }
     const JsValue tags = source.value(JsText(u"tags"));
     if (!tags.isUndefined()) {
@@ -1895,6 +2221,10 @@ std::vector<std::string> validateEffectDefinition(const JsValue& def) {
     const JsValue defaultProgram = source.value(JsText(u"defaultProgram"));
     if (!defaultProgram.isUndefined() && !defaultProgram.isString()) {
         errors.push_back("\"defaultProgram\" must be a string");
+    }
+    const JsValue loopLevel = source.value(JsText(u"loopLevel"));
+    if (!loopLevel.isUndefined() && loopLevel != JsText(u"noise") && loopLevel != JsText(u"exact")) {
+        errors.push_back("\"loopLevel\" must be one of: noise, exact");
     }
     const JsValue hidden = source.value(JsText(u"hidden"));
     if (!hidden.isUndefined() && !hidden.isBool()) {
@@ -1948,13 +2278,11 @@ std::vector<std::string> validateEffectDefinition(const JsValue& def) {
             }
         }
     }
-    const JsValue outputTex3d = source.value(JsText(u"outputTex3d"));
-    if (!outputTex3d.isUndefined() && !isNonEmptyString(outputTex3d)) {
-        errors.push_back("\"outputTex3d\" must be a non-empty string");
-    }
-    const JsValue outputGeo = source.value(JsText(u"outputGeo"));
-    if (!outputGeo.isUndefined() && !isNonEmptyString(outputGeo)) {
-        errors.push_back("\"outputGeo\" must be a non-empty string");
+    for (const char* output : {"outputTex", "outputTex3d", "outputGeo", "outputXyz", "outputVel", "outputRgba"}) {
+        const JsValue value = source.value(JsText::fromLatin1(output));
+        if (!value.isUndefined() && (!value.isString() || isBlank(value.toString()))) {
+            errors.push_back(std::string("\"") + output + "\" must be a non-empty string");
+        }
     }
 
     // --- lifecycle hooks must be functions ---
@@ -2115,9 +2443,13 @@ std::vector<std::string> validateEffectDefinition(const JsValue& def) {
         }
     }
 
+    // --- tiling declaration and state/history consistency ---
+    validateTilingDeclaration(source, globalsV, errors);
+
     // --- top-level unknown-field diagnosis (plain definition objects only) ---
     if (diagnoseTopLevelUnknowns) {
         for (const JsText& key : source.keys()) {
+            if (!formatV.isUndefined() && packageKeys().contains(key)) continue;
             if (!topLevelKeys().contains(key)) {
                 errors.push_back("Unknown definition field '" + toStd(key) + "'");
             }

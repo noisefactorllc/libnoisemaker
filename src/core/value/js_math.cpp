@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <initializer_list>
 #include <limits>
 
 namespace libnoisemaker::js {
@@ -303,6 +304,22 @@ double log(double x) {
         result = ddAdd(ddMulD(ln2, static_cast<double>(e)), result);
     }
     return result.hi;
+}
+
+double hypot(double x, double y, double z) {
+    if (std::isinf(x) || std::isinf(y) || std::isinf(z)) return std::numeric_limits<double>::infinity();
+    const double largest = max(max(std::fabs(x), std::fabs(y)), std::fabs(z));
+    if (std::isnan(largest) || largest == 0) return largest;
+    double sum = 0;
+    double compensation = 0;
+    for (const double value : {std::fabs(x), std::fabs(y), std::fabs(z)}) {
+        const double scaled = value / largest;
+        const double summand = scaled * scaled - compensation;
+        const double preliminary = sum + summand;
+        compensation = (preliminary - sum) - summand;
+        sum = preliminary;
+    }
+    return std::sqrt(sum) * largest;
 }
 
 }  // namespace libnoisemaker::js

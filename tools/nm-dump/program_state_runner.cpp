@@ -232,7 +232,7 @@ struct Scenario {
         listener_ids.clear();
         listener_generations.clear();
         for (const char16_t* event : {u"change", u"stepchange", u"structurechange", u"reset",
-                                      u"load", u"recompileNeeded", u"mediachange", u"textchange"}) {
+                                      u"load", u"recompileNeeded", u"mediachange", u"textchange", u"seedchange"}) {
             const JsString label(event);
             state->on(label, [this, label](libnoisemaker::ProgramStateCore&, const Value& data) {
                 const std::string key = "ev." + libnoisemaker::js_to_utf8(label);
@@ -262,6 +262,8 @@ struct Scenario {
                         {u"stepIndex", field(pass, u"stepIndex")}, {u"uniforms", field(pass, u"uniforms")},
                         {u"scopedParams", field(pass, u"scopedParams")},
                         {u"inheritsVolumeSize", field(pass, u"inheritsVolumeSize")},
+                        {u"inheritsStateSize", field(pass, u"inheritsStateSize")},
+                        {u"stateId", field(pass, u"stateId")},
                         {u"uniformAliases", field(pass, u"uniformAliases")}}));
                 }
             }
@@ -312,19 +314,19 @@ struct Scenario {
         if (it == listener_ids.end()) return;
         const std::size_t generation = listener_generations[id];
         for (const auto& entry : it->second)
-            if (entry.event == event && entry.generation == generation && !entry.once)
+            if (entry.event == event && entry.generation == generation)
                 state->off(event, entry.handle);
         auto& entries = it->second;
         entries.erase(std::remove_if(entries.begin(), entries.end(),
             [&](const Registration& entry) {
-                return entry.event == event && entry.generation == generation && !entry.once;
+                return entry.event == event && entry.generation == generation;
             }), entries.end());
     }
     void remove_all_listeners(const std::optional<JsString>& event) {
         state->remove_all_listeners(event);
         for (auto& [id, entries] : listener_ids) {
             entries.erase(std::remove_if(entries.begin(), entries.end(), [&](const Registration& entry) {
-                return !event || event->empty() || entry.event == *event;
+                return !event || entry.event == *event;
             }), entries.end());
         }
     }
@@ -385,6 +387,17 @@ struct Scenario {
         if (name == u"getTextInput") return state->get_text_input(a(u"stepIndex"));
         if (name == u"removeTextInput") { state->remove_text_input(a(u"stepIndex")); return {}; }
         if (name == u"getAllTextInputs") return state->get_all_text_inputs();
+        if (name == u"getSeed") return state->get_seed();
+        if (name == u"setSeed") return state->set_seed(a(u"seed"));
+        if (name == u"getBinding") return state->get_binding(s(u"stepKey"), s(u"paramName"));
+        if (name == u"pin") return state->pin(s(u"stepKey"), s(u"paramName"));
+        if (name == u"unpin") {
+            std::vector<std::pair<JsString, JsString>> keep;
+            const Value pairs = field(op, u"keep");
+            if (pairs.is_array()) for (const auto& pair : pairs.as_array())
+                keep.emplace_back(pair.as_array().at(0).as_string(), pair.as_array().at(1).as_string());
+            return state->unpin(s(u"stepKey"), s(u"paramName"), keep);
+        }
         if (name == u"applyToPipeline") { state->apply_to_pipeline(); return {}; }
         if (name == u"serialize") return state->serialize();
         if (name == u"deserialize") { state->deserialize(a(u"data")); return {}; }

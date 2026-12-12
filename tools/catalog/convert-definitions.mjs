@@ -91,6 +91,9 @@ function projectGlobal (spec) {
   if (spec.max !== undefined) out.max = spec.max
   if (spec.zero !== undefined) out.zero = spec.zero
   if (spec.choices !== undefined) out.choices = spec.choices
+  if (spec.displayOrder !== undefined) out.displayOrder = spec.displayOrder
+  if (spec.unset !== undefined) out.unset = spec.unset
+  if (spec.inheritsSeed !== undefined) out.inheritsSeed = spec.inheritsSeed
   if (spec.colorModeUniform !== undefined) out.colorModeUniform = spec.colorModeUniform
   if (spec.ui?.control !== undefined || spec.ui?.hidden === true || spec.ui?.format !== undefined) {
     out.ui = {}
@@ -189,6 +192,9 @@ function convertEffect (instance, namespace, name, existing) {
   def.starter = !!(mentry && mentry.starter)
   if (instance.tags) def.tags = instance.tags
   if (instance.description) def.description = instance.description
+  for (const key of ['tiling', 'tilingReason', 'samplingRadius', 'loopLevel', 'cooperatingGroups']) {
+    if (instance[key] !== undefined) def[key] = instance[key]
+  }
   // Deprecated parameter names of a built-in effect (renderer/canvas.js
   // registerParamAliases).
   if (instance.paramAliases) def.paramAliases = instance.paramAliases

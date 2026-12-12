@@ -51,6 +51,7 @@ struct TextureRecord {
     bool mipmaps = false;
     double mipLevels = 1;
     bool persistent = false;
+    bool topDown = false;
     bool is3D = false;
     Value filter;
     bool cube = false;
@@ -80,7 +81,7 @@ struct ProgramInfo {
     // Both.
     std::vector<wgsl::Binding> bindings;
     wgsl::OrderedMap<JsString, std::optional<JsString>> samplerTextureNames;
-    bool sourceHasBindings = false;
+    bool hasReflectedBindings = false;
     ProgramUniforms uniforms;
     // Device handles owned by this program, released when the last copy (in
     // programs_ or a snapshot) is dropped while the backend lives.
@@ -121,6 +122,8 @@ public:
     void createTexture(const JsString& id, const Value& spec);
     void createTexture3D(const JsString& id, const Value& spec);
     void destroyTexture(const JsString& id);
+    void removeTextureAlias(const JsString& id);
+    uint32_t resolveUsage(const Value& usageArray) const;
     void createCubeTexture(const JsString& id, const Value& size);
     void uploadDataTexture(const JsString& id, const std::vector<float>& data, const Value& width, const Value& height);
     // uploadCubeFace(id, face, { width, height, data }) with RGBA8 data.
@@ -167,6 +170,7 @@ public:
 
     void beginFrame();
     void endFrame();
+    void abortFrame() noexcept;
     // executePass(pass, state): the pass's render or compute pass on the
     // frame's command encoder.
     void executePass(const Value& pass, const FrameState& state);
@@ -176,7 +180,6 @@ public:
 
 private:
     Value resolveFormat(const Value& format) const;
-    uint32_t resolveUsage(const Value& usageArray) const;
     std::optional<BlendState> resolveBlendState(const Value& blend) const;
     Handle defaultVertexModule();
     const ProgramInfo& compileComputeProgram(const JsString& id, const JsString& source, const Value& spec);

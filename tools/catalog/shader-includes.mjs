@@ -109,7 +109,9 @@ export function expandShaderIncludes (source, sharedRoot, state = null) {
         included.add(resolved)
         const expanded = expandShaderIncludes(body, sharedRoot, { active, included })
         active.delete(resolved)
-        out.push(expanded)
+        // The include line's own newline gives way to the one that ends the
+        // header, as the reference splices it.
+        out.push(expanded.endsWith('\n') ? expanded.slice(0, -1) : expanded)
         continue
       }
     }

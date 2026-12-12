@@ -2,6 +2,8 @@
 
 #include "core/edit/jsv.h"
 #include "core/edit/program_state/host.h"
+#include "core/edit/program_state/program_state.h"
+#include "core/graph/dsl_compiler.h"
 #include "core/lang/effect_registry.h"
 #include "core/value/js_number.h"
 #include "core/value/json.h"
@@ -24,6 +26,13 @@ namespace {
 
 namespace nm = libnoisemaker;
 namespace be = libnoisemaker::backend;
+
+nm::EffectRegistry& pipelineRegistry() {
+    static nm::EffectRegistry registry;
+    static const bool loaded = [] { registry.loadEmbedded(); return true; }();
+    (void)loaded;
+    return registry;
+}
 
 nm::Value field(const nm::Value& object, const char16_t* key) {
     const nm::Value* found = object.is_object() ? object.as_object().find(key) : nullptr;
@@ -283,7 +292,10 @@ int pipeline(int, char**) {
                     backend = std::make_unique<be::WebGPUBackend>(*device);
                     be::Pipeline::Options options;
                     options.texturePooling = nm::jsv::strict_equals(field(field(op, u"options"), u"texturePooling"), nm::Value(true));
-                    pipeline = std::make_unique<be::Pipeline>(field(op, u"graph"), *backend, options);
+                    const auto source = field(op, u"source");
+                    auto graph = source.is_string() ? nm::Value(nm::compileGraphJson(source.as_string(), pipelineRegistry()))
+                                                    : field(op, u"graph");
+                    pipeline = std::make_unique<be::Pipeline>(std::move(graph), *backend, options);
                 } else if (!pipeline) {
                     throw nm::JsError(u"TypeError", u"Cannot read properties of null (reading '" + kind + u"')");
                 } else if (kind == u"init" || kind == u"resize") {
@@ -390,6 +402,16 @@ int pipeline(int, char**) {
                     record.set(u"result", pipeline->getAudioInputRequirements());
                 } else if (kind == u"syncTime") {
                     pipeline->syncTime(number(field(op, u"time"), u"time"));
+                } else if (kind == u"setLoopDuration") {
+                    pipeline->setLoopDuration(number(field(op, u"seconds"), u"seconds"));
+                } else if (kind == u"setLoopRunning") {
+                    pipeline->setLoopRunning(nm::jsv::strict_equals(field(op, u"running"), nm::Value(true)));
+                } else if (kind == u"markEdit") {
+                    pipeline->markEdit();
+                } else if (kind == u"resetSimulation") {
+                    const auto time = field(op, u"time");
+                    if (time.is_number()) pipeline->resetSimulation(time.as_number());
+                    else pipeline->resetSimulation();
                 } else if (kind == u"setTileRegion") {
                     const auto pair = [&](const char16_t* key) {
                         const nm::Value value = field(op, key);
@@ -432,14 +454,16 @@ int pipeline(int, char**) {
                     pipeline->setPassUniform(pass, name, decodeNumbers(field(op, u"value")));
                 } else if (kind == u"applyStepParameterValues") {
                     // The page renderer's registry and its merged enum tree.
-                    static nm::EffectRegistry registry;
-                    static const nm::Value enums = [] {
-                        registry.loadEmbedded();
-                        return nm::renderer_enum_tree(registry);
-                    }();
-                    const nm::Value values = decodeNumbers(field(op, u"values"));
+                    static const nm::Value enums = nm::renderer_enum_tree(pipelineRegistry());
+                    nm::Value values = decodeNumbers(field(op, u"values"));
+                    const auto source = field(op, u"source");
+                    if (source.is_string()) {
+                        nm::ProgramState<> state(pipelineRegistry());
+                        state.from_dsl(source.as_string());
+                        values = nm::Value(state.get_all_step_values());
+                    }
                     pipeline->applyStepParameterValues(
-                        values, [](const nm::JsString& key) { return registry.getEffectValue(key); },
+                        values, [](const nm::JsString& key) { return pipelineRegistry().getEffectValue(key); },
                         [](const nm::Value& value, const nm::Value& spec) {
                             return nm::convert_parameter_for_uniform(value, spec, enums);
                         });

@@ -9,13 +9,10 @@
 // keeps every key it ever held (cleared keys stay, set to undefined), so
 // packUniforms lays uniforms out in the order keys first appeared, and
 // packUniforms reuses one scratch buffer without clearing it, so bytes it does
-// not write this time keep earlier values. Reads follow JavaScript property
-// access, inherited Object.prototype names included, and errors carry V8's
-// names and messages. A Float32Array uniform (the pipeline's audio waveform and
-// spectrum) is written by createSingleUniformBuffer and skipped by the struct
-// packers, which take only numbers, booleans and arrays. Out of scope: a uniform named __proto__ with an object or null
-// value (the reference would replace the merged object's prototype), which
-// throws, and buffers over 1 GiB, which throw "Array buffer allocation failed"
+// not write this time keep earlier values. Alias resolution uses own keys.
+// Explicit layouts and single bindings accept Float32Array values. The
+// fallback packer takes numbers, booleans and ordinary arrays.
+// Buffers over 1 GiB throw "Array buffer allocation failed"
 // where V8 would try to allocate them. tools/nm-dump's `uniforms` command and
 // parity/check_uniforms.mjs compare the bytes and errors with the reference.
 
@@ -67,7 +64,6 @@ private:
     std::vector<uint8_t> packUniformsWithLayout(const Value& layout, std::optional<double> byteStructSize);
     std::vector<uint8_t> packUniformsWithByteLayout(const Value& layout, std::optional<double> structSize);
     Value resolveAlias(const Value& name, bool includeChannelCount) const;
-    void setMerged(const JsString& key, const Value& value);
 
     // this._mergedUniforms and this._mergedUniformKeys
     Value merged_;

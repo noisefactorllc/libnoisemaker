@@ -5,10 +5,13 @@
 #include "core/lang/effect_registry.h"
 
 #include <array>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
 #include <utility>
+#include <vector>
 
 namespace libnoisemaker {
 
@@ -55,7 +58,28 @@ public:
     void from_dsl_value(const Value& dsl);
     JsString to_dsl() const;
     Value to_dsl_value() const;
-    bool would_change_structure(const JsString& dsl) const;
+    bool would_change_structure(const JsString& dsl) const { return changes_structure(Value(dsl)); }
+
+    // The program seed, the value of the `seed` directive, or null.
+    Value get_seed() const;
+    // Set the program seed, or remove it with null. It writes the `seed`
+    // directive and resolves every draw again. Returns the new DSL. A seed that
+    // is not a uint32 raises a RangeError.
+    Value set_seed(const Value& seed);
+    // Set a new random program seed and return it.
+    std::uint32_t reseed();
+    // How a parameter's value is set: {kind: "random", let?} for a random call
+    // or a random let, {kind: "inherited-seed"} for an effect seed drawn from
+    // the program seed, or null.
+    Value get_binding(const JsString& step_key, const JsString& param_name) const;
+    // Pin a randomized parameter: its value stays through reseeds and edits.
+    // Pinning an inherited seed makes it the effect's own seed. Returns the new
+    // DSL.
+    Value pin(const JsString& step_key, const JsString& param_name);
+    // Unpin a parameter. A call that a parameter in `keep`, a list of step keys
+    // and parameter names, also depends on stays pinned. Returns the new DSL.
+    Value unpin(const JsString& step_key, const JsString& param_name,
+                const std::vector<std::pair<JsString, JsString>>& keep = {});
     void reset_step(const JsString& step_key);
     void set_skip(const JsString& step_key, const Value& skip);
     bool is_skipped(const JsString& step_key) const;
@@ -108,6 +132,16 @@ protected:
     ProgramHost* host() const { return host_; }
 
 private:
+    EffectRegistry& registry_for_version(const Value& version) const;
+    EffectRegistry& registry_for(const Value& dsl) const;
+    Value renderer_enums(const EffectRegistry& registry) const;
+    bool changes_structure(const Value& dsl) const;
+    // The DSL of the current state, after `edit` changes the compiled program.
+    Value rewrite_dsl(const std::function<void(Value&)>& edit = {}) const;
+    Value apply_seed_edit(const std::function<void(Value&)>& edit);
+    Value try_compile(const Value& dsl) const;
+    std::optional<std::string> recompile_key(const Value& compiled) const;
+    std::string define_values() const;
     Value build_parameter_overrides() const;
     void apply_routing_overrides(Value& compiled) const;
     struct EventListener { ListenerId id; Listener callback; bool once; };

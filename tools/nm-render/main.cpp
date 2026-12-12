@@ -5,7 +5,7 @@
 // program: compile the DSL (or take a graph the minter wrote), create the
 // pipeline at SIZE x SIZE, reset it to a fresh state (every
 // pipeline-written texture cleared, double-buffered surfaces back to their
-// read and write textures, frame index and clock zeroed, global uniforms
+// read and write textures, frame index and lastTime zeroed, global uniforms
 // emptied), render FRAMES frames at the normalized TIME, and write the
 // render surface's read texture as the backend's readPixels() converts it,
 // as the page presents it: the reference's present() blit puts texture row
@@ -1207,9 +1207,22 @@ int render_fixture(nm::gpu::Device& device, const Fixture& fixture) {
                 keep.push_back(nm::utf8_to_js(id));
                 backend.updateTextureFromPixels(keep.back(), image.width, image.height, image.rgba, false);
             }
+            const auto require_live_device = [&]() {
+                std::lock_guard<std::mutex> lock(device.errors->mutex);
+                if (device.errors->lost) throw std::runtime_error("device lost: " + device.errors->lost_message);
+            };
+            // Loading the paused demo anchors its simulation before the texture
+            // clear. Its pending edit previews the next step at the paused time.
+            if (!fixture.timed() && pipeline.hasSimulation()) {
+                // Start at the origin. syncTime below seeks to the capture time.
+                pipeline.render(0.0);
+                dawn.processEvents();
+                require_live_device();
+                pipeline.markEdit();
+            }
             reset_to_fresh_state(pipeline, backend, keep);
-            // The capture: the render surface's read texture, as readPixels
-            // converts it, in the page's presented order (rows reversed).
+            if (!fixture.timed()) pipeline.syncTime(fixture.time);
+            // readPixels already returns the page's top-down presentation order.
             const auto capture = [&]() {
                 const nm::Value* surfaceName = graph.is_object() ? graph.as_object().find(u"renderSurface") : nullptr;
                 const nm::JsString surface = surfaceName && surfaceName->is_string() && !surfaceName->as_string().empty()
@@ -1223,17 +1236,7 @@ int render_fixture(nm::gpu::Device& device, const Fixture& fixture) {
                 const be::Pixels pixels = backend.readPixels(*readId);
                 const auto width = uint32_t(nm::jsv::to_number(pixels.width));
                 const auto height = uint32_t(nm::jsv::to_number(pixels.height));
-                std::vector<uint8_t> presented(pixels.data.size());
-                const size_t rowBytes = size_t(width) * 4;
-                for (uint32_t y = 0; y < height && rowBytes * height <= pixels.data.size(); ++y) {
-                    std::copy_n(pixels.data.begin() + std::ptrdiff_t(rowBytes * (height - 1 - y)), rowBytes,
-                                presented.begin() + std::ptrdiff_t(rowBytes * y));
-                }
-                return nm_render::encode_png_rgba8(width, height, presented);
-            };
-            const auto require_live_device = [&]() {
-                std::lock_guard<std::mutex> lock(device.errors->mutex);
-                if (device.errors->lost) throw std::runtime_error("device lost: " + device.errors->lost_message);
+                return nm_render::encode_png_rgba8(width, height, pixels.data);
             };
             if (fixture.timed()) {
                 int frame = 0;

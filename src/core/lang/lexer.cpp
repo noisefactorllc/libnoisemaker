@@ -53,6 +53,10 @@ bool isLetter(char16_t c) {
     return (c >= u'a' && c <= u'z') || (c >= u'A' && c <= u'Z');
 }
 
+bool isIdentifierPart(char16_t c) {
+    return isLetter(c) || isDigit(c) || c == u'_';
+}
+
 bool isHexDigit(char16_t c) {
     return isDigit(c) || (c >= u'a' && c <= u'f') || (c >= u'A' && c <= u'F');
 }
@@ -221,20 +225,23 @@ std::vector<Token> lexTokens(const JsString& source) {
         if ((ch == u'o' || ch == u's') && isDigit(at(src, i + 1))) {
             int j = i + 1;
             while (j < n && isDigit(src.at(j))) j++;
-            const LangString lexeme = src.mid(i, j - i);
-            const LangString tokenType = (ch == u'o') ? TokenType::OUTPUT_REF : TokenType::SOURCE_REF;
-            const bool isMemberSegment = !tokens.isEmpty() && tokens.last().type == TokenType::DOT;
-            if (tokenType == TokenType::OUTPUT_REF && !isMemberSegment
-                && !(lexeme.length() == 2 && lexeme.at(1) >= u'0' && lexeme.at(1) <= u'7')) {
-                fail(LangString(u"L004"),
-                     LangString(u"Output surface reference '%1' is out of range; expected o0-o7 at line %2 col %3")
-                         .arg(lexeme).arg(startLine).arg(startCol),
-                     i, j);
+            // A longer word, such as o0name, is an identifier.
+            if (!isIdentifierPart(at(src, j))) {
+                const LangString lexeme = src.mid(i, j - i);
+                const LangString tokenType = (ch == u'o') ? TokenType::OUTPUT_REF : TokenType::SOURCE_REF;
+                const bool isMemberSegment = !tokens.isEmpty() && tokens.last().type == TokenType::DOT;
+                if (tokenType == TokenType::OUTPUT_REF && !isMemberSegment
+                    && !(lexeme.length() == 2 && lexeme.at(1) >= u'0' && lexeme.at(1) <= u'7')) {
+                    fail(LangString(u"L004"),
+                         LangString(u"Output surface reference '%1' is out of range; expected o0-o7 at line %2 col %3")
+                             .arg(lexeme).arg(startLine).arg(startCol),
+                         i, j);
+                }
+                add(tokenType, lexeme, startLine, startCol, j);
+                col += j - i;
+                i = j;
+                continue;
             }
-            add(tokenType, lexeme, startLine, startCol, j);
-            col += j - i;
-            i = j;
-            continue;
         }
 
         // volume reference (vol0-vol7, or more digits) -- tested BEFORE vel
@@ -242,10 +249,12 @@ std::vector<Token> lexTokens(const JsString& source) {
             && isDigit(at(src, i + 3))) {
             int j = i + 3;
             while (j < n && isDigit(src.at(j))) j++;
-            add(TokenType::VOL_REF, src.mid(i, j - i), startLine, startCol, j);
-            col += j - i;
-            i = j;
-            continue;
+            if (!isIdentifierPart(at(src, j))) {
+                add(TokenType::VOL_REF, src.mid(i, j - i), startLine, startCol, j);
+                col += j - i;
+                i = j;
+                continue;
+            }
         }
 
         // geometry reference (geo0-geo7)
@@ -253,10 +262,12 @@ std::vector<Token> lexTokens(const JsString& source) {
             && isDigit(at(src, i + 3))) {
             int j = i + 3;
             while (j < n && isDigit(src.at(j))) j++;
-            add(TokenType::GEO_REF, src.mid(i, j - i), startLine, startCol, j);
-            col += j - i;
-            i = j;
-            continue;
+            if (!isIdentifierPart(at(src, j))) {
+                add(TokenType::GEO_REF, src.mid(i, j - i), startLine, startCol, j);
+                col += j - i;
+                i = j;
+                continue;
+            }
         }
 
         // xyz reference (xyz0-xyz7) -- agent position surfaces
@@ -264,10 +275,12 @@ std::vector<Token> lexTokens(const JsString& source) {
             && isDigit(at(src, i + 3))) {
             int j = i + 3;
             while (j < n && isDigit(src.at(j))) j++;
-            add(TokenType::XYZ_REF, src.mid(i, j - i), startLine, startCol, j);
-            col += j - i;
-            i = j;
-            continue;
+            if (!isIdentifierPart(at(src, j))) {
+                add(TokenType::XYZ_REF, src.mid(i, j - i), startLine, startCol, j);
+                col += j - i;
+                i = j;
+                continue;
+            }
         }
 
         // vel reference (vel0-vel7) -- agent velocity surfaces; 'v' is
@@ -277,10 +290,12 @@ std::vector<Token> lexTokens(const JsString& source) {
             && isDigit(at(src, i + 3))) {
             int j = i + 3;
             while (j < n && isDigit(src.at(j))) j++;
-            add(TokenType::VEL_REF, src.mid(i, j - i), startLine, startCol, j);
-            col += j - i;
-            i = j;
-            continue;
+            if (!isIdentifierPart(at(src, j))) {
+                add(TokenType::VEL_REF, src.mid(i, j - i), startLine, startCol, j);
+                col += j - i;
+                i = j;
+                continue;
+            }
         }
 
         // rgba reference (rgba0-rgba7) -- agent color surfaces
@@ -288,10 +303,12 @@ std::vector<Token> lexTokens(const JsString& source) {
             && at(src, i + 3) == u'a' && isDigit(at(src, i + 4))) {
             int j = i + 4;
             while (j < n && isDigit(src.at(j))) j++;
-            add(TokenType::RGBA_REF, src.mid(i, j - i), startLine, startCol, j);
-            col += j - i;
-            i = j;
-            continue;
+            if (!isIdentifierPart(at(src, j))) {
+                add(TokenType::RGBA_REF, src.mid(i, j - i), startLine, startCol, j);
+                col += j - i;
+                i = j;
+                continue;
+            }
         }
 
         // mesh reference (mesh0-mesh7) -- mesh geometry surfaces
@@ -299,10 +316,12 @@ std::vector<Token> lexTokens(const JsString& source) {
             && at(src, i + 3) == u'h' && isDigit(at(src, i + 4))) {
             int j = i + 4;
             while (j < n && isDigit(src.at(j))) j++;
-            add(TokenType::MESH_REF, src.mid(i, j - i), startLine, startCol, j);
-            col += j - i;
-            i = j;
-            continue;
+            if (!isIdentifierPart(at(src, j))) {
+                add(TokenType::MESH_REF, src.mid(i, j - i), startLine, startCol, j);
+                col += j - i;
+                i = j;
+                continue;
+            }
         }
 
         // html hex color literal -- only length 4/7/9 (3/6/8 hex digits);
@@ -327,22 +346,86 @@ std::vector<Token> lexTokens(const JsString& source) {
             if (at(src, j) == u'=' && at(src, j + 1) == u'>') {
                 j += 2;
                 while (j < n && (src.at(j) == u' ' || src.at(j) == u'\t')) j++;
-                int depth = 0;
+                // The expression ends at the first , ; ) ] } or newline that
+                // is outside its own brackets, strings and comments.
+                int scanLine = startLine;
+                int scanCol = startCol + (j - i);
+                int parenDepth = 0;
+                int bracketDepth = 0;
+                int braceDepth = 0;
                 const int exprStart = j;
-                while (j < n) {
-                    const char16_t c = src.at(j);
-                    if (c == u'(') {
-                        depth++;
-                    } else if (c == u')') {
-                        if (depth == 0) break;
-                        depth--;
-                    } else if (depth == 0) {
-                        if (c == u',' || c == u';' || c == u'\n'
-                            || c == u'}') {
-                            break;
-                        }
+                const auto advance = [&](char16_t c) {
+                    if (c == u'\n') {
+                        scanLine++;
+                        scanCol = 1;
+                    } else {
+                        scanCol++;
                     }
                     j++;
+                };
+                while (j < n) {
+                    const char16_t c = src.at(j);
+                    if (c == u'/' && at(src, j + 1) == u'/') {
+                        while (j < n && src.at(j) != u'\n') advance(src.at(j));
+                        continue;
+                    }
+                    if (c == u'/' && at(src, j + 1) == u'*') {
+                        const int commentStart = j;
+                        const int commentLine = scanLine;
+                        const int commentCol = scanCol;
+                        j += 2;
+                        scanCol += 2;
+                        while (j < n && !(src.at(j) == u'*' && at(src, j + 1) == u'/')) advance(src.at(j));
+                        if (j >= n) {
+                            fail(LangString(u"L003"),
+                                 LangString(u"Unterminated comment at line %1 col %2").arg(commentLine).arg(commentCol),
+                                 commentStart, n);
+                        }
+                        j += 2;
+                        scanCol += 2;
+                        continue;
+                    }
+                    if (c == u'"' || c == u'\'' || c == u'`') {
+                        const int stringStart = j;
+                        const int stringLine = scanLine;
+                        const int stringCol = scanCol;
+                        advance(c);
+                        while (j < n && src.at(j) != c && (c == u'`' || src.at(j) != u'\n')) {
+                            if (src.at(j) == u'\\' && j + 1 < n) {
+                                advance(u'\\');
+                                advance(src.at(j));
+                            } else {
+                                advance(src.at(j));
+                            }
+                        }
+                        if (j >= n || (c != u'`' && src.at(j) == u'\n')) {
+                            fail(LangString(u"L002"),
+                                 LangString(u"Unterminated string literal at line %1 col %2").arg(stringLine).arg(stringCol),
+                                 stringStart, j);
+                        }
+                        advance(c);
+                        continue;
+                    }
+                    const bool outermost = parenDepth == 0 && bracketDepth == 0 && braceDepth == 0;
+                    if (c == u'(') {
+                        parenDepth++;
+                    } else if (c == u')') {
+                        if (outermost) break;
+                        if (parenDepth > 0) parenDepth--;
+                    } else if (c == u'[') {
+                        bracketDepth++;
+                    } else if (c == u']') {
+                        if (outermost) break;
+                        if (bracketDepth > 0) bracketDepth--;
+                    } else if (c == u'{') {
+                        braceDepth++;
+                    } else if (c == u'}') {
+                        if (outermost) break;
+                        if (braceDepth > 0) braceDepth--;
+                    } else if (outermost && (c == u',' || c == u';' || c == u'\n')) {
+                        break;
+                    }
+                    advance(c);
                 }
                 const LangString expr = jsTrim(src.mid(exprStart, j - exprStart));
                 add(TokenType::FUNC, expr, startLine, startCol, j);
@@ -451,26 +534,13 @@ std::vector<Token> lexTokens(const JsString& source) {
 
         if (isLetter(ch) || ch == u'_') {
             int j = i;
-            while (j < n && (isLetter(src.at(j)) || isDigit(src.at(j)) || src.at(j) == u'_')) j++;
+            while (j < n && isIdentifierPart(src.at(j))) j++;
             const LangString lexeme = src.mid(i, j - i);
             const auto it = keywords().find(lexeme);
             if (it != keywords().end()) {
                 add(it->second, lexeme, startLine, startCol, j);
-            } else if (lexeme == LangString(u"__proto__")) {
-                add(LangString(u"[object Object]"), lexeme, startLine, startCol, j);
-                tokens.back().nonStringType = Token::NonStringType::Object;
             } else {
-                static const std::unordered_set<JsString> inheritedFunctions = {
-                    u"constructor", u"toString", u"valueOf", u"hasOwnProperty", u"isPrototypeOf",
-                    u"propertyIsEnumerable", u"toLocaleString", u"__defineGetter__", u"__defineSetter__",
-                    u"__lookupGetter__", u"__lookupSetter__"};
-                if (inheritedFunctions.contains(lexeme)) {
-                    const JsString name = lexeme == LangString(u"constructor") ? JsString(u"Object") : JsString(lexeme);
-                    add(LangString(u"function ") + name + u"() { [native code] }", lexeme, startLine, startCol, j);
-                    tokens.back().nonStringType = Token::NonStringType::Function;
-                } else {
-                    add(TokenType::IDENT, lexeme, startLine, startCol, j);
-                }
+                add(TokenType::IDENT, lexeme, startLine, startCol, j);
             }
             col += j - i;
             i = j;

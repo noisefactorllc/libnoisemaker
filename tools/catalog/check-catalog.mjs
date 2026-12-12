@@ -67,6 +67,9 @@ function recordDifference (label, a, b, location = '') {
   errors.push(`${label}${location}: ${JSON.stringify(a)} != ${JSON.stringify(b)}`)
 }
 
+const shaderRoot = join(reference, 'shaders')
+const manifest = JSON.parse(readFileSync(join(shaderRoot, 'effects/manifest.json'), 'utf8'))
+const { resolveStageIncludes } = await import(pathToFileURL(join(shaderRoot, 'src/portable/includes.js')).href)
 const shaders = {}
 for (const lang of ['wgsl', 'glsl']) {
   const sourceFiles = files(join(reference, 'shaders/effects')).filter(path => {
@@ -86,6 +89,20 @@ for (const lang of ['wgsl', 'glsl']) {
     const source = join(reference, 'shaders/effects', ...pieces, lang, program)
     let expected
     try { expected = readFileSync(source) } catch { errors.push(`${lang}/${rel}: missing source ${source}`); continue }
+    // The published shaders have the declared shared headers inlined. Use the
+    // pinned loader to check the builder's independent expansion byte for byte.
+    if (expected.includes('#include')) {
+      const declaredIncludes = manifest[pieces.join('/')].includes ?? []
+      const fileMap = new Map(declaredIncludes.map(p => [p, readFileSync(join(shaderRoot, p))]))
+      const { expanded, diagnostics } = resolveStageIncludes({
+        stagePath: `${lang}/${program}`, source: expected.toString('utf8'), language: lang, declaredIncludes, fileMap
+      })
+      if (diagnostics.length) {
+        errors.push(`${lang}/${rel}: ${diagnostics.map(d => d.message).join(', ')}`)
+        continue
+      }
+      expected = Buffer.from(expanded)
+    }
     if (readFileSync(path).equals(expected)) matched++
     else errors.push(`${lang}/${rel}: byte difference from pinned source`)
   }
@@ -112,9 +129,11 @@ for (const path of files(join(out, 'effects'))) {
   if (errors.length === before) definitions++
 }
 const expectedHooks = {
-  'filter/fibers': ['asyncInit'],
-  'filter/scratches': ['asyncInit'],
-  'filter/strayHair': ['asyncInit'],
+  'render/meshRender': ['onUpdate'],
+  'render/pointsBillboardRender': ['onUpdate'],
+  'render/pointsRender': ['onUpdate'],
+  'render/renderLandscape3d': ['onUpdate'],
+  'render/renderLit3d': ['onUpdate'],
   'synth/media': ['onInit', 'onUpdate', 'setMediaDimensions']
 }
 recordDifference('jsHooks', hooks, expectedHooks)
@@ -171,15 +190,16 @@ for (const path of files(join(reference, 'shaders/src')).filter(path => path.end
       const property = node.callee.property
       calls.add(property)
       const site = `${rel}:${property.loc.start.line}:${property.loc.start.column + 1}`
-      // compileProgram's own form: one argument, { code: source } or { code: vertexSource }.
+      // Only classify the program inputs that the pinned compiler supplies.
       const [argument] = node.arguments
       const code = node.arguments.length === 1 && argument.type === 'ObjectExpression' && argument.properties.length === 1
         ? argument.properties[0] : null
       const programForm = code?.type === 'Property' && !code.computed && !code.shorthand && !code.method && code.kind === 'init' &&
         code.key.type === 'Identifier' && code.key.name === 'code' &&
-        code.value.type === 'Identifier' && ['source', 'vertexSource'].includes(code.value.name)
-      if (rel === 'runtime/backends/webgpu.js' && ['compileComputeProgram', 'compileRenderProgram'].includes(method) &&
-          !node.callee.computed && programForm) programSites.push(site)
+        code.value.type === 'Identifier' &&
+        ((method === 'compileComputeProgram' && code.value.name === 'source') ||
+         (method === 'compileRenderProgram' && ['mainSource', 'vertexSource'].includes(code.value.name)))
+      if (rel === 'runtime/backends/webgpu.js' && !node.callee.computed && programForm) programSites.push(site)
       else sourceSites.push(site)
     }
     if (['Identifier', 'Literal', 'TemplateLiteral'].includes(node.type) && staticName(node) === 'createShaderModule' && !calls.has(node)) {

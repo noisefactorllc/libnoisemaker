@@ -11,6 +11,7 @@
 #include "core/lang/validator.h"
 
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <stdexcept>
@@ -67,8 +68,9 @@ JsObject extractTextureSpecs(const JsVector<ExpandedPass>& passes, const JsObjec
         spec.insert(JsText(u"height"), jsTruthy(heightVal) ? heightVal : JsValue(JsText(u"screen")));
         const JsValue formatVal = effectSpec.value(JsText(u"format"));
         spec.insert(JsText(u"format"), jsTruthy(formatVal) ? formatVal : JsValue(JsText(u"rgba16f")));
-        JsArray usage2d{JsText(u"render"), JsText(u"sample"), JsText(u"copySrc"), JsText(u"copyDst")};
-        spec.insert(JsText(u"usage"), usage2d);
+        const JsValue usageVal = effectSpec.value(JsText(u"usage"));
+        spec.insert(JsText(u"usage"), jsTruthy(usageVal)
+            ? usageVal : JsValue(JsArray{JsText(u"render"), JsText(u"sample"), JsText(u"copySrc"), JsText(u"copyDst")}));
 
         if (jsTruthy(effectSpec.value(JsText(u"is3D")))) {
             const JsValue depthVal = effectSpec.value(JsText(u"depth"));
@@ -109,26 +111,73 @@ JsObject extractTextureSpecs(const JsVector<ExpandedPass>& passes, const JsObjec
             textures.insert(texId, spec);
         }
     }
+
+    // A pass that writes only through storageTextures has no outputs, so its
+    // targets that no effect declares are allocated here, with storage usage.
+    const JsValue storage = JsText(u"storage");
+    for (const ExpandedPass& pass : passes) {
+        const JsObject targets = pass.storageTextures.toObject();
+        for (auto it = targets.constBegin(); it != targets.constEnd(); ++it) {
+            const JsText texId = it.value().toString();
+            if (texId.startsWith(JsText(u"global_"))) continue;
+            JsObject spec = textures.value(texId).toObject();
+            if (textures.contains(texId)) {
+                JsArray usage = spec.value(JsText(u"usage")).toArray();
+                if (std::find(usage.begin(), usage.end(), storage) == usage.end()) usage.append(storage);
+                spec.insert(JsText(u"usage"), usage);
+            } else {
+                spec.insert(JsText(u"width"), JsText(u"screen"));
+                spec.insert(JsText(u"height"), JsText(u"screen"));
+                spec.insert(JsText(u"format"), JsText(u"rgba16f"));
+                spec.insert(JsText(u"usage"), JsArray{JsText(u"render"), JsText(u"sample"), storage,
+                                                       JsText(u"copySrc"), JsText(u"copyDst")});
+            }
+            textures.insert(texId, spec);
+        }
+    }
     return textures;
 }
 
+// The program's camera: the default view of the reference's camera contract
+// (shaders/src/scene/camera-contract.js CAMERA_FIELDS).
+JsObject defaultCamera() {
+    JsObject fields;
+    fields.insert(JsText(u"pos"), JsArray{0, 0, 5});
+    fields.insert(JsText(u"target"), JsArray{0, 0, 0});
+    fields.insert(JsText(u"up"), JsArray{0, 1, 0});
+    fields.insert(JsText(u"fov"), 60);
+    fields.insert(JsText(u"height"), 2);
+    fields.insert(JsText(u"near"), 0.1);
+    fields.insert(JsText(u"far"), 1000);
+    JsObject camera;
+    camera.insert(JsText(u"source"), JsText(u"default"));
+    camera.insert(JsText(u"fields"), fields);
+    camera.insert(JsText(u"bound"), JsArray());
+    return camera;
+}
+
 // Assemble the reference compiler graph. Shader text remains in programs.
-JsObject normalizeGraph(const JsText& id, const JsText& source, const JsValue& renderSurface,
-                            const JsVector<ExpandedPass>& passes, const JsObject& allocations,
-                            const JsObject& textures, const JsObject& programs, const JsArray& mediaSteps) {
+JsObject normalizeGraph(const JsText& id, const JsText& source,
+                            const ExpandResult& expanded, const JsObject& allocations, const JsObject& textures,
+                            const JsValue& gamut, const JsValue& shaders) {
     JsObject out;
     out.insert(JsText(u"id"), id);
     out.insert(JsText(u"source"), source);
     JsArray normPasses;
-    for (const ExpandedPass& p : passes) normPasses.append(toRawPassJson(p));
+    for (const ExpandedPass& p : expanded.passes) normPasses.append(toRawPassJson(p));
     out.insert(JsText(u"passes"), normPasses);
-    out.insert(JsText(u"programs"), programs);
+    out.insert(JsText(u"programs"), expanded.programs);
     out.insert(JsText(u"allocations"), allocations);
     out.insert(JsText(u"textures"), textures);
-    out.insert(JsText(u"renderSurface"), (renderSurface.isUndefined() || renderSurface.isNull())
-                                                     ? JsValue(JsValue::Null)
-                                                     : renderSurface);
-    out.insert(JsText(u"mediaSteps"), mediaSteps);
+    auto orNull = [](const JsValue& value) { return value.isUndefined() ? JsValue(JsValue::Null) : value; };
+    out.insert(JsText(u"renderSurface"), orNull(expanded.renderSurface));
+    out.insert(JsText(u"camera"), defaultCamera());
+    out.insert(JsText(u"mediaSteps"), expanded.mediaSteps);
+    out.insert(JsText(u"gamut"), orNull(gamut));
+    out.insert(JsText(u"shaders"), orNull(shaders));
+    // A program without an `_id:` carries no element keys.
+    if (!expanded.elementKeys.isEmpty()) out.insert(JsText(u"elementKeys"), expanded.elementKeys);
+    out.insert(JsText(u"stepStateKeys"), expanded.stepStateKeys);
     return out;
 }
 
@@ -263,10 +312,15 @@ Object compileGraphJson(const JsString& source, const EffectRegistry& registry,
     for (const ExpandedPass& p : expanded.passes) {
         PassIO io;
         if (p.nodeId.isString()) io.nodeId = p.nodeId.toString();
+        io.stateId = p.stateId;
         io.inputs.reserve(p.inputs.size());
         for (const auto& kv : p.inputs) io.inputs.append(kv.second);
         io.outputs.reserve(p.outputs.size());
         for (const auto& kv : p.outputs) io.outputs.append(kv.second);
+        const JsObject storageTargets = p.storageTextures.toObject();
+        for (auto it = storageTargets.constBegin(); it != storageTargets.constEnd(); ++it) {
+            io.outputs.append(it.value().toString());
+        }
         passIOs.append(io);
     }
     const auto allocationsMap = libnoisemaker::allocateResources(passIOs);
@@ -278,11 +332,10 @@ Object compileGraphJson(const JsString& source, const EffectRegistry& registry,
     const JsObject textures = extractTextureSpecs(expanded.passes, expanded.textureSpecs);
     const JsText id = hashSource(source);
 
-    Object graph = normalizeGraph(id, JsText(source), expanded.renderSurface, expanded.passes, allocations,
-                                  textures, expanded.programs, expanded.mediaSteps).raw().as_object();
-    if (!requestedShaders.isEmpty()) {
-        graph.set(u"shaders", Value(requestedShaders));
-    }
+    Object graph = normalizeGraph(id, JsText(source), expanded, allocations, textures,
+                                  validated.value(JsText(u"gamut")),
+                                  requestedShaders.isEmpty() ? JsValue(JsValue::Undefined) : JsValue(requestedShaders))
+                       .raw().as_object();
     if (legacyEdition) {
         graph.set(u"shadersEdition", Value(legacyEdition->edition));
     }

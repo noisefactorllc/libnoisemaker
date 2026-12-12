@@ -150,10 +150,10 @@ def gate_plan(root, temporary):
         # The README's tracking statement follows the locked release too.
         [sys.executable, 'tools/check-readme-lock.py'],
         ['parity/check_func_bodies_differential.mjs'],
-        # One child per stage: the six stages together exceed the 300 s
+        # One child per stage: the stages together exceed the 300 s
         # bound, and every stage covers the same full program set.
         *[['parity/check_frontend.mjs', stage]
-          for stage in ('tokens', 'ast', 'validated', 'expanded', 'graph', 'graph-normalized')],
+          for stage in ('tokens', 'ast', 'validated', 'unparsed', 'expanded', 'graph', 'graph-normalized')],
         # The --isolated stages are the slowest; two disjoint program shards
         # each keep every child inside the bound with the same total coverage.
         *[[f'parity/check_frontend.mjs', stage, '--isolated', '--programs',

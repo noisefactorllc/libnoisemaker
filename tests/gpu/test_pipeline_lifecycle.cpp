@@ -319,6 +319,36 @@ void test_recreate_texture_preserving_cleans_up_temp_texture_on_failure() {
     }
 }
 
+void test_view_provider_updates() {
+    RecordingDevice device;
+    WebGPUBackend backend(device);
+    Value graph = makePersistentTextureGraph();
+    Object program;
+    program.set(u"wgsl", Value(u"@fragment fn main() -> @location(0) vec4f { return vec4f(1.0); }"));
+    graph.as_object()[u"programs"].as_object().set(u"draw", Value(std::move(program)));
+    const std::vector<JsString> keys = {u"render.pointsRender", u"render.pointsBillboardRender",
+                                        u"render.renderLit3d", u"render.renderLandscape3d", u"render.meshRender"};
+    for (const auto& key : keys) {
+        Object pass;
+        pass.set(u"id", Value(key));
+        pass.set(u"program", Value(u"draw"));
+        pass.set(u"effectKey", Value(key));
+        pass.set(u"inputs", Value(Object{}));
+        Object outputs;
+        outputs.set(u"fragColor", Value(u"global_o0"));
+        pass.set(u"outputs", Value(std::move(outputs)));
+        graph.as_object()[u"passes"].as_array().emplace_back(std::move(pass));
+    }
+    Pipeline pipeline(std::move(graph), backend, Pipeline::Options{});
+    pipeline.init(32, 16);
+    NM_CHECK(pipeline.lifecycleEffects() == keys);
+    pipeline.render(0.25);
+    NM_CHECK(pipeline.lastPassCount() == static_cast<double>(keys.size()));
+    const auto& uniforms = pipeline.globalUniforms().as_object();
+    NM_CHECK(uniforms.has(u"viewMatrix") && uniforms.find(u"viewMatrix")->as_array().size() == 16);
+    NM_CHECK(!uniforms.has(u"imageSize"));
+}
+
 void test_element_id_scoped_uniforms_and_caps() {
     PreserveTrackingDevice device;
     WebGPUBackend backend(device);
@@ -472,6 +502,7 @@ void test_inherits_state_size_runtime_updates() {
 
 int main() {
     test_recreate_texture_preserving_cleans_up_temp_texture_on_failure();
+    test_view_provider_updates();
     test_element_id_scoped_uniforms_and_caps();
     test_inherits_state_size_runtime_updates();
     std::printf("test_pipeline_lifecycle: ok\n");

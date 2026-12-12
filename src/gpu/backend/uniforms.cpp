@@ -6,6 +6,7 @@
 #include "gpu/wgsl/jsre.h"
 #include "gpu/wgsl/wgsl.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -43,21 +44,6 @@ uint32_t to_uint32(double value) {
     double m = std::fmod(std::trunc(value), 4294967296.0);
     if (m < 0) m += 4294967296.0;
     return uint32_t(m);
-}
-
-// a + b: string concatenation when either side is a string or an object.
-// Each conversion is its own statement: C++ leaves the order of operands and
-// arguments unspecified, and JavaScript converts a before b.
-Value js_add(const Value& a, const Value& b) {
-    auto stringish = [](const Value& v) { return v.is_string() || v.is_array() || v.is_object() || v.is_function(); };
-    if (stringish(a) || stringish(b)) {
-        const JsString left = jsv::to_string(a);
-        const JsString right = jsv::to_string(b);
-        return Value(left + right);
-    }
-    const double left = jsv::to_number(a);
-    const double right = jsv::to_number(b);
-    return Value(left + right);
 }
 
 double number(const Value& value) { return jsv::to_number(value); }
@@ -148,36 +134,28 @@ ProgramUniforms ProgramUniforms::fromSource(const JsString& processedSource, con
 
 UniformPacker::UniformPacker() : merged_(Object{}), scratch_(512, 0) {}
 
-void UniformPacker::setMerged(const JsString& key, const Value& value) {
-    if (key == u"__proto__") {
-        // The __proto__ setter: a primitive leaves the object as it is.
-        if (value.is_object() || value.is_array() || value.is_function() || value.is_null()) {
-            throw JsError(u"Error", u"a uniform named __proto__ with an object or null value is outside the port");
-        }
-        return;
-    }
-    merged_.as_object().set(key, value);
-}
-
 std::optional<UniformWrite> UniformPacker::createUniformBuffer(const Value& passUniforms, const Value& globalUniforms,
                                                                const ProgramUniforms& program) {
-    for (const JsString& key : mergedKeys_) setMerged(key, Value());
+    for (const JsString& key : mergedKeys_) merged_.as_object().set(key, Value());
     mergedKeys_.clear();
 
     const bool hasPass = jsv::truthy(passUniforms);
+    const auto passKeys = hasPass && !passUniforms.is_object() ? jsv::keys(passUniforms) : std::vector<JsString>{};
     if (hasPass) {
         for (const auto& [key, value] : jsv::entries(passUniforms)) {
             if (value.is_undefined()) continue;
-            setMerged(key, value);
+            merged_.as_object().set(key, value);
             mergedKeys_.push_back(key);
         }
     }
     if (jsv::truthy(globalUniforms)) {
         for (const auto& [key, value] : jsv::entries(globalUniforms)) {
-            if (hasPass && jsv::in_operator(Value(key), passUniforms)) continue;
+            if (passUniforms.is_object() ? passUniforms.as_object().has(key)
+                                         : std::find(passKeys.begin(), passKeys.end(), key) != passKeys.end()) continue;
             if (value.is_undefined()) continue;
-            if (jsv::member(merged_, key).is_undefined()) mergedKeys_.push_back(key);
-            setMerged(key, value);
+            // The merge target has no prototype and this key is absent from the pass.
+            mergedKeys_.push_back(key);
+            merged_.as_object().set(key, value);
         }
     }
     if (mergedKeys_.empty()) return std::nullopt;
@@ -263,8 +241,8 @@ std::vector<uint8_t> UniformPacker::packUniforms() {
 }
 
 Value UniformPacker::resolveAlias(const Value& name, bool includeChannelCount) const {
-    const Value value = jsv::member(merged_, jsv::to_property_key(name));
-    if (!value.is_undefined()) return value;
+    const auto* value = merged_.as_object().find(jsv::to_property_key(name));
+    if (value && !value->is_undefined()) return *value;
     const Value resolution = jsv::member(merged_, u"resolution");
     if (jsv::strict_equals(name, Value(u"width")) && jsv::truthy(resolution)) return element(resolution, 0);
     if (jsv::strict_equals(name, Value(u"height")) && jsv::truthy(resolution)) return element(resolution, 1);
@@ -274,7 +252,8 @@ Value UniformPacker::resolveAlias(const Value& name, bool includeChannelCount) c
 }
 
 std::vector<uint8_t> UniformPacker::packUniformsWithLayout(const Value& layout, std::optional<double> byteStructSize) {
-    if (jsv::strict_equals(jsv::member(layout, u"type"), Value(u"byte")) && jsv::member(layout, u"layout").is_array()) {
+    if (!jsv::is_object_like(layout)) return std::vector<uint8_t>(16);
+    if (layout.is_object() && jsv::strict_equals(jsv::member(layout, u"type"), Value(u"byte")) && jsv::member(layout, u"layout").is_array()) {
         return packUniformsWithByteLayout(jsv::member(layout, u"layout"), byteStructSize);
     }
     // The object format {name: {slot, components}} becomes entries.
@@ -283,6 +262,7 @@ std::vector<uint8_t> UniformPacker::packUniformsWithLayout(const Value& layout, 
         layoutArray = layout.as_array();
     } else {
         for (const auto& [name, spec] : jsv::entries_strict(layout)) {
+            if (!jsv::is_object_like(spec)) continue;
             Object entry;
             entry.set(u"name", Value(name));
             entry.set(u"slot", jsv::get(spec, u"slot"));
@@ -291,15 +271,22 @@ std::vector<uint8_t> UniformPacker::packUniformsWithLayout(const Value& layout, 
         }
     }
     double maxSlot = 0;
-    for (const Value& entry : layoutArray) maxSlot = js::max(maxSlot, number(jsv::get(entry, u"slot")));
+    for (const Value& entry : layoutArray) {
+        if (!entry.is_object()) continue;
+        const Value slot = jsv::get(entry, u"slot");
+        if (jsv::is_finite_number(slot)) maxSlot = js::max(maxSlot, slot.as_number());
+    }
 
     std::vector<uint8_t> buffer(array_buffer_length((maxSlot + 1) * 16), 0);
     View view{buffer};
     for (const Value& entry : layoutArray) {
+        if (!entry.is_object()) continue;
+        const Value slot = jsv::get(entry, u"slot");
+        const Value components = jsv::get(entry, u"components");
+        if (!jsv::is_finite_number(slot) || slot.as_number() < 0 || !components.is_string()) continue;
         const Value value = resolveAlias(jsv::get(entry, u"name"), false);
         if (nullish(value)) continue;
-        const double slotOffset = number(jsv::get(entry, u"slot")) * 16;
-        const Value components = jsv::get(entry, u"components");
+        const double slotOffset = slot.as_number() * 16;
         const Value count = jsv::get(components, u"length");
         if (jsv::strict_equals(count, Value(1.0))) {
             const double offset = slotOffset + component_offset(components);
@@ -313,8 +300,8 @@ std::vector<uint8_t> UniformPacker::packUniformsWithLayout(const Value& layout, 
         else if (jsv::strict_equals(count, Value(4.0))) width = 4;
         else continue;
         const double offset = width == 4 ? slotOffset : slotOffset + component_offset(element(components, 0));
-        if (value.is_array()) {
-            const double n = js::min(double(value.as_array().size()), width);
+        if (value.is_array() || value.is_float32_array()) {
+            const double n = js::min(number(jsv::get(value, u"length")), width);
             for (double i = 0; i < n; ++i) view.setFloat32(offset + i * 4, element(value, i));
         } else if (value.is_number()) {
             view.setFloat32(offset, value.as_number());
@@ -328,48 +315,65 @@ std::vector<uint8_t> UniformPacker::packUniformsWithByteLayout(const Value& layo
     if (std::isnan(totalSize) || totalSize == 0) {
         totalSize = 0;
         for (const Value& entry : layout.as_array()) {
+            if (!entry.is_object()) continue;
             const Value entryOffset = jsv::get(entry, u"offset");
             const Value entrySize = jsv::get(entry, u"size");
-            totalSize = js::max(totalSize, number(js_add(entryOffset, entrySize)));
+            if (!jsv::is_finite_number(entryOffset) || !jsv::is_finite_number(entrySize)) continue;
+            totalSize = js::max(totalSize, entryOffset.as_number() + entrySize.as_number());
         }
     }
     const double bufferSize = std::ceil(totalSize / 16) * 16;
     std::vector<uint8_t> buffer(array_buffer_length(js::max(bufferSize, 16)), 0);
     View view{buffer};
     for (const Value& entry : layout.as_array()) {
+        if (!entry.is_object()) continue;
         const Value value = resolveAlias(jsv::get(entry, u"name"), true);
         if (nullish(value)) continue;
-        const Value offset = jsv::get(entry, u"offset");
-        const Value type = jsv::get(entry, u"type");
-        const Value components = jsv::get(entry, u"components");
-        const bool isInt = jsv::strict_equals(type, Value(u"int"));
-        const bool isUint = jsv::strict_equals(type, Value(u"uint"));
-        // An integer is rounded (Math.round converts it) before setInt32 reads
-        // the index; a float is converted by setFloat32 after it.
-        auto write = [&](const Value& at, const Value& raw) {
-            if (isInt || isUint) {
-                const double rounded = js::round(number(raw));
-                if (isInt) view.setInt32(number(at), rounded);
-                else view.setUint32(number(at), rounded);
-            } else {
-                view.setFloat32(number(at), raw);
-            }
+        const Value start = jsv::get(entry, u"offset");
+        if (!jsv::is_finite_number(start) || start.as_number() < 0) continue;
+        const double offset = start.as_number();
+        const Value decl = jsv::get(entry, u"type");
+        const JsString type = decl.is_string() ? decl.as_string() : JsString{};
+        const bool mat3 = type == u"mat3" || type == u"mat3x3" || type == u"mat3x3f" || type == u"mat3x3<f32>";
+        const bool isInt = type == u"int" || type == u"i32" || type == u"ivec2" || type == u"ivec3" ||
+                           type == u"ivec4" || type == u"vec2i" || type == u"vec3i" || type == u"vec4i";
+        const bool isUint = type == u"uint" || type == u"u32" || type == u"uvec2" || type == u"uvec3" ||
+                            type == u"uvec4" || type == u"vec2u" || type == u"vec3u" || type == u"vec4u";
+        const Value declared = jsv::get(entry, u"components");
+        const auto vectorType = [&](const JsString& n) {
+            const auto base = u"vec" + n;
+            return type == base || type == base + u"f" || type == base + u"i" || type == base + u"u" ||
+                   type == u"i" + base || type == u"u" + base;
         };
-        if (jsv::strict_equals(components, Value(1.0))) {
-            if (value.is_bool()) {
-                if (isInt || isUint) view.setInt32(number(offset), value.as_bool() ? 1 : 0);
-                else view.setFloat32(number(offset), value.as_bool() ? 1.0 : 0.0);
-            } else if (value.is_number()) {
-                write(offset, value);
-            }
-        } else if (value.is_array()) {
-            const double n = js::min(double(value.as_array().size()), number(components));
-            for (double i = 0; i < n; ++i) {
-                const Value compOffset = js_add(offset, Value(i * 4));
-                write(compOffset, element(value, i));
-            }
-        } else if (value.is_number()) {
+        double components;
+        if (jsv::is_finite_number(declared) && declared.as_number() > 0 && std::trunc(declared.as_number()) == declared.as_number())
+            components = declared.as_number();
+        else if (vectorType(u"2")) components = 2;
+        else if (vectorType(u"3")) components = 3;
+        else if (vectorType(u"4") || type == u"mat2" || type == u"mat2x2" || type == u"mat2x2f") components = 4;
+        else if (mat3) components = 12;
+        else if (type == u"mat4" || type == u"mat4x4" || type == u"mat4x4f" || type == u"mat4x4<f32>") components = 16;
+        else {
+            const Value size = jsv::get(entry, u"size");
+            components = jsv::truthy(size) ? js::max(1, std::floor(number(size) / 4)) : 1;
+        }
+        const auto write = [&](double at, const Value& raw) {
+            if (isInt) view.setInt32(at, js::round(number(raw)));
+            else if (isUint) view.setUint32(at, js::round(number(raw)));
+            else view.setFloat32(at, raw);
+        };
+        if (value.is_bool() || value.is_number()) {
             write(offset, value);
+        } else if (components != 1 && (value.is_array() || value.is_float32_array())) {
+            const double length = number(jsv::get(value, u"length"));
+            // A compact mat3 needs a padding lane after each column. A
+            // caller that already supplied the padding gets a direct copy.
+            const bool pad = mat3 && length <= 9;
+            const double count = pad ? length : js::min(length, components);
+            for (double i = 0; i < count; ++i) {
+                const double position = pad ? i + std::floor(i / 3) : i;
+                write(offset + position * 4, element(value, i));
+            }
         }
     }
     return buffer;

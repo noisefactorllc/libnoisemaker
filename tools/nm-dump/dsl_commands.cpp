@@ -4,6 +4,9 @@
 #include "core/edit/transform.h"
 #include "core/edit/unparser.h"
 #include "core/lang/effect_validator.h"
+#include "core/lang/lexer.h"
+#include "core/lang/parser.h"
+#include "core/lang/validator.h"
 #include "core/value/json.h"
 
 #include <cmath>
@@ -118,6 +121,20 @@ libnoisemaker::EffectRegistry& registry_instance() {
     return registry;
 }
 
+// Change a compile result in place as a host does: {path, value} sets a member
+// and {path} deletes it.
+void apply_edit(libnoisemaker::Value& compiled, const libnoisemaker::Value& edit) {
+    const libnoisemaker::Array path = field(edit, u"path").as_array();
+    libnoisemaker::Value* owner = &compiled;
+    for (std::size_t i = 0; i + 1 < path.size(); ++i) {
+        if (owner->is_array()) owner = &owner->as_array().at(static_cast<std::size_t>(path[i].as_number()));
+        else owner = &owner->as_object()[path[i].as_string()];
+    }
+    const libnoisemaker::JsString& key = path.back().as_string();
+    if (edit.as_object().has(u"value")) owner->as_object().set(key, decode(field(edit, u"value")));
+    else owner->as_object().erase(key);
+}
+
 libnoisemaker::Value run_case(const libnoisemaker::Value& item) {
     const libnoisemaker::Value op = field(item, u"op");
     if (!op.is_string()) throw std::runtime_error("case has no op");
@@ -138,6 +155,13 @@ libnoisemaker::Value run_case(const libnoisemaker::Value& item) {
     if (op.as_string() == u"unparse") {
         return libnoisemaker::Value(libnoisemaker::unparse(decode(field(item, u"compiled")),
                                      decode(field(item, u"overrides")), options, registry));
+    }
+    if (op.as_string() == u"unparseSource") {
+        libnoisemaker::Value compiled = libnoisemaker::validate(
+            libnoisemaker::parse(libnoisemaker::lexTokens(field(item, u"dsl").as_string())), registry);
+        const libnoisemaker::Value edits = field(item, u"edits");
+        if (edits.is_array()) for (const auto& edit : edits.as_array()) apply_edit(compiled, edit);
+        return libnoisemaker::Value(libnoisemaker::unparse(compiled, decode(field(item, u"overrides")), options, registry));
     }
     if (op.as_string() == u"listSteps") {
         return libnoisemaker::list_steps(decode(field(item, u"compiled")),

@@ -1,4 +1,5 @@
-// Copied from noisemaker-for-qt 2746d46:tools/export-graph.mjs (the functions below, unchanged):
+// Copied from noisemaker-for-qt 2746d46:tools/export-graph.mjs (the functions below, plus
+// inheritsStateSize, which a runtime needs to leave an inherited particle state size alone):
 // the normalized render graph that src/core/graph/normalize.cpp ports. defineMap is
 // {"<ns>.<func>": {globalKey: defineName}} from the effect definitions' globals.
 
@@ -111,6 +112,7 @@ function normalizePass (pass, programs, defineMap) {
   out.nodeId = pass.nodeId ?? null
   if (pass.stepIndex !== undefined) out.stepIndex = pass.stepIndex
   if (pass.inheritsVolumeSize !== undefined) out.inheritsVolumeSize = pass.inheritsVolumeSize
+  if (pass.inheritsStateSize !== undefined) out.inheritsStateSize = pass.inheritsStateSize
   out.scopedParams = pass.scopedParams || null
   // Pass-level uniform aliases (reference bd773801 expander.js uniformAliases):
   // { shaderUniform: globalName } for a pass fed from a differently named

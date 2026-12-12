@@ -9,11 +9,12 @@
 // texture for each pass input and output (surfaces as read and write pairs),
 // every program compiled, and a bind group for every pass over two frames.
 // Errors must be equal too; corpus ops must not throw, and every corpus
-// program must compile.
+// program must compile or reproduce its checked refusal.
 //
 //   NM_REFERENCE_ROOT=<checkout> NM_DSL=<nm-dump> node parity/check_backend.mjs [--verbose]
+import { devicePrograms } from '../tools/fixture-routing.mjs'
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -60,10 +61,7 @@ const frameGlobals = (width, height, frame) => ({
 const programsDir = join(ROOT, 'parity/programs')
 const sizes = [[256, 256], [320, 180], [97, 61]]
 let corpusGraphs = 0
-const uncompiled = []
-for (const [index, file] of readdirSync(programsDir).filter(f => f.endsWith('.dsl')).sort().entries()) {
-  let graph
-  try { graph = mod.compileGraph(readFileSync(join(programsDir, file), 'utf8')) } catch { uncompiled.push(file); continue }
+for await (const { index, file, graph } of devicePrograms(mod, programsDir)) {
   corpusGraphs++
   const [width, height] = sizes[index % sizes.length]
   const calls = [{ op: 'init' }]
@@ -328,6 +326,10 @@ sequence('synthetic/render-programs', [
   { op: 'compileProgram', id: 'fromSource', spec: { source: shaders.fragment, entryPoint: 'main', outputFormat: 'r32f' } },
   { op: 'compileProgram', id: 'fromFragment', spec: { fragment: shaders.legacy, defines: { GAIN: 2, MODE: 1.5 } } },
   { op: 'compileProgram', id: 'glslOnly', spec: { fragment: '#version 300 es\nvoid main() {}' } },
+  { op: 'compileProgram', id: 'lineSeparator', spec: { source: 'ignored\u2028 #version 300 es', fragment: shaders.legacy } },
+  { op: 'compileProgram', id: 'paragraphSeparator', spec: { source: 'ignored\u2029\t# version 300 es', fragment: shaders.legacy } },
+  { op: 'compileProgram', id: 'genericGLSL', spec: { source: 'void main() {}', fragment: shaders.legacy } },
+  { op: 'compileProgram', id: 'comment', spec: { source: '/* #version 300 es */\n' + shaders.legacy } },
   { op: 'compileProgram', id: 'empty', spec: {} },
   { op: 'beginFrame' },
   bind({ inputs: { inputTex: 'plainTex', heightTex: 'mipTex' }, uniforms: { fparams: [1, 1, 1, 1], vparams: [0, 0, 0, 1] } }, 'separate'),
@@ -398,6 +400,7 @@ sequence('synthetic/execution', [
   exec({ program: 'fragment', outputs: { color: 'plainTex' }, drawMode: 'triangles', count: 0, inputs: { inputTex: 'global_feedback' } }),
   exec({ program: 'fragment', outputs: { color: 'mipTex' }, drawMode: 'triangles', blend: true }),
   exec({ program: 'fragment', outputs: { a: 'plainTex', b: 'global_o0', c: 'missingTex' }, drawMode: 'points', count: 'auto' }),
+  exec({ program: 'fragment', outputs: { a: 'plainTex', b: 'global_o0' }, viewportResolved: { x: 0, y: 1, w: 3, h: 4 } }),
   exec({ program: 'fragment', outputs: { a: 'missingA', b: 'missingB' } }),
   exec({ program: 'fragment', outputs: { color: 'toString' }, inputs: { inputTex: 'global_constructor' }, drawMode: 'points', count: 'input' }, surfaceState({ surfaces: {} })),
   exec({ program: 'fragment', outputs: { a: 'valueOf', b: 'plainTex' } }, surfaceState({ surfaces: {} })),
@@ -409,6 +412,7 @@ sequence('synthetic/execution', [
   exec({ program: 'buffers', outputs: { color: 'outputTex' }, size: { x: 3, height: 5, depth: 2 } }, surfaceState({ renderSurface: undefined })),
   exec({ program: 'entries', entryPoint: 'upsample_main', inputs: { srcTex: 'plainTex' }, storageTextures: { dstB: 'plainTex3' }, workgroups: 7 }),
   exec({ program: 'entries', entryPoint: 'downsample_main', inputs: { srcTex: 'plainTex' }, storageTextures: { dstA: 'plainTex2' } }, { globalUniforms: {}, surfaces: {}, writeSurfaces: {} }),
+  exec({ program: 'entries', entryPoint: 'downsample_main', inputs: { srcTex: 'plainTex' }, storageTextures: { dstA: 'vol3d' } }, { globalUniforms: {}, surfaces: {}, writeSurfaces: {} }),
   { op: 'endFrame' },
   { op: 'beginFrame' },
   exec({ program: 'fragment', outputs: { color: 'plainTex' }, drawMode: 'triangles' }),
@@ -430,6 +434,15 @@ sequence('synthetic/texture-operations', [
   { op: 'uploadMeshData', id: 'mesh0', positions: floats(5 * 3 * 4, 1), normals: floats(5 * 3 * 4, 2), uvs: floats(5 * 3 * 4, 3), width: 5, height: 3, vertexCount: 15 },
   { op: 'uploadMeshData', id: 'mesh0', positions: floats(16 * 2 * 4, 1), normals: floats(16 * 2 * 4, 2), uvs: floats(16 * 2 * 4, 3), width: 16, height: 2, vertexCount: 32 },
   { op: 'uploadMeshData', id: 'mesh1', positions: floats(4, 1), normals: floats(4, 2), uvs: floats(4, 3), width: 1, height: 1 },
+  { op: 'createTexture', id: 'otherFormat', spec: { width: 64, height: 32, format: 'rgba32f' } },
+  { op: 'createTexture', id: 'sampleOnly', spec: { width: 64, height: 32, format: 'rgba16f', usage: ['sample'] } },
+  { op: 'createTexture3D', id: 'volumeCopy', spec: { width: 8, height: 8, depth: 8, format: 'rgba16f', usage: ['copyDst'] } },
+  { op: 'createTexture3D', id: 'volumeSource', spec: { width: 8, height: 8, depth: 8, format: 'rgba16f', usage: ['copySrc'] } },
+  { op: 'copyTexture', src: 'volumeSource', dst: 'volumeCopy' },
+  { op: 'copyTexture', src: 'volumeSource', dst: 'volLinear' },
+  { op: 'copyTexture', src: 'volumeSource', dst: 'plainTex' },
+  { op: 'copyTexture', src: 'plainTex', dst: 'otherFormat' },
+  { op: 'copyTexture', src: 'sampleOnly', dst: 'same' },
   { op: 'copyTexture', src: 'plainTex', dst: 'same' },
   { op: 'copyTexture', src: 'plainTex', dst: 'smaller' },
   { op: 'copyTexture', src: 'mipTex', dst: 'same' },
@@ -451,6 +464,8 @@ sequence('synthetic/texture-operations', [
   })),
   { op: 'updateTextureFromPixels', id: 'plainTex', width: 64, height: 32, flipY: false, data: Array.from({ length: 64 * 32 * 4 }, (_, i) => i % 251) },
   { op: 'readPixels', id: 'canvasTex' },
+  { op: 'createTexture', id: 'upright', spec: { width: 5, height: 3, format: 'rgba8', rowOrder: 'top-down' } },
+  { op: 'readPixels', id: 'upright' },
   // Readback: the recording devices fill a mapped buffer's 16-bit units
   // with a permutation of 0..65535, so f16all's 65536 halves are every half
   // float, infinities and NaNs included.
@@ -510,7 +525,5 @@ for (const op of ops) {
       : `reference ${show(ref)} vs candidate ${show(cand)}`}`)
   }
 }
-for (const file of uncompiled) err(`  corpus/${file}: the reference does not compile it`)
-if (uncompiled.length) total += uncompiled.length
 out(`Backend: ${matched}/${total} ops match, ${calls} device calls (${sequences} sequences: ${corpusGraphs} corpus graphs bound and executed, ${sequences - 2 * corpusGraphs} synthetic)`)
 process.exitCode = matched === total ? 0 : 1

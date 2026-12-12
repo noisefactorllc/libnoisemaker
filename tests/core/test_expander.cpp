@@ -28,6 +28,7 @@
 #include "core/lang/lexer.h"
 #include "core/lang/parser.h"
 #include "core/lang/validator.h"
+#include "core/value/json.h"
 
 
 #include <cmath>
@@ -93,18 +94,29 @@ int main() {
     // ======================================================================
     // Define collection + SORT ORDER (reference/03 §4.5; expander.h file
     // header "PARITY-CRITICAL DEVIATION FROM THE TASK BRIEF").
-    // Oracle probe: `search classicNoisedeck\nnoise().write(o0)\nrender(o0)`
     // ======================================================================
     {
-        const libnoisemaker::JsText src = libnoisemaker::JsText(u"search classicNoisedeck\nnoise().write(o0)\nrender(o0)\n");
-        const libnoisemaker::ExpandResult r = expandSrc(src);
-        check(r.errors.isEmpty(), "classicNoisedeck.noise(): no expand errors");
+        libnoisemaker::EffectRegistry defineRegistry;
+        libnoisemaker::JsObject definitions;
+        definitions.insert(libnoisemaker::JsText(u"synth/defineProbe"), libnoisemaker::JsValue(libnoisemaker::json::parse(R"json({
+            "name": "defineProbe", "namespace": "synth", "func": "defineProbe",
+            "globals": {
+                "type": { "type": "int", "default": 10, "define": "NOISE_TYPE" },
+                "refractMode": { "type": "int", "default": 2, "define": "REFRACT_MODE" }
+            },
+            "passes": [{ "name": "p", "program": "probe", "inputs": {}, "outputs": { "fragColor": "outputTex" } }]
+        })json")));
+        defineRegistry.loadDefinitions(definitions.raw());
+        const libnoisemaker::JsObject ast(libnoisemaker::parse(libnoisemaker::lexTokens(
+            libnoisemaker::JsText(u"search synth\ndefineProbe().write(o0)\nrender(o0)\n"))));
+        const libnoisemaker::ExpandResult r = libnoisemaker::expand(libnoisemaker::validate(ast, defineRegistry), defineRegistry);
+        check(r.errors.isEmpty(), "defineProbe(): no expand errors");
         const libnoisemaker::ExpandedPass* p0 = findPass(r, libnoisemaker::JsText(u"_pass_0"));
-        check(p0 != nullptr, "classicNoisedeck.noise(): effect pass 0 exists");
+        check(p0 != nullptr, "defineProbe(): effect pass 0 exists");
         if (p0) {
-            check(p0->program == libnoisemaker::JsText(u"node_0_noise__COLOR_MODE_6__LOOP_OFFSET_300__METRIC_0__REFRACT_MODE_2__NOISE_TYPE_10"),
-                  "define suffix is sorted by GLOBAL name (colorMode<loopOffset<metric<refractMode<type), "
-                  "NOT by define name (which would put NOISE_TYPE before REFRACT_MODE) -- oracle-verified");
+            check(p0->program == libnoisemaker::JsText(u"node_0_probe__REFRACT_MODE_2__NOISE_TYPE_10"),
+                  "define suffix is sorted by GLOBAL name (refractMode<type), NOT by define name "
+                  "(which would put NOISE_TYPE before REFRACT_MODE)");
             check(p0->uniforms.value(libnoisemaker::JsText(u"type")).toDouble() == 10.0,
                   "RAW pass.uniforms still carries 'type' (validator pre-fills step.args with EVERY "
                   "global's default, so the args-processing loop always sees it) -- only the "
@@ -114,8 +126,8 @@ int main() {
 
     // ======================================================================
     // Define-vs-uniform routing (brief Step 1's named test): synth.noise
-    // NOISE_TYPE (define, no .uniform) vs colorMode (choices+.uniform,
-    // stays a runtime uniform, no .define). Oracle probe:
+    // type, colorMode and loopOffset are defines, octaves a runtime uniform.
+    // Oracle probe:
     // `search synth\nnoise(type: simplex, colorMode: mono).write(o0)\nrender(o0)`
     // ======================================================================
     {
@@ -125,14 +137,13 @@ int main() {
         const libnoisemaker::ExpandedPass* p0 = findPass(r, libnoisemaker::JsText(u"_pass_0"));
         check(p0 != nullptr, "synth.noise: effect pass 0 exists");
         if (p0) {
-            check(p0->program == libnoisemaker::JsText(u"node_0_noise__LOOP_OFFSET_300__NOISE_TYPE_10"),
-                  "synth.noise program suffix: only NOISE_TYPE/LOOP_OFFSET (define-carrying globals) "
-                  "contribute, colorMode does NOT (it has no .define)");
+            check(p0->program == libnoisemaker::JsText(u"node_0_noise__COLOR_MODE_0__LOOP_OFFSET_300__NOISE_TYPE_10"),
+                  "synth.noise program suffix: only the define-carrying globals contribute, "
+                  "octaves does NOT (it has no .define)");
             check(p0->uniforms.value(libnoisemaker::JsText(u"type")).toDouble() == 10.0,
                   "raw pass.uniforms['type'] == 10 (simplex) -- present pre-normalization");
             check(p0->uniforms.value(libnoisemaker::JsText(u"colorMode")).toDouble() == 0.0,
-                  "raw pass.uniforms['colorMode'] == 0 (mono) -- a genuine runtime uniform, "
-                  "resolved via its OWN choices, never define-suffix-relevant");
+                  "raw pass.uniforms['colorMode'] == 0 (mono), resolved via its OWN choices");
             const libnoisemaker::CatalogFile* shader = libnoisemaker::catalog_find("wgsl/synth/noise/noise.wgsl");
             const libnoisemaker::JsObject program = r.programs.value(p0->program).toObject();
             check(shader != nullptr && program.value(libnoisemaker::JsText(u"wgsl")).toString() == libnoisemaker::JsText::fromUtf8(std::string(shader->bytes)),
@@ -156,9 +167,11 @@ int main() {
             check(uniforms.value(libnoisemaker::JsText(u"type")).toInt(-1) == 10, "graph pass retains type uniform");
             check(uniforms.value(libnoisemaker::JsText(u"loopOffset")).toInt(-1) == 300, "graph pass retains loopOffset uniform");
             check(uniforms.contains(libnoisemaker::JsText(u"colorMode")) && uniforms.value(libnoisemaker::JsText(u"colorMode")).toDouble() == 0.0,
-                  "graph pass retains runtime colorMode uniform");
-            check(!defines.contains(libnoisemaker::JsText(u"colorMode")) && !defines.contains(libnoisemaker::JsText(u"COLOR_MODE")),
-                  "graph program has no colorMode define");
+                  "graph pass retains colorMode uniform");
+            check(defines.value(libnoisemaker::JsText(u"COLOR_MODE")).toInt(-1) == 0, "graph program: defines.COLOR_MODE == 0");
+            check(uniforms.value(libnoisemaker::JsText(u"octaves")).toInt(-1) == 2 && !defines.contains(libnoisemaker::JsText(u"octaves"))
+                      && !defines.contains(libnoisemaker::JsText(u"OCTAVES")),
+                  "graph program has no octaves define");
             const libnoisemaker::Graph runtime = libnoisemaker::compileGraph(src, registry());
             check(!runtime.passes.empty() && runtime.passes.front().passType == libnoisemaker::JsText(u"effect")
                       && runtime.passes.front().defines.value(libnoisemaker::JsText(u"NOISE_TYPE")).toInt(-1) == 10,
@@ -228,29 +241,29 @@ int main() {
     }
 
     // ======================================================================
-    // Palette expansion (reference/03 §7). classicNoisedeck.noise()'s
-    // default `palette:2` (1-based) -> PALETTES[1] = fiveG. Distinctive
-    // non-round floats rule out "still just the plain vec3 default"
+    // Palette expansion (reference/03 §7). classicNoisedeck.fractal()'s
+    // default `palette:12` (1-based). Its values differ from the plain
+    // defaults of the parameters they overwrite
     // (paletteOffset/Amp/Freq/Phase/Mode are ALSO independently-declared
     // vec3/int globals with their OWN, different, defaults).
     // ======================================================================
     {
-        const libnoisemaker::JsText src = libnoisemaker::JsText(u"search classicNoisedeck\nnoise().write(o0)\nrender(o0)\n");
+        const libnoisemaker::JsText src = libnoisemaker::JsText(u"search classicNoisedeck\nfractal().write(o0)\nrender(o0)\n");
         const libnoisemaker::ExpandResult r = expandSrc(src);
         const libnoisemaker::ExpandedPass* p0 = findPass(r, libnoisemaker::JsText(u"_pass_0"));
         check(p0 != nullptr, "palette test: effect pass 0 exists");
         if (p0) {
             const libnoisemaker::JsArray amp = p0->uniforms.value(libnoisemaker::JsText(u"paletteAmp")).toArray();
             const libnoisemaker::JsArray phase = p0->uniforms.value(libnoisemaker::JsText(u"palettePhase")).toArray();
-            check(amp.size() == 3 && numEq(amp.at(0).toDouble(), 0.56851584) && numEq(amp.at(1).toDouble(), 0.7740668)
-                      && numEq(amp.at(2).toDouble(), 0.23485267),
-                  "palette index 2 expands to fiveG's paletteAmp [.56851584,.7740668,.23485267] "
+            check(amp.size() == 3 && numEq(amp.at(0).toDouble(), 0) && numEq(amp.at(1).toDouble(), 0)
+                      && numEq(amp.at(2).toDouble(), 0.51),
+                  "palette index 12 expands to its paletteAmp [0,0,.51] "
                   "(overwrites the plain vec3 default [.5,.5,.5])");
-            check(phase.size() == 3 && numEq(phase.at(0).toDouble(), 0.727029) && numEq(phase.at(1).toDouble(), 0.08039695)
-                      && numEq(phase.at(2).toDouble(), 0.10427457),
-                  "palette index 2 expands to fiveG's palettePhase [.727029,.08039695,.10427457]");
-            check(p0->uniforms.value(libnoisemaker::JsText(u"paletteMode")).toDouble() == 3.0,
-                  "palette index 2 (fiveG) has classicNoisedeck mode 3 (rgb)");
+            check(phase.size() == 3 && numEq(phase.at(0).toDouble(), 0) && numEq(phase.at(1).toDouble(), 0)
+                      && numEq(phase.at(2).toDouble(), 0.36),
+                  "palette index 12 expands to its palettePhase [0,0,.36]");
+            check(p0->uniforms.value(libnoisemaker::JsText(u"paletteMode")).toDouble() == 1.0,
+                  "palette index 12 has classicNoisedeck mode 1");
         }
     }
 
@@ -550,22 +563,19 @@ int main() {
     }
 
     {
-        for (const char* expr : {"-0.5", "56.5", "1 / 0", "-1 / 0", "3000000000", "0"}) {
-            const libnoisemaker::JsText src = libnoisemaker::JsText(u"search classicNoisedeck\ncellNoise(palette: ")
-                + libnoisemaker::JsText::fromUtf8(expr) + libnoisemaker::JsText(u").write(o0)\nrender(o0)\n");
-            const libnoisemaker::ExpandResult r = expandSrc(src);
-            check(r.errors.isEmpty(), "out-of-range palette index expands without throwing");
+        // An index that names no palette leaves the parameters' own values. A
+        // number that is not finite is refused, so the default palette applies.
+        auto paletteModeOf = [](const char* expr) {
+            const libnoisemaker::ExpandResult r = expandSrc(libnoisemaker::JsText(u"search classicNoisedeck\nfractal(palette: ")
+                + libnoisemaker::JsText::fromUtf8(expr) + libnoisemaker::JsText(u").write(o0)\nrender(o0)\n"));
+            const libnoisemaker::ExpandedPass* p0 = findPass(r, libnoisemaker::JsText(u"_pass_0"));
+            return r.errors.isEmpty() && p0 ? p0->uniforms.value(libnoisemaker::JsText(u"paletteMode")).toDouble() : -1.0;
+        };
+        for (const char* expr : {"-0.5", "56.5", "3000000000", "0", "1.5"}) {
+            check(paletteModeOf(expr) == 0.0, "a palette index that names no palette expands none");
         }
-        for (const char* expr : {"1.5", "0 / 0"}) {
-            const libnoisemaker::JsText src = libnoisemaker::JsText(u"search classicNoisedeck\ncellNoise(palette: ")
-                + libnoisemaker::JsText::fromUtf8(expr) + libnoisemaker::JsText(u").write(o0)\nrender(o0)\n");
-            bool threw = false;
-            try {
-                (void)expandSrc(src);
-            } catch (const std::runtime_error& e) {
-                threw = std::string(e.what()).find("Cannot read properties of undefined (reading 'offset')") != std::string::npos;
-            }
-            check(threw, "in-range non-integer or NaN palette index still throws TypeError");
+        for (const char* expr : {"1 / 0", "-1 / 0", "0 / 0"}) {
+            check(paletteModeOf(expr) == 1.0, "a palette index that is not finite falls back to the default palette");
         }
     }
 

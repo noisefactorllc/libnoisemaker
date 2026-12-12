@@ -20,8 +20,10 @@ constexpr double kLetterSpacing = 0.16;
 
 // Coverage samples per pixel side.
 constexpr int kSamples = 16;
-// Line segments per quadratic curve.
-constexpr int kCurveSegments = 16;
+// Subdivide glyphs in device space to the same quarter-pixel precision
+// as their horizontal placement. Bound the work on large outlines.
+constexpr double kCurveFlatness = 0.25;
+constexpr int kMaxCurveSegments = 16;
 
 [[noreturn]] void bad(const char* what) { throw std::runtime_error(std::string("TrueType font: ") + what); }
 
@@ -786,8 +788,16 @@ std::vector<std::uint8_t> drawTextCanvas(TrueTypeFont& font, int resolution, con
                 TrueTypeFont::Point current = start;
                 std::optional<TrueTypeFont::Point> control;
                 const auto curveTo = [&](const TrueTypeFont::Point& c, const TrueTypeFont::Point& to) {
-                    for (int s = 1; s <= kCurveSegments; ++s) {
-                        const double t = double(s) / kCurveSegments, u = 1 - t;
+                    // A quadratic is farthest from its chord at the midpoint.
+                    // Halving the parameter interval quarters that deviation.
+                    double deviation = std::hypot(current.x - 2 * c.x + to.x, current.y - 2 * c.y + to.y) * scale / 4;
+                    int segments = 1;
+                    while (segments < kMaxCurveSegments && deviation > kCurveFlatness) {
+                        segments *= 2;
+                        deviation *= 0.25;
+                    }
+                    for (int s = 1; s <= segments; ++s) {
+                        const double t = double(s) / segments, u = 1 - t;
                         polygon.push_back(device(u * u * current.x + 2 * u * t * c.x + t * t * to.x,
                                                  u * u * current.y + 2 * u * t * c.y + t * t * to.y));
                     }

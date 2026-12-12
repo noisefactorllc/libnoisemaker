@@ -8,7 +8,7 @@
 // Ported so far: the surfaces and textures (init, compilePrograms, resize,
 // createSurfaces, recreateTextures with texture pooling, resolveDimension, the
 // volume-size clamp and the MRT format budget), the lifecycle-effect
-// bookkeeping with synth/media's onUpdate, and the frame (render with its
+// bookkeeping with media and default-view updates, and the frame (render with its
 // global uniforms, automation values, conditions, repeats, viewports, the
 // within-frame ping-pong of surfaces, mip regeneration and the swap), and
 // the parameter paths (setUniform with palette expansion, scoped variants,
@@ -40,6 +40,7 @@
 
 #include "gpu/backend/automation.h"
 #include "gpu/backend/backend.h"
+#include "gpu/backend/simulation_clock.h"
 
 #include <array>
 #include <cstdint>
@@ -102,7 +103,7 @@ public:
     void updateParameterTextures(const Value& uniforms);
     void refreshMipTargets();
     Value collectDefaultUniforms() const;
-    double resolveDimension(const Value& spec, double screenSize, const Value& uniforms);
+    double resolveDimension(const Value& spec, double screenSize, const Value& uniforms, double minimum = 1);
     void initAsyncEffects();
     void initLifecycleEffects();
     // { pooling, allocations, sharedTextures, textures }
@@ -111,7 +112,11 @@ public:
     // render(time): one frame at the normalized time. Presentation is outside
     // the port.
     void render(double time);
-    void syncTime(double time) { lastTime_ = time; }
+    void syncTime(double time);
+    void setLoopDuration(double seconds) { clock_.setLoopDuration(seconds); }
+    void setLoopRunning(bool running) { loopRunning_ = running; clock_.clearEdit(); }
+    void markEdit() { clock_.markEdit(); }
+    void resetSimulation(std::optional<double> time = {});
     // setTileRegion({ offset, fullResolution, renderScale }) and clearTileRegion().
     void setTileRegion(std::array<double, 2> offset, std::array<double, 2> fullResolution,
                        std::optional<double> renderScale);
@@ -170,6 +175,7 @@ public:
     // frameIndex = 0 and lastTime = 0.
     void setSurfaceTextures(const JsString& name, JsString read, JsString write);
     void resetFrameState();
+    bool hasSimulation() const;
 
     const Value& graph() const { return graph_; }
     double width() const { return width_; }
@@ -232,10 +238,26 @@ private:
     void recreateTexturePreserving(const std::optional<JsString>& texId, const Value& spec);
     std::vector<std::pair<JsString, JsString>> buildTexturePoolingPlan() const;
     void releaseRegroupedTextures(const std::vector<std::pair<JsString, JsString>>& previousAliases,
-                                  const std::vector<std::pair<JsString, JsString>>& nextAliases);
-    void applyTextureAliases();
+                                  const std::vector<std::pair<JsString, JsString>>& nextAliases,
+                                  std::vector<Handle>& destroyed);
+    void applyTextureAliases(std::vector<Handle>& destroyed);
 
+    struct Simulation {
+        std::vector<bool> stepPasses;
+        std::vector<JsString> clearKeys;
+        std::vector<JsString> stepSurfaces;
+        std::vector<JsString> drawSurfaces;
+    };
+    using PhaseStart = std::unordered_map<JsString, std::pair<JsString, JsString>>;
+    using TextureHandles = std::vector<std::pair<JsString, Handle>>;
+    Simulation analyzeSimulation(const Value& defaults);
+    bool viewportCoversOutputs(const Value& pass, const Value& defaults);
+    TextureHandles simulationTextureRecords() const;
+    void resetIfRecreated(const TextureHandles& before);
+    bool keepsFinalBindings(const JsString& name) const;
+    void swapPhaseSurfaces(const std::vector<JsString>& names, PhaseStart& previous);
     void updateGlobalUniforms(double time, double deltaTime);
+    double executeGraphPass(Value& originalPass, double time, std::unordered_set<JsString>* written);
     void invokeUpdateHooks();
     Value* resolvePassUniforms(Value& pass, double time);
     bool shouldSkipPass(const Value& pass) const;
@@ -272,6 +294,12 @@ private:
     Value globalUniforms_ = Value(Object{});
     double frameIndex_ = 0;
     double lastTime_ = 0;
+    bool hasTimeReference_ = false;
+    bool loopRunning_ = false;
+    SimulationClock clock_;
+    std::optional<Simulation> simulation_;
+    PhaseStart stepStart_;
+    PhaseStart drawStart_;
     double lastPassCount_ = 0;
     FrameBindings frameReadTextures_;
     FrameBindings frameWriteTextures_;

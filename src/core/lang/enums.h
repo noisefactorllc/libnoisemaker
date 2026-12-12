@@ -212,10 +212,8 @@ public:
             return;
         }
         if (!value.is_object()) return;
-        for (const auto& key : value.as_object().keys()) {
-            const Value* item = value.as_object().find(key);
-            if (item) insert(JsText(key), *item);
-        }
+        // Each member as it is, one that is present but undefined too.
+        for (const auto& key : value.as_object().keys()) entries_.emplace_back(key, JsValue(*value.as_object().find(key)));
         for (const auto& key : value.as_object().hidden_keys()) {
             const Value* item = value.as_object().find(key);
             if (item) define_hidden(JsText(key), *item);

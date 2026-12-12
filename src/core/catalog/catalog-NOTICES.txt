@@ -243,10 +243,6 @@ https://iquilezles.org/articles/distfunctions/,
 https://iquilezles.org/articles/sdfrepetition/ and his tunnel shader
 The smooth minimum, signed distance functions, SDF repetition and the tunnel
 shader. These Noisemaker source lines mark this code with the MIT License:
-  shaders/effects/classicNoisedeck/cellNoise/glsl/cellNoise.glsl:248
-  shaders/effects/classicNoisedeck/cellRefract/glsl/cellRefract.glsl:363
-  shaders/effects/classicNoisedeck/noise3d/glsl/noise3d.glsl:435
-  shaders/effects/classicNoisedeck/noise3d/glsl/noise3d.glsl:477
   shaders/effects/classicNoisedeck/shapes3d/glsl/shapes3d.glsl:277
   shaders/effects/classicNoisedeck/shapes3d/glsl/shapes3d.glsl:289
   shaders/effects/classicNoisedeck/shapes3d/glsl/shapes3d.glsl:305

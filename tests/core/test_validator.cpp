@@ -13,8 +13,7 @@
 //     enum/choices-bearing param (declared plain "int"/"float"/"palette")
 //     falls through to the numeric resolver's branches, pushing S003 on failure.
 //   - diagnostic `location` is `{line, column}` when loc is present (upstream e5bd2013).
-//   - `nodeId` is present (possibly null) only for Subchain-triggered
-//     diagnostics (the only AST node type with a literal `id` field).
+//   - Diagnostics preserve the distinction between null and undefined nodeId.
 //
 // RED (before validator.cpp existed): this binary failed to link
 // ("undefined symbols: libnoisemaker::validate(...)"). GREEN: all checks below print
@@ -26,12 +25,14 @@
 #include "core/lang/lexer.h"
 #include "core/lang/parser.h"
 #include "core/lang/validator.h"
+#include "core/value/json.h"
 
 
 #include <cmath>
 #include <cstdio>
 #include <iterator>
 #include <stdexcept>
+#include <string>
 
 namespace {
 
@@ -72,6 +73,62 @@ libnoisemaker::JsObject args(const libnoisemaker::JsObject& out, int planIdx, in
 
 libnoisemaker::JsArray diags(const libnoisemaker::JsObject& out) { return out.value(libnoisemaker::JsText(u"diagnostics")).toArray(); }
 
+// "occurrence/keyName" of each effect step in plan order, "-" for a step with
+// no names, with "!" after a step whose `_id:` is a duplicate.
+std::string elementNames(const libnoisemaker::JsObject& out) {
+    using namespace libnoisemaker;
+    std::string names;
+    auto visit = [&](auto& self, const JsValue& nodeVal) -> void {
+        if (nodeVal.isArray()) {
+            for (const JsValue& item : nodeVal.toArray()) self(self, item);
+            return;
+        }
+        if (!nodeVal.isObject()) return;
+        const JsObject node = nodeVal.toObject();
+        for (const JsValue& stepVal : node.value(JsText(u"chain")).toArray()) {
+            const JsObject s = stepVal.toObject();
+            if (s.contains(JsText(u"builtin"))) continue;
+            if (!names.empty()) names += ' ';
+            names += s.contains(JsText(u"occurrence"))
+                ? s.value(JsText(u"occurrence")).toString().toStdString() + "/"
+                    + s.value(JsText(u"keyName")).toString().toStdString()
+                : "-";
+            if (s.value(JsText(u"idDuplicate")).toBool()) names += "!";
+        }
+        for (const char16_t* key : {u"then", u"elif", u"else"}) self(self, node.value(JsText(key)));
+    };
+    visit(visit, out.value(JsText(u"plans")));
+    return names;
+}
+
+// "code severity line:column message" of each diagnostic, one per line.
+std::string diagnosticLines(const libnoisemaker::JsObject& out) {
+    using namespace libnoisemaker;
+    std::string lines;
+    for (const JsValue& d : diags(out)) {
+        const JsObject o = d.toObject();
+        const JsObject loc = o.value(JsText(u"location")).toObject();
+        lines += o.value(JsText(u"code")).toString().toStdString() + " "
+            + o.value(JsText(u"severity")).toString().toStdString() + " "
+            + std::to_string(loc.value(JsText(u"line")).toInt()) + ":"
+            + std::to_string(loc.value(JsText(u"column")).toInt()) + " "
+            + o.value(JsText(u"message")).toString().toStdString() + "\n";
+    }
+    return lines;
+}
+
+void checkNames(const char* description, const char16_t* src, const std::string& names,
+                const std::string& diagnostics = std::string()) {
+    const libnoisemaker::JsObject out = validateSrc(libnoisemaker::JsText(src));
+    const std::string gotNames = elementNames(out);
+    const std::string gotDiagnostics = diagnosticLines(out);
+    check(gotNames == names && gotDiagnostics == diagnostics, description);
+    if (gotNames != names) std::printf("  names:    %s\n  expected: %s\n", gotNames.c_str(), names.c_str());
+    if (gotDiagnostics != diagnostics) {
+        std::printf("  diagnostics:\n%s  expected:\n%s", gotDiagnostics.c_str(), diagnostics.c_str());
+    }
+}
+
 bool anyDiagCode(const libnoisemaker::JsObject& out, const libnoisemaker::JsText& code) {
     for (const libnoisemaker::JsValue& d : diags(out)) {
         if (d.toObject().value(libnoisemaker::JsText(u"code")).toString() == code) return true;
@@ -84,17 +141,103 @@ bool anyDiagCode(const libnoisemaker::JsObject& out, const libnoisemaker::JsText
 int main() {
     {
         using namespace libnoisemaker;
+        const auto out = validateSrc(JsText(
+            u"search synth, filter\nseed 3\npart edgePass {\n    .edge(amount: rand(1, 3))\n}\n"
+            u"noise().use(edgePass).use(edgePass)\nmaybe(1) {\n    .posterize(levels: randInt(3, 10))\n}\n.write(o0)"));
+        check(diags(out).isEmpty() && out.value("seed").toInt() == 3 &&
+              args(out, 0, 1).value("amount").toDouble() == 1.8823320865631104 &&
+              args(out, 0, 2).value("amount").toDouble() == 2.2401576042175293,
+              "each use of a part gets its own repeatable draw");
+        check(args(out, 0, 3).value("levels").toInt() == 10, "a taken maybe contributes the seeded step");
+        const auto invalid = validateSrc(JsText(
+            u"search synth, filter\nseed 3\nnoise()\nmaybe(0) {\n    .posterize(levels: randInt(1.5, 3))\n}\n.write(o0)"));
+        check(diags(invalid).at(0).toObject().value("code").toString() == JsText(u"S012"),
+              "an untaken maybe still validates its draws");
+        const auto named = validateSrc(JsText(u"search synth\nseed 2\nlet x = rand(1, 4)\nnoise(scaleY: x).write(o0)"));
+        const auto scale = args(named, 0, 0).value("scaleY").toObject();
+        check(scale.value("_varRef").toString() == JsText(u"x") && scale.value("value").toDouble() == 1.3397836685180664,
+              "a random let preserves its name alongside its draw");
+    }
+    {
+        using namespace libnoisemaker;
         const auto result = validateSrc(JsText(u"search synth\nsolid(#f00, 1, 99).write(o0)\nrender(o0)"));
         const auto diagnostics = diags(result);
         const auto warning = diagnostics.at(0).toObject();
         const auto location = warning.value(JsText(u"location")).toObject();
         check(diagnostics.size() == 1 && warning.value(JsText(u"code")).toString() == JsText(u"S009")
-                  && warning.value(JsText(u"severity")).toString() == JsText(u"warning")
+                  && warning.value(JsText(u"severity")).toString() == JsText(u"error")
                   && location.value(JsText(u"line")).toInt() == 2 && location.value(JsText(u"column")).toInt() == 16,
-              "excess positionals warn at the unused argument");
+              "excess positionals are an error at the unused argument");
         check(args(result, 0, 0).value(JsText(u"alpha")).toDouble() == 1,
               "excess arguments leave bound parameters intact");
     }
+    // ==================================================================
+    // element names: occurrence and key name, as the reference gives them
+    // ==================================================================
+    checkNames("occurrences count each effect name in step order, value arguments first",
+               u"search synth, filter, mixer\nnoise().blur().blur().write(o0)\n"
+               u"noise(seed: 2).blendMode(blendTex: noise(seed: 3).blur()).write(o1)\nrender(o0)\n",
+               "noise_1/noise_1 blur_1/blur_1 blur_2/blur_2 noise_2/noise_2 noise_3/noise_3 blur_3/blur_3 "
+               "blendMode_1/blendMode_1");
+    checkNames("an _id: names its element, and an occurrence name moves aside for it",
+               u"search synth, filter\nnoise(_id: \"noise_2\").blur(_id: \"soft\").write(o0)\n"
+               u"noise().blur(_id: \"soft\").write(o1)\nrender(o0)\n",
+               "noise_1/noise_2 blur_1/soft noise_2/noise_2' blur_2/blur_2!",
+               "S014 warning 3:1 'noise_2' is another element's _id:, so this element draws as 'noise_2''\n"
+               "S010 warning 3:19 Duplicate _id: \"soft\": another element, compiled before this one, keeps it\n");
+    checkNames("the first element in step order keeps a duplicate _id:",
+               u"search synth, filter, mixer\nnoise(_id: \"a\").blendMode(blendTex: noise(_id: \"a\").blur(_id: \"b\"))"
+               u".blur(_id: \"b\").write(o0)\nrender(o0)\n",
+               "noise_1/a noise_2/noise_2! blur_1/b blendMode_1/blendMode_1 blur_2/blur_2!",
+               "S010 warning 2:48 Duplicate _id: \"a\": another element, compiled before this one, keeps it\n"
+               "S010 warning 2:79 Duplicate _id: \"b\": another element, compiled before this one, keeps it\n");
+    checkNames("a let's elements are counted at the let and carry no names where it is used",
+               u"search synth, filter, mixer\nlet base = noise(seed: 4)\nlet chained = noise().blur()\n"
+               u"base().write(o0)\nnoise().write(o1)\nsolid().blendMode(blendTex: chained).write(o2)\n"
+               u"solid().blendMode(blendTex: noise()).write(o3)\nrender(o0)\n",
+               "- noise_3/noise_3 solid_1/solid_1 - - blendMode_1/blendMode_1 solid_2/solid_2 noise_4/noise_4 "
+               "blendMode_2/blendMode_2",
+               "S006 error 3:15 Starter chain missing write() call: 'noise'\n");
+    checkNames("an _id: in a let value names one element only",
+               u"search synth\nlet base = noise(_id: \"hero\")\nbase().write(o0)\nbase().write(o1)\n"
+               u"base(_id: \"other\").write(o2)\nrender(o0)\n",
+               "- - -",
+               "S011 error 2:23 _id: \"hero\" is in a 'let' value used more than once, so its uses would share one id\n");
+    checkNames("an occurrence name in a let moves aside for an _id: in that let",
+               u"search synth, filter, mixer\nlet pair = noise(_id: \"blur_1\").blur()\n"
+               u"solid().blendMode(blendTex: pair).write(o0)\nrender(o0)\n",
+               "solid_1/solid_1 - - blendMode_1/blendMode_1",
+               "S014 warning 2:33 'blur_1' is another element's _id: in this let, so this element draws as 'blur_1''\n"
+               "S006 error 2:12 Starter chain missing write() call: 'noise'\n");
+    checkNames("a migrated element and its split steps share the names of the effect they came from",
+               u"search synth, filter\nshape(_drawOp: \"classicNoisedeck.shapes\")"
+               u".palette(_drawOp: \"classicNoisedeck.shapes\").palette().write(o0)\n"
+               u"shape().palette(_drawOp: \"classicNoisedeck.shapes\").write(o1)\nrender(o0)\n",
+               "shapes_1/shapes_1 shapes_1/shapes_1 palette_1/palette_1 shape_1/shape_1 shapes_2/shapes_2");
+    checkNames("a _drawOp: that is not a recorded origin is refused",
+               u"search synth\nnoise(_drawOp: \"synth.solid\").write(o0)\nnoise(_drawOp: 4).write(o1)\nrender(o0)\n",
+               "noise_1/noise_1 noise_2/noise_2",
+               "S001 error 2:16 _drawOp 'synth.solid' is not a recorded migration origin for 'synth.noise'\n"
+               "S001 error 3:16 _drawOp must be a literal string naming a migrated effect op: '4'\n");
+    checkNames("occurrences count through a subchain and through both branches of an if",
+               u"search synth, filter\nnoise().subchain(name: \"a\") { .blur() }.blur().write(o0)\n"
+               u"if (1) { noise().write(o1) } else { noise().blur().write(o1) }\nnoise().write(o2)\nrender(o0)\n",
+               "noise_1/noise_1 blur_1/blur_1 blur_2/blur_2 noise_2/noise_2 noise_3/noise_3 blur_3/blur_3 "
+               "noise_4/noise_4");
+    checkNames("an invalid _id: is refused and the element keeps its occurrence name",
+               u"search synth\nnoise(_id: \"9x\").write(o0)\nnoise(_id: 4).write(o1)\nrender(o0)\n",
+               "noise_1/noise_1 noise_2/noise_2",
+               "S001 error 2:12 _id: takes a string literal of letters, digits and '_' that starts with a letter\n"
+               "S001 error 3:12 _id: takes a string literal of letters, digits and '_' that starts with a letter\n");
+    {
+        using namespace libnoisemaker;
+        const JsObject out = validateSrc(
+            JsText(u"search filter\nlet n = from(synth, noise(seed: 3))\nn().write(o0)\nrender(o0)\n"));
+        check(step(out, 0, 0).value(JsText(u"namespace")).toObject().value(JsText(u"resolved")).toString()
+                  == JsText(u"synth"),
+              "a let keeps the namespace its call was written with");
+    }
+
     // ==================================================================
     // numeric arg resolution: clamp + S002, and pass-through when in range
     // ==================================================================
@@ -136,8 +279,8 @@ int main() {
     // ==================================================================
     // dedicated "member" type (filter.channel, filter.palette,
     // filter3d.palette3d, synth.osc2d ONLY) -- resolves against a STD
-    // enum via an explicit `enum` field; SILENTLY falls back on failure,
-    // no diagnostic at all (verified against the oracle).
+    // enum via an explicit `enum` field; falls back on failure, and
+    // reports a name nothing declares (verified against the oracle).
     // ==================================================================
     {
         const libnoisemaker::JsObject out = validateSrc(
@@ -148,9 +291,9 @@ int main() {
         const libnoisemaker::JsObject bad = validateSrc(
             libnoisemaker::JsText(u"search filter, synth\nnoise().channel(channel: bogus).write(o0)\nrender(o0)\n"));
         check(args(bad, 0, 1).value(libnoisemaker::JsText(u"channel")).toDouble() == 0.0,
-              "channel: bogus (unresolvable) SILENTLY falls back to default 'channel.r' == 0");
-        check(diags(bad).isEmpty(),
-              "member-type dispatch pushes NO diagnostic on failure (unlike the numeric-with-enum path above)");
+              "channel: bogus (unresolvable) falls back to default 'channel.r' == 0");
+        check(diags(bad).size() == 1 && anyDiagCode(bad, libnoisemaker::JsText(u"S003")),
+              "channel: bogus reports S003 for the name");
     }
 
     // ==================================================================
@@ -187,12 +330,12 @@ int main() {
     // ==================================================================
     {
         const libnoisemaker::JsObject out = validateSrc(
-            libnoisemaker::JsText(u"search classicNoisedeck\nnoise(paletteOffset: vec3(0.1,0.2,0.3)).write(o0)\nrender(o0)\n"));
+            libnoisemaker::JsText(u"search classicNoisedeck\nfractal(paletteOffset: vec3(0.1,0.2,0.3)).write(o0)\nrender(o0)\n"));
         const libnoisemaker::JsArray po = args(out, 0, 0).value(libnoisemaker::JsText(u"paletteOffset")).toArray();
         check(po.size() == 3 && po.at(0).toDouble() == 0.1 && po.at(1).toDouble() == 0.2 && po.at(2).toDouble() == 0.3,
               "vec3(0.1,0.2,0.3) resolves to [0.1,0.2,0.3]");
 
-        const libnoisemaker::JsObject dflt = validateSrc(libnoisemaker::JsText(u"search classicNoisedeck\nnoise().write(o0)\nrender(o0)\n"));
+        const libnoisemaker::JsObject dflt = validateSrc(libnoisemaker::JsText(u"search classicNoisedeck\nfractal().write(o0)\nrender(o0)\n"));
         const libnoisemaker::JsArray poDflt = args(dflt, 0, 0).value(libnoisemaker::JsText(u"paletteOffset")).toArray();
         check(poDflt.size() == 3 && poDflt.at(0).toDouble() == 0.5 && poDflt.at(1).toDouble() == 0.5 && poDflt.at(2).toDouble() == 0.5,
               "paletteOffset defaults to [0.5,0.5,0.5] when omitted");
@@ -201,8 +344,8 @@ int main() {
     // ==================================================================
     // "numeric catch-all" for types outside the 8 explicitly dispatched
     // ones (vec2/mat3/palette/...): an array default passes through
-    // verbatim; a bare Number override clamps as a SCALAR even though the
-    // default is an array (verified against the oracle: synth.media).
+    // verbatim; a bare Number override is no vector, so the default stands
+    // with S002 (verified against the oracle: synth.media).
     // ==================================================================
     {
         const libnoisemaker::JsObject dflt = validateSrc(libnoisemaker::JsText(u"search synth\nmedia().write(o0)\nrender(o0)\n"));
@@ -211,8 +354,9 @@ int main() {
               "vec2-typed imageSize keeps its [1024,1024] array default verbatim (falls through to the numeric resolver)");
 
         const libnoisemaker::JsObject scalar = validateSrc(libnoisemaker::JsText(u"search synth\nmedia(imageSize: 5).write(o0)\nrender(o0)\n"));
-        check(args(scalar, 0, 0).value(libnoisemaker::JsText(u"imageSize")).toDouble() == 5.0,
-              "a bare Number override on a vec2-typed param clamps as a SCALAR, not an array");
+        const libnoisemaker::JsArray scalarSize = args(scalar, 0, 0).value(libnoisemaker::JsText(u"imageSize")).toArray();
+        check(scalarSize.size() == 2 && scalarSize.at(0).toDouble() == 1024.0 && anyDiagCode(scalar, libnoisemaker::JsText(u"S002")),
+              "a bare Number override on a vec2-typed param is refused with S002 and the default stands");
     }
 
     // ==================================================================
@@ -253,7 +397,8 @@ int main() {
         const libnoisemaker::JsObject viaRead = validateSrc(libnoisemaker::JsText(
             "search mixer, synth\nnoise().blendMode(tex: read(o0), mode: hardLight, mix: 0.5).write(o1)\nrender(o1)\n"));
         check(step(viaRead, 0, 1).value(libnoisemaker::JsText(u"op")).toString() == libnoisemaker::JsText(u"mixer.blendMode"), "blendMode step present");
-        const libnoisemaker::JsObject texArg = args(viaRead, 0, 1).value(libnoisemaker::JsText(u"tex")).toObject();
+        check(diags(viaRead).size() == 1 && anyDiagCode(viaRead, libnoisemaker::JsText(u"S007")), "the old name tex: reports S007");
+        const libnoisemaker::JsObject texArg = args(viaRead, 0, 1).value(libnoisemaker::JsText(u"blendTex")).toObject();
         check(texArg.value(libnoisemaker::JsText(u"kind")).toString() == libnoisemaker::JsText(u"output") && texArg.value(libnoisemaker::JsText(u"name")).toString() == libnoisemaker::JsText(u"o0"),
               "tex: read(o0) resolves to {kind:output,name:o0} (no extra chain step)");
 
@@ -270,7 +415,7 @@ int main() {
               "the inline noise(seed:2) becomes its OWN temp step, allocated before blendMode's");
         const libnoisemaker::JsObject blendStep = chain.at(2).toObject();
         check(blendStep.value(libnoisemaker::JsText(u"op")).toString() == libnoisemaker::JsText(u"mixer.blendMode"), "blendMode is temp index 2");
-        const libnoisemaker::JsObject texObj = blendStep.value(libnoisemaker::JsText(u"args")).toObject().value(libnoisemaker::JsText(u"tex")).toObject();
+        const libnoisemaker::JsObject texObj = blendStep.value(libnoisemaker::JsText(u"args")).toObject().value(libnoisemaker::JsText(u"blendTex")).toObject();
         check(texObj.value(libnoisemaker::JsText(u"kind")).toString() == libnoisemaker::JsText(u"temp") && texObj.value(libnoisemaker::JsText(u"index")).toInt(-1) == 1,
               "tex: noise(seed:2) resolves to {kind:temp,index:1} (points at the inline chain's own step)");
     }
@@ -280,13 +425,25 @@ int main() {
     // namespace (in program order) that registers it
     // ==================================================================
     {
-        const libnoisemaker::JsObject first = validateSrc(libnoisemaker::JsText(u"search classicNoisedeck, synth\nnoise().write(o0)\nrender(o0)\n"));
-        check(step(first, 0, 0).value(libnoisemaker::JsText(u"op")).toString() == libnoisemaker::JsText(u"classicNoisedeck.noise"),
-              "search classicNoisedeck, synth -> bare noise() resolves to classicNoisedeck.noise (first match)");
-
-        const libnoisemaker::JsObject second = validateSrc(libnoisemaker::JsText(u"search synth, classicNoisedeck\nnoise().write(o0)\nrender(o0)\n"));
-        check(step(second, 0, 0).value(libnoisemaker::JsText(u"op")).toString() == libnoisemaker::JsText(u"synth.noise"),
-              "search synth, classicNoisedeck -> bare noise() resolves to synth.noise (order flipped, resolution follows)");
+        // No two effects of the catalog share a name, so the test brings its own.
+        libnoisemaker::EffectRegistry twoNamespaces;
+        libnoisemaker::JsObject definitions;
+        for (const char* ns : {"synth", "render"}) {
+            definitions.insert(libnoisemaker::JsText::fromUtf8(std::string(ns) + "/twice"),
+                               libnoisemaker::JsValue(libnoisemaker::json::parse(
+                                   std::string(R"({"name":"twice","func":"twice","namespace":")") + ns
+                                   + R"(","globals":{},"passes":[{"program":"p","inputs":{},"outputs":{"fragColor":"outputTex"}}]})")));
+        }
+        twoNamespaces.loadDefinitions(definitions.raw());
+        auto opFor = [&](const char16_t* search) {
+            const libnoisemaker::JsObject ast(libnoisemaker::parse(libnoisemaker::lexTokens(
+                libnoisemaker::JsText(u"search ") + search + u"\ntwice().write(o0)\nrender(o0)\n")));
+            return step(libnoisemaker::validate(ast, twoNamespaces), 0, 0).value(libnoisemaker::JsText(u"op")).toString();
+        };
+        check(opFor(u"render, synth") == libnoisemaker::JsText(u"render.twice"),
+              "search render, synth -> bare twice() resolves to render.twice (first match)");
+        check(opFor(u"synth, render") == libnoisemaker::JsText(u"synth.twice"),
+              "search synth, render -> bare twice() resolves to synth.twice (order flipped, resolution follows)");
     }
 
     // ==================================================================
@@ -309,8 +466,7 @@ int main() {
     }
 
     // ==================================================================
-    // diagnostic shape: location is {line, column}; nodeId is
-    // present (possibly null) ONLY for a Subchain-triggered diagnostic
+    // Diagnostic location and nodeId for Subchain and Write.
     // ==================================================================
     {
         const libnoisemaker::JsObject out = validateSrc(
@@ -332,7 +488,8 @@ int main() {
             if (d.value(libnoisemaker::JsText(u"code")).toString() == libnoisemaker::JsText(u"S005")
                 && d.value(libnoisemaker::JsText(u"identifier")).toString() == libnoisemaker::JsText(u"[Write]")) {
                 foundWriteDiag = true;
-                check(!d.contains(libnoisemaker::JsText(u"nodeId")), "Write-triggered diagnostic has NO nodeId key at all (Write nodes have no 'id' field)");
+                check(d.contains("nodeId") && d.value("nodeId").isUndefined(),
+                      "Write-triggered diagnostic has an undefined nodeId");
                 check(d.value(libnoisemaker::JsText(u"location")).toObject().value(libnoisemaker::JsText(u"line")).toInt() == 2
                           && d.value(libnoisemaker::JsText(u"location")).toObject().value(libnoisemaker::JsText(u"column")).toInt() == 30,
                       "Write location preserves line 2, column 30 (preserving source column from loc)");
@@ -694,8 +851,9 @@ int main() {
             }
             const auto zone = validateSrc(libnoisemaker::JsText(u"search synth\nnoise(scaleX: midi(zone: midiZone.upper, members: 3, mode: midiMode.pressure)).write(o0)\nrender(o0)\n"));
             const auto midi = args(zone, 0, 0).value("scaleX").toObject();
-            check(diags(zone).isEmpty() && midi.value("zone").toInt() == 1 && !midi.contains("channel"),
-                  "MPE zone compiles without an implicit channel");
+            check(diags(zone).isEmpty() && midi.value("zone").toInt() == 1
+                      && midi.contains("channel") && midi.value("channel").isUndefined(),
+                  "MPE zone has an undefined channel");
             for (const libnoisemaker::JsText& expression : {libnoisemaker::JsText(u"midi(17, midiMode.cc)"), libnoisemaker::JsText(u"midi(1, midiMode.cc14, cc: 32)"), libnoisemaker::JsText(u"midi(1, midiMode.nrpn)"), libnoisemaker::JsText(u"midi(zone: midiZone.lower, members: 0)")}) {
                 const auto invalid = validateSrc(libnoisemaker::JsText(u"search synth\nnoise(scaleX: %1).write(o0)\nrender(o0)\n").arg(expression));
                 check(!diags(invalid).isEmpty() && args(invalid, 0, 0).value("scaleX").toObject().value("_invalid").toBool(),
@@ -796,8 +954,9 @@ int main() {
 
         const libnoisemaker::JsObject clampOut = validateSrc(
             libnoisemaker::JsText(u"search synth\nnoise(scaleX: ") + big + libnoisemaker::JsText(u").write(o0)\nrender(o0)\n"));
-        check(args(clampOut, 0, 0).value(libnoisemaker::JsText(u"scaleX")).toDouble() == 100.0,
-              "overflowing literal clamps float scaleX to max 100");
+        check(args(clampOut, 0, 0).value(libnoisemaker::JsText(u"scaleX")).toDouble() == 75.0
+                  && anyDiagCode(clampOut, libnoisemaker::JsText(u"S002")),
+              "overflowing literal on float scaleX emits S002 and falls back to default");
 
         const libnoisemaker::JsObject intOverflowOut = validateSrc(
             libnoisemaker::JsText(u"search synth\nnoise(speed: ") + big + libnoisemaker::JsText(u").write(o0)\nrender(o0)\n"));
@@ -812,8 +971,9 @@ int main() {
 
         const libnoisemaker::JsObject mulOut = validateSrc(
             libnoisemaker::JsText(u"search synth\nnoise(scaleX: ") + big + libnoisemaker::JsText(u" * 0).write(o0)\nrender(o0)\n"));
-        check(std::isnan(args(mulOut, 0, 0).value(libnoisemaker::JsText(u"scaleX")).toDouble()),
-              "overflowing literal * 0 produces NaN on float param");
+        check(args(mulOut, 0, 0).value(libnoisemaker::JsText(u"scaleX")).toDouble() == 75.0
+                  && anyDiagCode(mulOut, libnoisemaker::JsText(u"S002")),
+              "overflowing literal * 0 is NaN on a float param: S002 and the default");
 
         const libnoisemaker::JsObject boolOut = validateSrc(
             libnoisemaker::JsText(u"search synth\nnoise(wrap: ") + big + libnoisemaker::JsText(u").write(o0)\nrender(o0)\n"));
@@ -829,10 +989,10 @@ int main() {
         const libnoisemaker::JsObject audioOut = validateSrc(
             libnoisemaker::JsText(u"search synth\nnoise(speed: audio(band: ") + big + libnoisemaker::JsText(u")).write(o0)\nrender(o0)\n"));
         const libnoisemaker::JsObject audioObj = args(audioOut, 0, 0).value(libnoisemaker::JsText(u"speed")).toObject();
-        check(!audioObj.contains(libnoisemaker::JsText(u"band"))
+        check(audioObj.contains("band") && audioObj.value("band").isUndefined()
                   && audioObj.value(libnoisemaker::JsText(u"_invalid")).toBool(false)
                   && anyDiagCode(audioOut, libnoisemaker::JsText(u"S002")),
-              "audio(band: overflowing literal) emits S002 and omits band instead of accepting 0");
+              "audio(band: overflowing literal) emits S002 and leaves the band undefined");
     }
 
     // Let-bound non-finite numbers become null after JSON clone and satisfy `node.value !== 0` (true) on booleans
@@ -840,8 +1000,8 @@ int main() {
         for (const char* expr : {"0 / 0", "1 / 0", "-1 / 0"}) {
             const libnoisemaker::JsText exprText = libnoisemaker::JsText::fromUtf8(expr);
             const libnoisemaker::JsObject starterOut = validateSrc(
-                libnoisemaker::JsText(u"search classicNoisedeck\nlet b = ") + exprText
-                + libnoisemaker::JsText(u"\ncaustic(wrap: b).write(o0)\nrender(o0)\n"));
+                libnoisemaker::JsText(u"search synth\nlet b = ") + exprText
+                + libnoisemaker::JsText(u"\nnoise(wrap: b).write(o0)\nrender(o0)\n"));
             check(args(starterOut, 0, 0).value(libnoisemaker::JsText(u"wrap")).toBool(false) == true,
                   "let-bound non-finite number evaluates to true on starter boolean param");
 
@@ -852,7 +1012,7 @@ int main() {
                   "let-bound non-finite number evaluates to true on filter boolean param");
         }
         const libnoisemaker::JsObject zeroStarter = validateSrc(
-            libnoisemaker::JsText(u"search classicNoisedeck\nlet b = 0\ncaustic(wrap: b).write(o0)\nrender(o0)\n"));
+            libnoisemaker::JsText(u"search synth\nlet b = 0\nnoise(wrap: b).write(o0)\nrender(o0)\n"));
         check(args(zeroStarter, 0, 0).value(libnoisemaker::JsText(u"wrap")).toBool(true) == false,
               "let-bound 0 evaluates to false on starter boolean param");
         const libnoisemaker::JsObject negZeroFilter = validateSrc(

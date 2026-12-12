@@ -27,7 +27,7 @@ void u32(Bytes& b, std::uint32_t v) {
 
 // A font with .notdef (empty) and a square from (100, 0) to (600, 500),
 // advance 700, mapped from U+0041; OS/2 typo ascender 800, descender -200.
-Bytes squareFont() {
+Bytes squareFont(bool rounded = false) {
     std::vector<std::pair<std::string, Bytes>> tables;
     Bytes head(54, 0);
     head[18] = 0x03, head[19] = 0xE8; // unitsPerEm 1000
@@ -49,7 +49,8 @@ Bytes squareFont() {
     u16(glyf, 100), u16(glyf, 0), u16(glyf, 600), u16(glyf, 500);
     u16(glyf, 3);                                       // end point
     u16(glyf, 0);                                       // no instructions
-    for (int i = 0; i < 4; ++i) glyf.push_back(0x01);   // on curve, 16-bit deltas
+    // An off-curve top left corner makes the left and top edges a quadratic.
+    for (int i = 0; i < 4; ++i) glyf.push_back(rounded && i == 1 ? 0x00 : 0x01);
     for (const int x : {100, 0, 500, 0}) u16(glyf, unsigned(std::uint16_t(std::int16_t(x))));
     for (const int y : {0, 500, 0, -500}) u16(glyf, unsigned(std::uint16_t(std::int16_t(y))));
     if (glyf.size() % 2) glyf.push_back(0);
@@ -150,6 +151,19 @@ int main() {
     for (int y = 0; y < 64; ++y)
         for (int x = 0; x < 64; ++x) total += at(x, y, 3);
     NM_CHECK(total > 255L * 254 && total < 255L * 258); // 16 x 16 px
+
+    // The same quadratic needs finer subdivision as the glyph grows. Check
+    // edge coverage at sample centres between the curve and its chords.
+    auto rounded = libnoisemaker::TrueTypeFont::parse(squareFont(true));
+    const auto edge = [&](double size, int x, int y) {
+        auto glyph = params;
+        glyph.size = size;
+        const auto image = libnoisemaker::drawTextCanvas(rounded, 64, glyph);
+        return image[(std::size_t(y) * 64 + std::size_t(x)) * 4 + 3];
+    };
+    NM_CHECK(edge(4.0 / 64, 31, 31) == 102);
+    NM_CHECK(edge(16.0 / 64, 30, 30) == 101);
+    NM_CHECK(edge(32.0 / 64, 34, 26) == 91);
 
     // A family this port does not draw leaves the canvas clear.
     params.font = u"serif";

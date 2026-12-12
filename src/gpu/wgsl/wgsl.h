@@ -70,12 +70,7 @@ using OrderedMap = std::vector<std::pair<K, V>>;
 
 JsString stripComments(const JsString& source);
 EntryPoints detectEntryPoints(const JsString& source);
-// The names /@compute[^f]*fn\s+(\w+)/g finds, in order (compileComputeProgram).
 std::vector<JsString> computeEntryPoints(const JsString& source);
-// /@compute\s/, /@fragment\s/ and /@vertex\s/ (compileProgram, compileRenderProgram).
-bool hasComputeEntry(const JsString& source);
-bool hasFragmentEntry(const JsString& source);
-bool hasVertexEntry(const JsString& source);
 size_t countFragmentOutputs(const JsString& source, const JsString& entryPoint);
 std::vector<Binding> parseShaderBindings(const JsString& source);
 // entry point -> binding indices it reaches, both in insertion order.

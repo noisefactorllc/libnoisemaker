@@ -1,6 +1,8 @@
 #include "core/edit/transform.h"
 #include "core/edit/jsv.h"
+#include "core/js/js_unicode.h"
 #include "core/value/js_number.h"
+#include "core/value/json.h"
 
 #include <algorithm>
 #include <cmath>
@@ -21,8 +23,25 @@ Value builtin_replacement_error(const Value& op) {
     return failure(u"Cannot replace builtin '" + op.as_string() + u"': it is a structural chain node, not an effect.");
 }
 Value or_value(const Value& value, const Value& fallback) { return jsv::truthy(value) ? value : fallback; }
-Value default_object(const Value& value) { return value.is_undefined() ? Value(Object{}) : value; }
+Value object_or_empty(const Value& value) { return jsv::is_object_like(value) ? value : Value(Object{}); }
 JsString string(const Value& value) { return jsv::to_string(value); }
+// String(value) for a message, whatever the value.
+JsString format_value(const Value& value) {
+    try {
+        return string(value);
+    } catch (const JsError&) {
+        return utf8_to_js(json::stringify(value));
+    }
+}
+// The value's own member, or none.
+std::optional<Value> own(const Value& value, const JsString& key) {
+    if (value.is_object()) {
+        const Value* found = value.as_object().find(key);
+        return found ? std::optional<Value>(*found) : std::nullopt;
+    }
+    for (const auto& [name, item] : jsv::entries(value)) if (name == key) return item;
+    return std::nullopt;
+}
 JsString type_of(const Value& value) {
     switch (value.kind()) {
     case Value::Kind::Undefined: return u"undefined";
@@ -62,55 +81,66 @@ Value ops(const EffectRegistry& registry) { return prop(registry_summary(registr
 Value aliases(const EffectRegistry& registry, const Value& name) {
     return registry.paramAliasesValue(JsText(jsv::to_property_key(name)));
 }
-Value op_spec(const EffectRegistry& registry, const Value& name) { return jsv::member(ops(registry), jsv::to_property_key(name)); }
+Value op_spec(const EffectRegistry& registry, const JsString& name) {
+    return own(ops(registry), name).value_or(Value());
+}
 Value effect_instance(const EffectRegistry& registry, const Value& name) {
     return name.is_string() && registry.hasEffect(JsText(name.as_string()))
         ? registry.getEffectValue(name.as_string()) : Value::null();
 }
 Value search_order(const Value& options, const Value& compiled) {
-    return or_value(jsv::get(options, u"searchOrder"), or_value(jsv::get(compiled, u"searchNamespaces"), Value(Array{})));
+    for (const Value& order : {prop(options, u"searchOrder"), prop(compiled, u"searchNamespaces")})
+        if (order.is_array()) return order;
+    return Value(Array{});
+}
+// `shaders 1`, `shaders 1.x` and `shaders 1.x.y`, where starter effects are
+// restricted to starter positions.
+bool legacy_program(const Value& compiled) {
+    const Value shaders = prop(compiled, u"shaders");
+    if (shaders.is_number()) return shaders.as_number() == 1;
+    if (!shaders.is_string() || shaders.as_string().empty() || shaders.as_string()[0] != u'1') return false;
+    const JsString& text = shaders.as_string();
+    size_t at = 1;
+    for (int part = 0; part < 2 && at < text.size(); ++part) {
+        if (text[at] != u'.') return false;
+        const size_t start = ++at;
+        while (at < text.size() && text[at] >= u'0' && text[at] <= u'9') ++at;
+        if (at == start || (text[start] == u'0' && at > start + 1)) return false;
+    }
+    return at == text.size();
 }
 bool starter(const EffectRegistry& registry, const Value& name) {
     return name.is_string() && registry.isStarterOp(JsText(name.as_string()));
 }
 bool check_starter(const EffectRegistry& registry, const Value& name, const Value& order) {
+    if (!name.is_string() || name.as_string().empty()) return false;
     if (starter(registry, name)) return true;
-    if (!name.is_string()) {
-        if (name.is_null() || name.is_undefined()) throw jsv::cannot_read(name, u"includes");
-        throw jsv::not_a_function(u"effectName.includes");
-    }
-    if (name.as_string().find(u'.') != JsString::npos || !(jsv::to_number(jsv::member(order, u"length")) > 0)) return false;
-    for (const auto& ns : jsv::iterate(order, u"searchOrder"))
-        if (starter(registry, Value(string(ns) + u"." + name.as_string()))) return true;
+    if (name.as_string().find(u'.') != JsString::npos) return false;
+    for (const auto& ns : order.as_array())
+        if (ns.is_string() && starter(registry, Value(ns.as_string() + u"." + name.as_string()))) return true;
     return false;
 }
-Value effect_spec(const EffectRegistry& registry, const Value& name, const Value& order) {
+Value effect_spec(const EffectRegistry& registry, const JsString& name, const Value& order) {
     Value direct = op_spec(registry, name);
-    if (jsv::truthy(direct)) return direct;
-    if (!name.is_string()) {
-        if (name.is_null() || name.is_undefined()) throw jsv::cannot_read(name, u"includes");
-        throw jsv::not_a_function(u"effectName.includes");
-    }
-    if (name.as_string().find(u'.') == JsString::npos && jsv::to_number(jsv::member(order, u"length")) > 0)
-        for (const auto& ns : jsv::iterate(order, u"searchOrder")) {
-            Value spec = op_spec(registry, Value(string(ns) + u"." + name.as_string()));
-            if (jsv::truthy(spec)) return spec;
+    if (!direct.is_undefined()) return direct;
+    if (name.find(u'.') == JsString::npos)
+        for (const auto& ns : order.as_array()) {
+            if (!ns.is_string()) continue;
+            Value spec = op_spec(registry, ns.as_string() + u"." + name);
+            if (!spec.is_undefined()) return spec;
         }
     return Value::null();
 }
 struct Location { size_t plan, chain; Value step; };
 std::optional<Location> locate(const Value& compiled, const Value& step_index) {
-    Value plans = prop(compiled, u"plans");
-    if (!jsv::truthy(plans)) return {};
-    double n = jsv::to_number(jsv::member(plans, u"length"));
-    for (size_t pi = 0; static_cast<double>(pi) < n; ++pi) {
-        Value plan = jsv::member(plans, utf8_to_js(std::to_string(pi)));
-        Value chain = prop(plan, u"chain");
-        if (!jsv::truthy(chain)) continue;
-        double m = jsv::to_number(jsv::member(chain, u"length"));
-        for (size_t ci = 0; static_cast<double>(ci) < m; ++ci) {
-            Value step = jsv::member(chain, utf8_to_js(std::to_string(ci)));
-            if (!jsv::truthy(jsv::get(step, u"builtin")) && jsv::strict_equals(jsv::get(step, u"temp"), step_index))
+    const Value plans = prop(compiled, u"plans");
+    for (size_t pi = 0; pi < plans.as_array().size(); ++pi) {
+        const Value chain = prop(plans.as_array()[pi], u"chain");
+        if (!chain.is_array()) continue;
+        for (size_t ci = 0; ci < chain.as_array().size(); ++ci) {
+            const Value& step = chain.as_array()[ci];
+            if (!jsv::is_object_like(step)) continue;
+            if (!jsv::truthy(prop(step, u"builtin")) && jsv::strict_equals(prop(step, u"temp"), step_index))
                 return Location{pi, ci, step};
         }
     }
@@ -125,16 +155,32 @@ bool in_set(const Array& values, const Value& target) {
     return std::any_of(values.begin(), values.end(), [&](const Value& item) { return jsv::same_value_zero(item, target); });
 }
 void add_set(Array& values, Value value) { if (!in_set(values, value)) values.push_back(std::move(value)); }
+bool finite_numbers(const Value& value, size_t least, size_t most) {
+    return value.is_array() && value.as_array().size() >= least && value.as_array().size() <= most &&
+        std::all_of(value.as_array().begin(), value.as_array().end(), jsv::is_finite_number);
+}
+bool hex_color(const Value& value) {
+    if (!value.is_string()) return false;
+    const JsString& text = value.as_string();
+    if (text.size() != 4 && text.size() != 5 && text.size() != 7 && text.size() != 9) return false;
+    return text[0] == u'#' && std::all_of(text.begin() + 1, text.end(), [](char16_t c) {
+        return (c >= u'0' && c <= u'9') || (c >= u'a' && c <= u'f') || (c >= u'A' && c <= u'F');
+    });
+}
 bool type_matches(const Value& value, const Value& declared) {
     if (value.is_null() || value.is_undefined() || !declared.is_string()) return true;
     const JsString& t = declared.as_string();
-    if (t == u"float" || t == u"int" || t == u"number") return value.is_number();
-    if (t == u"color") return value.is_string() && !value.as_string().empty() && value.as_string()[0] == u'#';
+    if (t == u"float" || t == u"number") return jsv::is_finite_number(value);
+    if (t == u"int") return jsv::is_finite_number(value) && std::trunc(value.as_number()) == value.as_number();
+    if (t == u"vec2") return finite_numbers(value, 2, 2);
+    if (t == u"vec3") return finite_numbers(value, 3, 3);
+    if (t == u"vec4") return finite_numbers(value, 4, 4);
+    if (t == u"color") return hex_color(value) || finite_numbers(value, 3, 4);
     if (t == u"bool" || t == u"boolean") return value.is_bool();
     if (t == u"surface" || t == u"tex") return value.is_string();
     return true;
 }
-Value canonical(const Value& map, const JsString& key) { return or_value(jsv::member(map, key), Value(key)); }
+Value canonical(const Value& map, const JsString& key) { return own(map, key).value_or(Value(key)); }
 Value topology(const Value& instance) {
     if (!jsv::truthy(instance)) return {};
     Array textures, inputs;
@@ -164,15 +210,14 @@ Value passes_and_outputs(const Value& instance) {
 }
 Value backend_support(const Value& instance, const Value& name, const Value& manifest) {
     if (!jsv::truthy(manifest) || !jsv::truthy(instance) || !jsv::truthy(prop(instance, u"passes"))) return {};
-    if (!name.is_string()) throw jsv::not_a_function(u"resolvedName.split");
-    auto dot = name.as_string().find(u'.');
-    Value ns = or_value(prop(instance, u"namespace"), Value(name.as_string().substr(0, dot)));
-    auto last_dot = name.as_string().rfind(u'.');
-    Value last(name.as_string().substr(last_dot == JsString::npos ? 0 : last_dot + 1));
+    const JsString resolved = name.is_string() ? name.as_string() : JsString();
+    Value ns = or_value(prop(instance, u"namespace"), Value(resolved.substr(0, resolved.find(u'.'))));
+    auto last_dot = resolved.rfind(u'.');
+    Value last(resolved.substr(last_dot == JsString::npos ? 0 : last_dot + 1));
     Value entry = Value::null();
     for (const Value& candidate : {prop(instance, u"name"), prop(instance, u"func"), last}) {
         if (!jsv::truthy(candidate)) continue;
-        Value found = jsv::member(manifest, string(ns) + u"/" + string(candidate));
+        Value found = own(manifest, string(ns) + u"/" + string(candidate)).value_or(Value());
         if (jsv::truthy(found)) { entry = found; break; }
     }
     if (!jsv::truthy(entry)) return object({{u"webgl2", false}, {u"webgpu", false}});
@@ -184,7 +229,7 @@ Value backend_support(const Value& instance, const Value& name, const Value& man
         if (!jsv::truthy(table)) return Value(false);
         if (programs.empty()) return {};
         size_t hits = 0;
-        for (const auto& p : programs) if (jsv::in_operator(p, table)) ++hits;
+        for (const auto& p : programs) if (own(table, jsv::to_property_key(p))) ++hits;
         if (!hits) return Value(false);
         return hits == programs.size() ? Value(true) : Value(u"partial");
     };
@@ -196,28 +241,29 @@ double js_round(double n) {
 }
 }
 
-Value list_steps(const Value& compiled, const Value& options_source, const EffectRegistry& registry) {
-    Value options = default_object(options_source), plans = prop(compiled, u"plans");
-    if (!jsv::truthy(plans)) return Value(Array{});
-    Value order = search_order(options, compiled);
+Value list_steps(const Value& compiled, const Value& options, const EffectRegistry& registry) {
+    const Value plans = prop(compiled, u"plans");
+    if (!plans.is_array()) return Value(Array{});
+    const Value order = search_order(object_or_empty(options), compiled);
+    const bool inline_starters = !legacy_program(compiled);
     Array result;
-    double n = jsv::to_number(jsv::member(plans, u"length"));
-    for (size_t pi = 0; static_cast<double>(pi) < n; ++pi) {
-        Value chain = prop(jsv::member(plans, utf8_to_js(std::to_string(pi))), u"chain");
-        if (!jsv::truthy(chain)) continue;
-        double m = jsv::to_number(jsv::member(chain, u"length"));
-        for (size_t ci = 0; static_cast<double>(ci) < m; ++ci) {
-            Value step = jsv::member(chain, utf8_to_js(std::to_string(ci)));
-            Value op = jsv::get(step, u"op");
+    for (size_t pi = 0; pi < plans.as_array().size(); ++pi) {
+        const Value chain = prop(plans.as_array()[pi], u"chain");
+        if (!chain.is_array()) continue;
+        for (size_t ci = 0; ci < chain.as_array().size(); ++ci) {
+            const Value& step = chain.as_array()[ci];
+            if (!jsv::is_object_like(step)) continue;
+            Value op = prop(step, u"op");
             bool builtin = is_builtin_op(op);
             bool is_starter = check_starter(registry, op, order);
             bool position = ci == 0 || (is_starter && (prop(step, u"from").is_null() || prop(step, u"from").is_undefined()));
-            result.push_back(object({{u"stepIndex", jsv::get(step, u"temp")}, {u"planIndex", static_cast<double>(pi)},
+            result.push_back(object({{u"stepIndex", prop(step, u"temp")}, {u"planIndex", static_cast<double>(pi)},
                                      {u"chainIndex", static_cast<double>(ci)}, {u"effectName", op},
                                      {u"kind", builtin ? u"builtin" : u"effect"},
                                      {u"isStarter", is_starter}, {u"isStarterPosition", position},
-                                     {u"canReplaceWithStarter", !builtin && position}, {u"canReplaceWithNonStarter", !builtin && !position},
-                                     {u"args", or_value(jsv::get(step, u"args"), Value(Object{}))}}));
+                                     {u"canReplaceWithStarter", !builtin && (position || inline_starters)},
+                                     {u"canReplaceWithNonStarter", !builtin && !position},
+                                     {u"args", or_value(prop(step, u"args"), Value(Object{}))}}));
         }
     }
     return Value(result);
@@ -225,7 +271,8 @@ Value list_steps(const Value& compiled, const Value& options_source, const Effec
 
 Value predict_replacement(const Value& resolved_name, const Value& spec, const Value& new_args,
                           const Value& old_instance, const Value& options_source, const EffectRegistry& registry) {
-    Value options = default_object(options_source);
+    const Value options = object_or_empty(options_source);
+    const JsString label = format_value(resolved_name);
     Value instance = effect_instance(registry, resolved_name);
     Value available;
     Array issues;
@@ -233,10 +280,10 @@ Value predict_replacement(const Value& resolved_name, const Value& spec, const V
     else if (!jsv::keys(prop(registry_summary(registry), u"effectKeys")).empty()) {
         available = Value(false);
         issues.push_back(object({{u"dimension", u"shader-availability"},
-                                 {u"message", u"No registered effect definition for '" + string(resolved_name) + u"'"}}));
+                                 {u"message", u"No registered effect definition for '" + label + u"'"}}));
     }
 
-    Value alias_map = aliases(registry, resolved_name);
+    Value alias_map = resolved_name.is_string() ? aliases(registry, resolved_name) : Value(Object{});
     Array accepted;
     for (const auto& def : jsv::iterate_anon(or_value(prop(spec, u"args"), Value(Array{})))) {
         Value name = prop(def, u"name");
@@ -247,7 +294,7 @@ Value predict_replacement(const Value& resolved_name, const Value& spec, const V
     for (const auto& key : jsv::keys(alias_map)) add_set(accepted, Value(key));
     for (const auto& value : jsv::values(alias_map)) add_set(accepted, value);
 
-    Value provided = or_value(new_args, Value(Object{}));
+    const Value provided = object_or_empty(new_args);
     Array provided_canonical, unknown;
     for (const auto& key : jsv::keys(provided)) {
         Value c = canonical(alias_map, key);
@@ -269,7 +316,7 @@ Value predict_replacement(const Value& resolved_name, const Value& spec, const V
     for (const auto& [name, def] : defs) if (prop(def, u"default").is_undefined() && !in_set(provided_canonical, name)) missing.push_back(name);
     if (!unknown.empty())
         issues.push_back(object({{u"dimension", u"arguments"},
-                                 {u"message", u"Unknown argument(s) for '" + string(resolved_name) + u"': " + jsv::join(unknown, u", ")}}));
+                                 {u"message", u"Unknown argument(s) for '" + label + u"': " + jsv::join(unknown, u", ")}}));
 
     Array types, ranges;
     for (const auto& [key, value] : jsv::entries(provided)) {
@@ -279,7 +326,7 @@ Value predict_replacement(const Value& resolved_name, const Value& spec, const V
         Value expected = jsv::get(def, u"type");
         if (!type_matches(value, expected))
             types.push_back(object({{u"arg", key}, {u"expected", expected}, {u"actual", type_of(value)}}));
-        if (value.is_number()) {
+        if (jsv::is_finite_number(value)) {
             Value min = prop(def, u"min"), max = prop(def, u"max");
             if (!min.is_undefined() && value.as_number() < jsv::to_number(min))
                 ranges.push_back(object({{u"arg", c}, {u"value", value}, {u"min", min}, {u"max", max}}));
@@ -287,7 +334,7 @@ Value predict_replacement(const Value& resolved_name, const Value& spec, const V
                 ranges.push_back(object({{u"arg", c}, {u"value", value}, {u"min", min}, {u"max", max}}));
         }
         Value choices = prop(def, u"choices");
-        if (jsv::truthy(choices) && value.is_number()) {
+        if (jsv::truthy(choices) && jsv::is_finite_number(value)) {
             Array allowed = jsv::values(choices);
             if (!in_set(allowed, value)) ranges.push_back(object({{u"arg", c}, {u"value", value}, {u"choices", allowed}}));
         }
@@ -296,8 +343,8 @@ Value predict_replacement(const Value& resolved_name, const Value& spec, const V
         JsString msg;
         for (const auto& item : types) {
             if (!msg.empty()) msg += u"; ";
-            msg += u"Argument '" + string(prop(item, u"arg")) + u"' for '" + string(resolved_name) + u"' expects " +
-                   string(prop(item, u"expected")) + u", got " + string(prop(item, u"actual"));
+            msg += u"Argument '" + string(prop(item, u"arg")) + u"' for '" + label + u"' expects " +
+                   format_value(prop(item, u"expected")) + u", got " + string(prop(item, u"actual"));
         }
         issues.push_back(object({{u"dimension", u"types"}, {u"message", msg}}));
     }
@@ -306,11 +353,12 @@ Value predict_replacement(const Value& resolved_name, const Value& spec, const V
         for (const auto& item : ranges) {
             if (!msg.empty()) msg += u"; ";
             Value choices = prop(item, u"choices");
-            if (jsv::truthy(choices))
-                msg += u"Argument '" + string(prop(item, u"arg")) + u"' for '" + string(resolved_name) + u"' value " +
+            if (jsv::truthy(choices)) {
+                for (Value& choice : choices.as_array()) choice = Value(format_value(choice));
+                msg += u"Argument '" + string(prop(item, u"arg")) + u"' for '" + label + u"' value " +
                        string(prop(item, u"value")) + u" is not one of " + jsv::join(choices.as_array(), u", ");
-            else
-                msg += u"Argument '" + string(prop(item, u"arg")) + u"' for '" + string(resolved_name) + u"' value " +
+            } else
+                msg += u"Argument '" + string(prop(item, u"arg")) + u"' for '" + label + u"' value " +
                        string(prop(item, u"value")) + u" outside range [" + string(prop(item, u"min")) + u", " +
                        string(prop(item, u"max")) + u"]";
         }
@@ -331,109 +379,130 @@ Value predict_replacement(const Value& resolved_name, const Value& spec, const V
 }
 
 Value replace_effect(const Value& compiled, const Value& step_index, const Value& new_effect_name,
-                     const Value& new_args_source, const Value& options_source, const EffectRegistry& registry) {
-    Value new_args = default_object(new_args_source), options = default_object(options_source);
-    if (!jsv::truthy(prop(compiled, u"plans"))) return failure(u"Invalid compiled program: missing plans");
-    Value order = search_order(options, compiled);
+                     const Value& new_args, const Value& options_source, const EffectRegistry& registry) {
+    if (!prop(compiled, u"plans").is_array()) return failure(u"Invalid compiled program: missing plans");
+    if (!new_effect_name.is_string() ||
+        std::all_of(new_effect_name.as_string().begin(), new_effect_name.as_string().end(),
+                    [](char16_t c) { return js::isWhiteSpace(c) || js::isLineTerminator(c); }))
+        return failure(u"Invalid replacement effect name: expected a non-empty string");
+    const JsString& name = new_effect_name.as_string();
+    const Value options = object_or_empty(options_source);
+    const Value order = search_order(options, compiled);
     auto location = locate(compiled, step_index);
-    if (!location) return failure(u"Step with index " + string(step_index) + u" not found");
-    Value old_name = jsv::get(location->step, u"op");
+    if (!location) return failure(u"Step with index " + format_value(step_index) + u" not found");
+    Value old_name = prop(location->step, u"op");
     if (is_builtin_op(old_name)) return builtin_replacement_error(old_name);
     bool position = starter_position(*location, registry, order);
     bool new_is_starter = check_starter(registry, new_effect_name, order);
-    Value spec = effect_spec(registry, new_effect_name, order);
-    if (!jsv::truthy(spec)) return failure(u"Effect '" + string(new_effect_name) + u"' not found");
+    Value spec = effect_spec(registry, name, order);
+    if (!jsv::truthy(spec)) return failure(u"Effect '" + name + u"' not found");
     if (position && !new_is_starter)
-        return failure(u"Cannot replace starter effect '" + string(old_name) + u"' with non-starter effect '" + string(new_effect_name) +
+        return failure(u"Cannot replace starter effect '" + format_value(old_name) + u"' with non-starter effect '" + name +
                        u"'. The first effect in a chain must be a starting effect.");
-    if (!position && new_is_starter)
-        return failure(u"Cannot replace non-starter effect '" + string(old_name) + u"' with starter effect '" + string(new_effect_name) +
+    const bool inline_starter = !position && new_is_starter;
+    if (inline_starter && legacy_program(compiled))
+        return failure(u"Cannot replace non-starter effect '" + format_value(old_name) + u"' with starter effect '" + name +
                        u"'. Starting effects can only appear at the beginning of a chain.");
-    Value program = deep_clone(compiled);
-    Object final_args;
-    for (const auto& def : jsv::iterate(or_value(jsv::get(spec, u"args"), Value(Array{})), u"specArgs")) {
-        Value default_value = jsv::get(def, u"default");
-        if (!default_value.is_undefined()) jsv::set_plain(final_args, jsv::to_property_key(jsv::get(def, u"name")), default_value);
-    }
-    for (const auto& [key, value] : jsv::entries_strict(new_args)) {
-        Value rounded = value;
-        if (value.is_number() && std::floor(value.as_number()) != value.as_number())
-            rounded = Value(js_round(value.as_number() * 1000.0) / 1000.0);
-        jsv::set_plain(final_args, key, rounded);
-    }
-    Value resolved = new_effect_name, ns = Value::null();
-    if (!new_effect_name.is_string()) {
-        if (new_effect_name.is_null() || new_effect_name.is_undefined()) throw jsv::cannot_read(new_effect_name, u"includes");
-        throw jsv::not_a_function(u"newEffectName.includes");
-    }
-    const JsString& name = new_effect_name.as_string();
-    auto dot = name.find(u'.');
+
+    // The namespaced name, before the arguments, so that parameter aliases
+    // resolve against the target effect.
+    JsString resolved = name, ns;
+    const size_t dot = name.find(u'.');
     if (dot != JsString::npos) {
-        ns = Value(name.substr(0, dot));
-        if (!jsv::truthy(op_spec(registry, new_effect_name))) return failure(u"Effect '" + name + u"' not found");
+        ns = name.substr(0, dot);
+        if (op_spec(registry, name).is_undefined()) return failure(u"Effect '" + name + u"' not found");
     } else {
-        for (const auto& prefix : jsv::iterate(order, u"searchOrder")) {
-            Value candidate(string(prefix) + u"." + name);
-            if (jsv::truthy(op_spec(registry, candidate))) { resolved = candidate; ns = prefix; break; }
+        for (const auto& prefix : order.as_array()) {
+            if (!prefix.is_string()) continue;
+            const JsString candidate = prefix.as_string() + u"." + name;
+            if (!op_spec(registry, candidate).is_undefined()) { resolved = candidate; ns = prefix.as_string(); break; }
         }
-        if (!jsv::truthy(ns)) {
-            JsString suffix = u"." + name;
+        // A bare op that is registered as such stays as it is.
+        if (ns.empty() && op_spec(registry, name).is_undefined()) {
             for (const auto& candidate : jsv::keys(ops(registry))) {
-                if (candidate.size() >= suffix.size() && candidate.substr(candidate.size() - suffix.size()) == suffix) {
-                    resolved = Value(candidate); ns = Value(candidate.substr(0, candidate.find(u'.'))); break;
+                if (candidate.ends_with(u"." + name)) {
+                    resolved = candidate; ns = candidate.substr(0, candidate.find(u'.')); break;
                 }
             }
         }
     }
-    Value prediction = predict_replacement(resolved, spec, new_args, effect_instance(registry, old_name), options, registry);
-    Value issues = prop(prediction, u"issues");
-    if (jsv::strict_equals(prop(options, u"preflight"), Value(true)) && jsv::to_number(jsv::member(issues, u"length")) > 0) {
+    Value prediction = predict_replacement(Value(resolved), spec, new_args, effect_instance(registry, old_name), options, registry);
+    const Value issues = prop(prediction, u"issues");
+    if (jsv::strict_equals(prop(options, u"preflight"), Value(true)) && !issues.as_array().empty()) {
         Array messages;
-        for (const auto& item : jsv::iterate(issues, u"prediction.issues")) messages.push_back(prop(item, u"message"));
+        for (const auto& item : issues.as_array()) messages.push_back(prop(item, u"message"));
         return object({{u"success", false}, {u"error", u"Replacement preflight failed: " + jsv::join(messages, u"; ")}, {u"prediction", prediction}});
     }
-    if (jsv::truthy(ns)) {
-        Value namespaces = jsv::get(program, u"searchNamespaces");
-        bool includes = false;
-        if (namespaces.is_array()) includes = in_set(namespaces.as_array(), ns);
-        else if (namespaces.is_string()) includes = namespaces.as_string().find(string(ns)) != JsString::npos;
-        else if (namespaces.is_null() || namespaces.is_undefined()) throw jsv::cannot_read(namespaces, u"includes");
-        else throw jsv::not_a_function(u"newProgram.searchNamespaces.includes");
-        if (!includes) {
-            Array extended = jsv::iterate(namespaces, u"newProgram.searchNamespaces");
-            extended.push_back(ns);
+
+    Value program = deep_clone(compiled);
+    const Array spec_args = jsv::iterate(or_value(prop(spec, u"args"), Value(Array{})), u"specArgs");
+    Object final_args;
+    for (const auto& def : spec_args) {
+        const Value def_name = prop(def, u"name"), default_value = prop(def, u"default");
+        if (def_name.is_string() && !default_value.is_undefined()) final_args.set(def_name.as_string(), default_value);
+    }
+    // Aliases become their canonical names. An explicit canonical argument wins.
+    const Value alias_map = aliases(registry, Value(resolved)), provided = object_or_empty(new_args);
+    const auto rounded = [](const Value& value) {
+        return value.is_number() && std::isfinite(value.as_number()) && std::floor(value.as_number()) != value.as_number()
+            ? Value(js_round(value.as_number() * 1000.0) / 1000.0) : value;
+    };
+    for (const auto& [key, value] : jsv::entries(provided)) {
+        const Value target = own(alias_map, key).value_or(Value());
+        if (jsv::truthy(target) && !own(provided, string(target))) final_args.set(string(target), rounded(value));
+    }
+    for (const auto& [key, value] : jsv::entries(provided))
+        if (!own(alias_map, key)) final_args.set(key, rounded(value));
+
+    if (!ns.empty()) {
+        const Value namespaces = prop(program, u"searchNamespaces");
+        Array extended = namespaces.is_array() ? namespaces.as_array() : Array{};
+        if (!in_set(extended, Value(ns))) {
+            extended.push_back(Value(ns));
             program.as_object().set(u"searchNamespaces", Value(std::move(extended)));
         }
     }
-    Value* target = &program;
-    if (!target->is_object()) return object({{u"success", true}, {u"program", program}, {u"prediction", prediction}});
-    target = &((*target).as_object()[u"plans"]);
-    if (!target->is_array() || location->plan >= target->as_array().size()) return object({{u"success", true}, {u"program", program}, {u"prediction", prediction}});
-    target = &target->as_array()[location->plan];
-    if (!target->is_object()) return object({{u"success", true}, {u"program", program}, {u"prediction", prediction}});
-    target = &target->as_object()[u"chain"];
-    if (!target->is_array() || location->chain >= target->as_array().size()) return object({{u"success", true}, {u"program", program}, {u"prediction", prediction}});
-    target = &target->as_array()[location->chain];
-    if (target->is_object()) {
-        target->as_object().set(u"op", resolved);
-        target->as_object().set(u"args", Value(std::move(final_args)));
-        target->as_object().set(u"namespace", jsv::truthy(ns) ? object({{u"resolved", ns}}) : Value::null());
+
+    // The old step's AST, let call, random draws, inherited seeds and
+    // occurrence do not describe the new effect.
+    static constexpr const char16_t* kStale[] = {u"randomSources", u"inheritedSeeds", u"authoredSeeds", u"argSources",
+        u"rawKwargs", u"sourceCall", u"sourceArgValues", u"sourcePositionalParams", u"letCall", u"letCallOp",
+        u"letCallArgs", u"letCallKeys", u"letCallIdFromLet", u"letCallDrawOpFromLet", u"letSkips", u"pinnedSeeds",
+        u"occurrence", u"keyName", u"inlineStarter", u"authoredInputs"};
+    Value& target = program.as_object()[u"plans"].as_array()[location->plan].as_object()[u"chain"].as_array()[location->chain];
+    if (!target.is_object()) return object({{u"success", true}, {u"program", program}, {u"prediction", prediction}});
+    Object& step = target.as_object();
+    for (const char16_t* key : kStale) step.erase(key);
+    step.set(u"op", resolved);
+    step.set(u"args", Value(std::move(final_args)));
+    if (inline_starter) {
+        step.set(u"inlineStarter", true);
+        Array authored, inputs;
+        for (const auto& key : jsv::keys(provided)) add_set(authored, canonical(alias_map, key));
+        for (const auto& def : spec_args) {
+            const Value type = prop(def, u"type");
+            if (in_set(authored, prop(def, u"name")) && type.is_string() &&
+                (type.as_string() == u"surface" || type.as_string() == u"volume" || type.as_string() == u"geometry"))
+                inputs.push_back(prop(def, u"name"));
+        }
+        if (!inputs.empty()) step.set(u"authoredInputs", Value(std::move(inputs)));
     }
+    step.set(u"namespace", ns.empty() ? Value::null() : object({{u"resolved", ns}}));
     return object({{u"success", true}, {u"program", program}, {u"prediction", prediction}});
 }
 
 Value get_compatible_replacements(const Value& compiled, const Value& step_index,
                                   const Value& options_source, const EffectRegistry& registry) {
-    Value options = default_object(options_source);
-    if (!jsv::truthy(prop(compiled, u"plans"))) return failure(u"Invalid compiled program: missing plans");
+    const Value options = object_or_empty(options_source);
+    if (!prop(compiled, u"plans").is_array()) return failure(u"Invalid compiled program: missing plans");
     Value order = search_order(options, compiled);
     auto location = locate(compiled, step_index);
-    if (!location) return failure(u"Step with index " + string(step_index) + u" not found");
-    const Value op = jsv::get(location->step, u"op");
+    if (!location) return failure(u"Step with index " + format_value(step_index) + u" not found");
+    const Value op = prop(location->step, u"op");
     if (is_builtin_op(op)) return builtin_replacement_error(op);
     bool position = starter_position(*location, registry, order);
     Value old_instance = effect_instance(registry, prop(location->step, u"op"));
-    Array starters, non_starters, blocked;
+    Array starters, non_starters;
     Object predictions;
     for (const auto& [key, spec] : jsv::entries(ops(registry))) {
         Value name(key);
@@ -442,23 +511,21 @@ Value get_compatible_replacements(const Value& compiled, const Value& step_index
         jsv::set_plain(predictions, key, prediction);
         (is_starter ? starters : non_starters).push_back(name);
     }
-    if (jsv::strict_equals(prop(options, u"preflight"), Value(true))) {
-        auto filter = [&](Array& names) {
-            Array kept;
-            for (const auto& name : names) {
-                Value issues = prop(jsv::member(Value(predictions), name.as_string()), u"issues");
-                if (jsv::to_number(jsv::member(issues, u"length")) > 0)
-                    blocked.push_back(object({{u"effect", name}, {u"issues", issues}}));
-                else kept.push_back(name);
-            }
-            names = std::move(kept);
-        };
-        if (position) filter(starters); else filter(non_starters);
-        return object({{u"success", true}, {u"compatible", position ? starters : non_starters},
-                       {u"incompatible", position ? non_starters : starters}, {u"blocked", blocked},
-                       {u"predictions", predictions}});
+    // A starter may also stand in a filter position, except under `shaders 1`.
+    Array compatible = position ? starters : non_starters, incompatible = position ? non_starters : starters;
+    if (!position && !legacy_program(compiled)) {
+        compatible.insert(compatible.end(), starters.begin(), starters.end());
+        incompatible.clear();
     }
-    return object({{u"success", true}, {u"compatible", position ? starters : non_starters},
-                   {u"incompatible", position ? non_starters : starters}, {u"predictions", predictions}});
+    if (!jsv::strict_equals(prop(options, u"preflight"), Value(true)))
+        return object({{u"success", true}, {u"compatible", compatible}, {u"incompatible", incompatible}, {u"predictions", predictions}});
+    Array kept, blocked;
+    for (const auto& name : compatible) {
+        const Value issues = prop(prop(Value(predictions), name.as_string()), u"issues");
+        if (issues.as_array().empty()) kept.push_back(name);
+        else blocked.push_back(object({{u"effect", name}, {u"issues", issues}}));
+    }
+    return object({{u"success", true}, {u"compatible", kept}, {u"incompatible", incompatible},
+                   {u"blocked", blocked}, {u"predictions", predictions}});
 }
 } // namespace libnoisemaker

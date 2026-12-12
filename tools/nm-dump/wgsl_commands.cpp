@@ -25,13 +25,14 @@ nm::Value analyze(const nm::Value& testCase) {
     }
     const auto bindings = nm::wgsl::parseShaderBindings(source);
     out.set(u"stripped", nm::Value(nm::wgsl::stripComments(source)));
-    out.set(u"entryPoints", nm::wgsl::toValue(nm::wgsl::detectEntryPoints(source)));
+    const auto entries = nm::wgsl::detectEntryPoints(source);
+    out.set(u"entryPoints", nm::wgsl::toValue(entries));
     nm::Array compute;
     for (const auto& name : nm::wgsl::computeEntryPoints(source)) compute.push_back(nm::Value(name));
     out.set(u"computeEntryPoints", nm::Value(std::move(compute)));
-    out.set(u"hasCompute", nm::Value(nm::wgsl::hasComputeEntry(source)));
-    out.set(u"hasFragment", nm::Value(nm::wgsl::hasFragmentEntry(source)));
-    out.set(u"hasVertex", nm::Value(nm::wgsl::hasVertexEntry(source)));
+    out.set(u"hasCompute", nm::Value(entries.compute.has_value()));
+    out.set(u"hasFragment", nm::Value(entries.fragment.has_value()));
+    out.set(u"hasVertex", nm::Value(entries.vertex.has_value()));
     out.set(u"bindings", nm::wgsl::toValue(bindings));
     out.set(u"entryPointBindings", nm::wgsl::toValue(nm::wgsl::parseEntryPointBindings(source, bindings)));
     out.set(u"declaredUniformBufferSize", nm::Value(nm::wgsl::parseDeclaredUniformBufferSize(source)));

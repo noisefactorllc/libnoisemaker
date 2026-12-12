@@ -59,8 +59,6 @@ inline const JsString EOF_ = LangString(u"EOF"); // identifier dodges the <cstdi
 } // namespace TokenType
 
 struct Token {
-    enum class NonStringType { None, Function, Object };
-    NonStringType nonStringType = NonStringType::None;
     JsString type;
     JsString lexeme;
     int line = 0, col = 0;
@@ -72,8 +70,7 @@ struct Token {
 
 inline Value toJson(const Token& t) {
     Object o;
-    if (t.nonStringType == Token::NonStringType::Object) o.set(u"type", Value(Object{}));
-    else if (t.nonStringType == Token::NonStringType::None) o.set(u"type", Value(t.type));
+    o.set(u"type", Value(t.type));
     o.set(u"lexeme", Value(JsString(t.lexeme)));
     o.set(u"line", Value(t.line));
     o.set(u"col", Value(t.col));
@@ -94,19 +91,7 @@ inline Token tokenFromJson(const Value& value) {
     auto field = [&](const char16_t* key) -> Value { const Value* v = o.find(key); return v ? *v : Value(); };
     Value type = field(u"type"), lexeme = field(u"lexeme");
     if (type.is_string()) t.type = type.as_string();
-    else if (type.is_object()) { t.nonStringType = Token::NonStringType::Object; t.type = u"[object Object]"; }
     if (lexeme.is_string()) t.lexeme = lexeme.as_string();
-    if (type.is_undefined() && !t.lexeme.empty()) {
-        static const std::unordered_set<JsString> inherited = {
-            u"constructor", u"toString", u"valueOf", u"hasOwnProperty", u"isPrototypeOf",
-            u"propertyIsEnumerable", u"toLocaleString", u"__defineGetter__", u"__defineSetter__",
-            u"__lookupGetter__", u"__lookupSetter__"};
-        if (inherited.contains(t.lexeme)) {
-            t.nonStringType = Token::NonStringType::Function;
-            t.type = u"function " + (t.lexeme == u"constructor" ? JsString(u"Object") : t.lexeme)
-                     + u"() { [native code] }";
-        }
-    }
     auto coord = [&](const char16_t* key, int& target, bool& has, JsString& raw) {
         Value v = field(key);
         if (v.is_number()) {

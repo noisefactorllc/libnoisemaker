@@ -1,4 +1,5 @@
 #include "obj_parser.h"
+#include "core/value/js_math.h"
 #include "core/value/js_number.h"
 #include "core/value/parse_double.h"
 
@@ -14,6 +15,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <unordered_map>
 
@@ -27,9 +29,10 @@ bool isAsciiDigit(char16_t c) {
     return c >= u'0' && c <= u'9';
 }
 
-// JavaScript `value || 0` for a Number: NaN, +0 and -0 all become +0.
-double orZero(double value) {
-    return (std::isnan(value) || value == 0.0) ? 0.0 : value;
+// reference parseFiniteFloat's value: non-finite numbers, +0 and -0 all
+// become +0.
+double finiteOrZero(double value) {
+    return std::isfinite(value) && value != 0.0 ? value : 0.0;
 }
 
 // Decimal digits -> value, saturating far above any array length or
@@ -68,7 +71,14 @@ double jsParseInt(std::u16string_view token) {
     return negative ? -value : value;
 }
 
-// reference `idx >= 0 && idx < array.length` (false for NaN).
+// reference resolveObjIndex: 1-based when positive, relative to the elements
+// read so far when negative, -1 for a missing, non-numeric or zero field.
+double resolveObjIndex(std::u16string_view token, std::size_t count) {
+    const double raw = jsParseInt(token);
+    if (std::isnan(raw) || raw == 0.0) return -1.0;
+    return raw > 0.0 ? raw - 1.0 : static_cast<double>(count) + raw;
+}
+
 bool indexInRange(double index, std::size_t size) {
     return index >= 0.0 && index < static_cast<double>(size);
 }
@@ -88,8 +98,8 @@ struct FaceVertex {
 };
 
 // Position key of computeFaceNormals: `${round(x)},${round(y)},${round(z)}`
-// with round(v) = Math.round(v * 10000) / 10000. Number-to-string is
-// injective except that -0 and +0 both print "0", and no key component can
+// with round(v) = Math.round(v * 10000) / 10000, or v itself from 1e11 up,
+// where a double no longer holds 1e-4 steps. Number-to-string is injective except that -0 and +0 both print "0", and no key component can
 // be NaN, so the bit patterns with -0 folded into +0 are an equivalent key.
 struct PositionKey {
     std::array<std::uint64_t, 3> bits;
@@ -108,7 +118,7 @@ struct PositionKeyHash {
 };
 
 std::uint64_t keyComponentBits(double v) {
-    double rounded = jsRound(v * 10000.0) / 10000.0;
+    double rounded = !std::isfinite(v) || std::fabs(v) >= 1e11 ? v : jsRound(v * 10000.0) / 10000.0;
     if (rounded == 0.0) rounded = 0.0; // -0 prints as "0"
     std::uint64_t bits = 0;
     std::memcpy(&bits, &rounded, sizeof(bits));
@@ -124,8 +134,14 @@ struct NormalAccumulator {
 // reference computeFaceNormals: per-triangle normal (b - a) x (c - a) of the
 // stored (v0, v2, v1) order, rounded to Float32 as the reference's
 // Float32Array faceNormals, then averaged over every vertex that shares a
-// rounded position.
-void computeFaceNormals(const std::vector<double>& positions, std::vector<double>& normals) {
+// rounded position. A degenerate triangle adds nothing, and a vertex with its
+// own file normal keeps it.
+void computeFaceNormals(const std::vector<double>& positions, std::vector<double>& normals,
+                        const std::vector<bool>& hasExplicitNormal) {
+    constexpr double kNormalEpsilon = 1e-12;
+    const auto largest = [](double x, double y, double z) {
+        return std::max({std::fabs(x), std::fabs(y), std::fabs(z)});
+    };
     const std::size_t vertexCount = positions.size() / 3;
     const std::size_t triangleCount = vertexCount / 3;
 
@@ -139,22 +155,36 @@ void computeFaceNormals(const std::vector<double>& positions, std::vector<double
         const double bx = positions[i1], by = positions[i1 + 1], bz = positions[i1 + 2];
         const double cx = positions[i2], cy = positions[i2 + 1], cz = positions[i2 + 2];
 
-        const double e1x = bx - ax, e1y = by - ay, e1z = bz - az;
-        const double e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
+        double e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+        double e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
+        if (!std::isfinite(e1x) || !std::isfinite(e1y) || !std::isfinite(e1z) ||
+            !std::isfinite(e2x) || !std::isfinite(e2y) || !std::isfinite(e2z)) {
+            const double scale = std::max({largest(ax, ay, az), largest(bx, by, bz), largest(cx, cy, cz)});
+            e1x = bx / scale - ax / scale;
+            e1y = by / scale - ay / scale;
+            e1z = bz / scale - az / scale;
+            e2x = cx / scale - ax / scale;
+            e2y = cy / scale - ay / scale;
+            e2z = cz / scale - az / scale;
+        }
+        const double max1 = largest(e1x, e1y, e1z);
+        const double max2 = largest(e2x, e2y, e2z);
+        if (max1 > 0) { e1x /= max1; e1y /= max1; e1z /= max1; }
+        if (max2 > 0) { e2x /= max2; e2y /= max2; e2z /= max2; }
 
         double nx = e1y * e2z - e1z * e2y;
         double ny = e1z * e2x - e1x * e2z;
         double nz = e1x * e2y - e1y * e2x;
 
-        const double len = std::sqrt(nx * nx + ny * ny + nz * nz);
-        if (len > 0.0001) {
+        const double len = js::hypot(nx, ny, nz);
+        if (std::isfinite(len) && len > kNormalEpsilon) {
             nx /= len;
             ny /= len;
             nz /= len;
         } else {
             nx = 0.0;
             ny = 0.0;
-            nz = 1.0;
+            nz = 0.0;
         }
 
         faceNormals[tri * 3] = static_cast<float>(nx);
@@ -185,8 +215,8 @@ void computeFaceNormals(const std::vector<double>& positions, std::vector<double
     }
 
     for (NormalAccumulator& acc : accumulators) {
-        const double len = std::sqrt(acc.nx * acc.nx + acc.ny * acc.ny + acc.nz * acc.nz);
-        if (len > 0.0001) {
+        const double len = js::hypot(acc.nx, acc.ny, acc.nz);
+        if (std::isfinite(len) && len > kNormalEpsilon) {
             acc.nx /= len;
             acc.ny /= len;
             acc.nz /= len;
@@ -198,11 +228,24 @@ void computeFaceNormals(const std::vector<double>& positions, std::vector<double
     }
 
     for (std::size_t v = 0; v < vertexCount; ++v) {
+        if (hasExplicitNormal[v]) continue;
         const NormalAccumulator& acc = accumulators[vertexKey[v]];
         normals[v * 3] = acc.nx;
         normals[v * 3 + 1] = acc.ny;
         normals[v * 3 + 2] = acc.nz;
     }
+}
+
+// reference `vn`: the unit vector, or none for a zero or non-finite one.
+std::optional<std::array<double, 3>> unitNormal(double x, double y, double z) {
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return std::nullopt;
+    const double scale = std::max({std::fabs(x), std::fabs(y), std::fabs(z)});
+    if (!(scale > 0)) return std::nullopt;
+    x /= scale;
+    y /= scale;
+    z /= scale;
+    const double len = js::hypot(x, y, z);
+    return std::array<double, 3>{x / len, y / len, z / len};
 }
 
 std::vector<float> toFloat32(const std::vector<double>& values) {
@@ -217,12 +260,13 @@ std::vector<float> toFloat32(const std::vector<double>& values) {
 
 ObjMeshData parseOBJ(const JsString& objText) {
     std::vector<std::array<double, 3>> rawPositions;
-    std::vector<std::array<double, 3>> rawNormals;
+    std::vector<std::optional<std::array<double, 3>>> rawNormals;
     std::vector<std::array<double, 2>> rawUVs;
 
     std::vector<double> positions;
     std::vector<double> normals;
     std::vector<double> uvs;
+    std::vector<bool> hasExplicitNormal;
 
     const auto addVertex = [&](const FaceVertex& v) {
         if (indexInRange(v.vIdx, rawPositions.size())) {
@@ -231,12 +275,15 @@ ObjMeshData parseOBJ(const JsString& objText) {
         } else {
             positions.insert(positions.end(), {0.0, 0.0, 0.0});
         }
-        if (indexInRange(v.vnIdx, rawNormals.size())) {
-            const auto& nrm = rawNormals[static_cast<std::size_t>(v.vnIdx)];
+        const bool explicitNormal = indexInRange(v.vnIdx, rawNormals.size()) &&
+            rawNormals[static_cast<std::size_t>(v.vnIdx)].has_value();
+        if (explicitNormal) {
+            const auto& nrm = *rawNormals[static_cast<std::size_t>(v.vnIdx)];
             normals.insert(normals.end(), nrm.begin(), nrm.end());
         } else {
             normals.insert(normals.end(), {0.0, 0.0, 1.0});
         }
+        hasExplicitNormal.push_back(explicitNormal);
         if (indexInRange(v.vtIdx, rawUVs.size())) {
             const auto& uv = rawUVs[static_cast<std::size_t>(v.vtIdx)];
             uvs.insert(uvs.end(), uv.begin(), uv.end());
@@ -254,15 +301,15 @@ ObjMeshData parseOBJ(const JsString& objText) {
         std::size_t lineEnd = text.find(u'\n', lineStart);
         if (lineEnd == std::u16string_view::npos) lineEnd = text.size();
 
-        // rawLine.trim()
+        // A `#` starts a comment anywhere on the line; then trim().
         std::size_t b = lineStart;
-        std::size_t e = lineEnd;
+        std::size_t e = std::min(lineEnd, text.find(u'#', lineStart));
         while (b < e && js::isWhiteSpaceOrLineTerminator(text[b])) ++b;
         while (e > b && js::isWhiteSpaceOrLineTerminator(text[e - 1])) --e;
         const std::u16string_view line = text.substr(b, e - b);
         lineStart = lineEnd + 1;
 
-        if (line.empty() || line.starts_with(u'#')) continue;
+        if (line.empty()) continue;
 
         // line.split(/\s+/) on a trimmed, non-empty line.
         parts.clear();
@@ -276,38 +323,33 @@ ObjMeshData parseOBJ(const JsString& objText) {
 
         const std::u16string_view cmd = parts[0];
         const auto numberAt = [&](std::size_t index) {
-            return index < parts.size() ? orZero(jsParseFloat(parts[index])) : 0.0;
+            return index < parts.size() ? jsParseFloat(parts[index]) : kNaN;
         };
 
         if (cmd == u"v") {
-            rawPositions.push_back({numberAt(1), numberAt(2), numberAt(3)});
+            rawPositions.push_back({finiteOrZero(numberAt(1)), finiteOrZero(numberAt(2)), finiteOrZero(numberAt(3))});
         } else if (cmd == u"vn") {
-            rawNormals.push_back({numberAt(1), numberAt(2), numberAt(3)});
+            rawNormals.push_back(unitNormal(numberAt(1), numberAt(2), numberAt(3)));
         } else if (cmd == u"vt") {
-            rawUVs.push_back({numberAt(1), numberAt(2)});
+            rawUVs.push_back({finiteOrZero(numberAt(1)), finiteOrZero(numberAt(2))});
         } else if (cmd == u"f") {
             faceVerts.clear();
             for (std::size_t i = 1; i < parts.size(); ++i) {
-                // parts[i].split('/'): the first three fields.
+                // parts[i].split('/'): the first three fields, empty when absent.
                 std::array<std::u16string_view, 3> fields;
-                std::array<bool, 3> present{false, false, false};
                 std::size_t fieldStart = 0;
                 std::size_t fieldIndex = 0;
                 const std::u16string_view part = parts[i];
                 for (std::size_t k = 0; k <= part.size() && fieldIndex < 3; ++k) {
                     if (k == part.size() || part[k] == u'/') {
                         fields[fieldIndex] = part.substr(fieldStart, k - fieldStart);
-                        present[fieldIndex] = true;
                         ++fieldIndex;
                         fieldStart = k + 1;
                     }
                 }
-                // OBJ indices are 1-based. An absent or empty uv/normal field
-                // is -1 (the reference's `indices[n] ? ... : -1`).
-                const double vIdx = jsParseInt(fields[0]) - 1.0;
-                const double vtIdx = (present[1] && !fields[1].empty()) ? jsParseInt(fields[1]) - 1.0 : -1.0;
-                const double vnIdx = (present[2] && !fields[2].empty()) ? jsParseInt(fields[2]) - 1.0 : -1.0;
-                faceVerts.push_back({vIdx, vtIdx, vnIdx});
+                faceVerts.push_back({resolveObjIndex(fields[0], rawPositions.size()),
+                                     resolveObjIndex(fields[1], rawUVs.size()),
+                                     resolveObjIndex(fields[2], rawNormals.size())});
             }
 
             // Fan triangulation, reversed winding (OBJ CW to OpenGL CCW).
@@ -320,8 +362,8 @@ ObjMeshData parseOBJ(const JsString& objText) {
     }
 
     const std::ptrdiff_t vertexCount = static_cast<std::ptrdiff_t>(positions.size() / 3);
-    if (rawNormals.empty() && vertexCount > 0) {
-        computeFaceNormals(positions, normals);
+    if (std::find(hasExplicitNormal.begin(), hasExplicitNormal.end(), false) != hasExplicitNormal.end()) {
+        computeFaceNormals(positions, normals, hasExplicitNormal);
     }
 
     ObjMeshData mesh;

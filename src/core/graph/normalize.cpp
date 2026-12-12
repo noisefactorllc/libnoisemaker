@@ -155,7 +155,8 @@ Value normalizeGraphJson(const Value& graph, const Value& defineMap) {
     Object out;
     set_present(out, u"id", field(graph, u"id"));
     set_present(out, u"source", field(graph, u"source"));
-    set_present(out, u"shaders", field(graph, u"shaders"));
+    // null without a 1.x pragma, and then omitted here.
+    if (jsv::truthy(field(graph, u"shaders"))) set_present(out, u"shaders", field(graph, u"shaders"));
     set_present(out, u"shadersEdition", field(graph, u"shadersEdition"));
     out.set(u"renderSurface", nullish_to_null(field(graph, u"renderSurface")));
     Array passes;

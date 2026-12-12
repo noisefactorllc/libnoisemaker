@@ -3,8 +3,8 @@
 // obj_parser.h -- port of the reference Wavefront OBJ parser
 // (shaders/src/runtime/obj-parser.js). Same accepted syntax, same fan
 // triangulation with reversed winding, same placeholder values for missing
-// or out-of-range indices, and the same smooth-normal computation when the
-// file has no `vn` lines. Numbers follow JavaScript parseFloat/parseInt and
+// or out-of-range indices, and the same smooth-normal computation for every
+// vertex without a usable `vn` normal. Numbers follow JavaScript parseFloat/parseInt and
 // String.prototype.trim/split(/\s+/) semantics on UTF-16 code units, so a
 // given text produces bit-identical Float32 arrays to the reference.
 

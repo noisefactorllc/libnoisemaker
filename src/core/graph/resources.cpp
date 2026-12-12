@@ -25,9 +25,10 @@ Aliases buildInputAliases(const JsVector<PassIO>& passes) {
         const auto& pass = passes[i];
         if (pass.nodeId.empty()) continue;
         const JsText ownOutput = pass.nodeId + u"_out";
+        const JsText& ownId = pass.stateId.empty() ? pass.nodeId : pass.stateId;
         for (const auto& id : pass.inputs) {
             if (written.contains(id) || aliases.contains(id)) continue;
-            if (id != pass.nodeId + u"_inputColor" && id != pass.nodeId + u"_inputTex") continue;
+            if (id != ownId + u"_inputColor" && id != ownId + u"_inputTex") continue;
             // An unwritten pipeline input alias reads the nearest preceding
             // chain output from a different node.
             for (std::size_t j = i; j > 0; --j) {
@@ -93,13 +94,15 @@ JsObject allocateResources(const JsVector<PassIO>& passes) {
                 freeList.erase(free);
             }
         }
+        // Every texture this pass touches is released once its life ends here,
+        // an output that no later pass reads included.
+        JsVector<JsText> touched;
+        for (const auto& input : pass.inputs) touched.append(resolveAlias(aliases, input));
+        for (const auto& output : pass.outputs) touched.append(output);
         JsSet<JsText> released;
-        for (const auto& input : pass.inputs) {
-            const auto id = resolveAlias(aliases, input);
-            if (id.empty()) throw std::runtime_error("Cannot read properties of undefined (reading 'startsWith')");
-            if (released.contains(id)) continue;
-            released.insert(id);
-            if (isGlobal(id) || !lifetime.contains(id)) continue;
+        for (const auto& id : touched) {
+            if (!released.insert(id).second) continue;
+            if (id.empty() || isGlobal(id) || !lifetime.contains(id)) continue;
             if (lifetime.value(id).end == static_cast<int>(i) && allocations.contains(id)) {
                 freeList.append({allocations.value(id).toString(), static_cast<int>(i)});
             }

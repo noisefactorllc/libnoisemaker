@@ -457,6 +457,22 @@ const OPS = {
     category: 'formatValue',
     run: (m, a) => m.formatValue(a.value, a.spec, buildOptions(m, a.options), a.sourceForm)
   },
+  // Each side compiles the program itself, so the unparser reads the members
+  // of the compile result that are not enumerable. `edits` change the result
+  // in place first, as a host does: {path, value} sets and {path} deletes.
+  unparseSource: {
+    args: ['dsl', 'edits', 'overrides', 'options'],
+    category: 'unparse',
+    run: (m, a) => {
+      const compiled = m.compile(a.dsl)
+      for (const { path, ...edit } of a.edits ?? []) {
+        const owner = path.slice(0, -1).reduce((node, key) => node[key], compiled)
+        if ('value' in edit) owner[path.at(-1)] = edit.value
+        else delete owner[path.at(-1)]
+      }
+      return m.unparse(compiled, a.overrides, buildOptions(m, a.options))
+    }
+  },
   unparseCall: {
     args: ['call', 'options'],
     category: 'unparseCall',

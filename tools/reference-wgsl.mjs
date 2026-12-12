@@ -32,10 +32,11 @@ function analyze (testCase) {
   const bindings = backend.parseShaderBindings(source)
   result.stripped = backend.stripWGSLComments(source)
   result.entryPoints = backend.detectEntryPoints(source)
-  result.computeEntryPoints = [...source.matchAll(/@compute[^f]*fn\s+(\w+)/g)].map(m => m[1])
-  result.hasCompute = /@compute\s/.test(source)
-  result.hasFragment = /@fragment\s/.test(source)
-  result.hasVertex = /@vertex\s/.test(source)
+  result.computeEntryPoints = backend._scanWgslEntryPoints(result.stripped)
+    .filter(entry => entry.stage === 'compute').map(entry => entry.name)
+  result.hasCompute = result.entryPoints.compute !== null
+  result.hasFragment = result.entryPoints.fragment !== null
+  result.hasVertex = result.entryPoints.vertex !== null
   result.bindings = bindings
   result.entryPointBindings = [...backend.parseEntryPointBindings(source, bindings)].map(([entry, used]) => [entry, [...used]])
   result.declaredUniformBufferSize = backend.parseDeclaredUniformBufferSize(source)

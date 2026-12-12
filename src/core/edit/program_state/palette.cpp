@@ -82,13 +82,10 @@ Value vec3(const std::array<double, 3>& components) {
 }  // namespace
 
 Value expand_palette_value(const Value& index) {
-    const double number = jsv::to_number(index);
-    if (number <= 0.0 || number > static_cast<double>(palettes.size())) return Value::null();
-    const double position = number - 1.0;
-    if (!std::isfinite(position) || std::trunc(position) != position) {
-        throw JsError(u"TypeError", u"Cannot read properties of undefined (reading 'offset')");
-    }
-    const auto& preset = palettes[static_cast<std::size_t>(position)];
+    if (!index.is_number()) return Value::null();
+    const double number = index.as_number();
+    if (!(number > 0.0 && number <= static_cast<double>(palettes.size())) || std::trunc(number) != number) return Value::null();
+    const auto& preset = palettes[static_cast<std::size_t>(number) - 1];
     Object out;
     out.set(u"paletteOffset", vec3(preset.offset));
     out.set(u"paletteAmp", vec3(preset.amp));

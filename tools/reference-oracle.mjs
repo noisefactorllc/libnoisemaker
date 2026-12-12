@@ -10,7 +10,7 @@
 //
 // Usage:
 //   node tools/reference-oracle.mjs <stage> --out results.jsonl <program.dsl>...
-//   stage: tokens | ast | validated | expanded | graph | graph-normalized
+//   stage: tokens | ast | validated | unparsed | expanded | graph | graph-normalized
 //
 // Each line of the output is {"program": <file stem>, "stage": <stage>,
 // "result": <stage output>} or {"program", "stage", "error": <thrown value>}.
@@ -39,11 +39,22 @@ console.log = (...args) => process.stderr.write(args.map(String).join(' ') + '\n
 console.warn = console.log
 console.info = console.log
 
-const STAGES = ['tokens', 'ast', 'validated', 'expanded', 'graph', 'graph-normalized']
+const STAGES = ['tokens', 'ast', 'validated', 'unparsed', 'expanded', 'graph', 'graph-normalized']
 const SHADER_SOURCE_KEYS = new Set(['glsl', 'wgsl', 'vertex', 'fragment'])
 
 function sortedDirs (dir) {
   return readdirSync(dir, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name).sort()
+}
+
+// A stage with its `#include "shared/..."` headers spliced in, by the function
+// the reference's own loader and bundler use.
+async function expandIncludes (stagePath, source, declaredIncludes) {
+  if (!declaredIncludes?.length) return source
+  const { resolveStageIncludes } = await import(pathToFileURL(join(SHADERS, 'src', 'portable', 'includes.js')).href)
+  const fileMap = new Map(declaredIncludes.map(path => [path, readFileSync(join(SHADERS, path))]))
+  const { expanded, diagnostics } = resolveStageIncludes({ stagePath, source, language: 'wgsl', declaredIncludes, fileMap })
+  if (diagnostics.length) throw new Error(diagnostics.map(d => d.message).join('; '))
+  return expanded
 }
 
 // {"<ns>.<func>": {globalKey: defineName}}, filled by bootstrapReference() from
@@ -55,10 +66,10 @@ async function importStableReference () {
   const parserUrl = pathToFileURL(join(SHADERS, 'src', 'lang', 'parser.js')).href
   const mixedMarker = 'const allowMixed = true'
   let loadedParser = false
-  // Exercise the 1.5 parser's stable grammar in every oracle, including
-  // ProgramState's internal compile calls. Direct mixed syntax is still
-  // experimental except for the existing MIDI and audio forms. Leave all
-  // fixture inputs, diagnostics and output comparisons intact.
+  // Exercise the stable grammar in every oracle, including ProgramState's
+  // internal compile calls. Direct mixed syntax is experimental except for a
+  // part's use() and the existing MIDI and audio forms. Leave all fixture
+  // inputs, diagnostics and output comparisons intact.
   const hook = registerHooks({
     load (url, context, nextLoad) {
       const result = nextLoad(url, context)
@@ -67,7 +78,7 @@ async function importStableReference () {
       if (source.split(mixedMarker).length !== 2) throw new Error('reference mixed-argument gate changed')
       loadedParser = true
       return { ...result, source: source.replace(mixedMarker,
-        "const allowMixed = nameToken.lexeme === 'midi' || nameToken.lexeme === 'audio'") }
+        "const allowMixed = ['use', 'midi', 'audio'].includes(nameToken.lexeme)") }
     }
   })
   try {
@@ -126,7 +137,7 @@ export async function bootstrapReference () {
           const bucket = instance.shaders[prog] ?? (instance.shaders[prog] = {})
           if (effectManifest.wgsl?.[prog]) {
             const wgslPath = join(EFFECTS, namespace, effectName, 'wgsl', `${prog}.wgsl`)
-            if (existsSync(wgslPath)) bucket.wgsl = readFileSync(wgslPath, 'utf8')
+            if (existsSync(wgslPath)) bucket.wgsl = await expandIncludes(`wgsl/${prog}.wgsl`, readFileSync(wgslPath, 'utf8'), effectManifest.includes)
           }
         }
       }
@@ -168,7 +179,8 @@ export async function bootstrapReference () {
             min: spec.min,
             max: spec.max,
             uniform: spec.uniform,
-            choices: spec.choices
+            choices: spec.choices,
+            ...(spec.inheritsSeed && { inheritsSeed: true })
           }
         })
         registerOp(`${namespace}.${instance.func}`, { name: instance.func, args })
@@ -227,13 +239,14 @@ export function runStage (mod, stage, src) {
   if (stage === 'ast') return plain(ast)
   const validated = mod.validate(ast)
   if (stage === 'validated') return plain(validated)
+  if (stage === 'unparsed') return mod.unparse(validated)
   if (stage === 'expanded') return plain(mod.expand(validated))
   if (stage === 'graph') return normalizeGraph(mod.compileGraph(src))
   if (stage === 'graph-normalized') return plain(normalizeForHosts(mod.compileGraph(src), defineMap))
   throw new Error(`unknown stage ${stage}`)
 }
 
-const AST_SIDECAR_FIELDS = ['planIndex', 'position', 'subchainArgumentDiagnostics']
+const AST_SIDECAR_FIELDS = ['directiveComments', 'planIndex', 'position', 'subchainArgumentDiagnostics']
 
 function astSidecars (value, path = [], out = []) {
   if (!value || typeof value !== 'object') return out

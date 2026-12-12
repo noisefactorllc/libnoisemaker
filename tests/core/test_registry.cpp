@@ -9,7 +9,7 @@
 // before being hard-coded -- see task report "hazards encountered":
 //   - starter status is the PASS-INPUT rule, not the JSON `starter` field
 //     (mixer.channelCombine disagrees between the two: baked false,
-//     derived true -- the one case in the whole 210-effect catalog).
+//     derived true -- the one case in the whole catalog).
 //   - ops use namespaced keys; starter registration also accepts bare names.
 //   - vec4 -> "color" is the ONLY globals[key].type rewrite, applied at
 //     REGISTRATION time (the JSON itself keeps "vec4" verbatim, e.g.
@@ -110,13 +110,15 @@ int main() {
         if (noise) {
             // synth/noise.json's globals declaration order (see the file):
             // type, octaves, scaleX, scaleY, seed, wrap, ridges,
-            // loopOffset, loopScale, speed, colorMode -- alphabetical would
+            // loopOffset, loopScale, speed, colorMode, hueRotation,
+            // hueRange -- alphabetical would
             // be colorMode, loopOffset, loopScale, octaves, ridges, ...
             const libnoisemaker::JsList expected = {
                 libnoisemaker::JsText(u"type"),   libnoisemaker::JsText(u"octaves"),    libnoisemaker::JsText(u"scaleX"),
                 libnoisemaker::JsText(u"scaleY"), libnoisemaker::JsText(u"seed"),       libnoisemaker::JsText(u"wrap"),
                 libnoisemaker::JsText(u"ridges"), libnoisemaker::JsText(u"loopOffset"), libnoisemaker::JsText(u"loopScale"),
-                libnoisemaker::JsText(u"speed"),  libnoisemaker::JsText(u"colorMode"),
+                libnoisemaker::JsText(u"speed"),  libnoisemaker::JsText(u"colorMode"),  libnoisemaker::JsText(u"hueRotation"),
+                libnoisemaker::JsText(u"hueRange"),
             };
             bool orderMatches = (noise->args.size() == expected.size());
             if (orderMatches) {
@@ -305,7 +307,7 @@ int main() {
                   && dump.contains(libnoisemaker::JsText(u"paramAliases")) && dump.contains(libnoisemaker::JsText(u"effectAliases"))
                   && dump.contains(libnoisemaker::JsText(u"effectKeys")) && dump.size() == 5,
               "dumpSummary() has exactly the five gate keys");
-        check(dump.value(libnoisemaker::JsText(u"ops")).toObject().size() == 210, "dumpSummary().ops has 210 entries");
+        check(dump.value(libnoisemaker::JsText(u"ops")).toObject().size() == 203, "dumpSummary().ops has 203 entries");
         const libnoisemaker::JsObject remapArg = dump.value(libnoisemaker::JsText(u"ops")).toObject().value(libnoisemaker::JsText(u"synth.remap"))
                                           .toObject();
         check(!remapArg.isEmpty(), "dumpSummary().ops has a synth.remap entry");

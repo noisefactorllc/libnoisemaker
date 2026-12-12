@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // extract-runtime-shaders.mjs — the WGSL the reference WebGPU backend compiles
 // for itself: the default vertex stage, mip resampling, the blit to the canvas,
-// the compute buffer-to-texture copy and the frame export resolve. They are
+// the compute buffer-to-texture copy, media conversion and frame export. They are
 // constants inside its modules, so they are captured by running the backend's
 // own methods on a device that records createShaderModule, not by reading its
 // source text.
@@ -66,6 +66,7 @@ const device = new Proxy({}, {
   }
 })
 const backend = new WebGPUBackend(device, null)
+const frameExport = new WebGPUFrameExportAdapter(backend, globalThis)
 const captured = {}
 const capture = (name, run) => {
   const before = codes.length
@@ -81,7 +82,9 @@ const shaders = {
   resample: capture('resample', () => backend.getResamplePipeline('rgba16float', 'fsMip')),
   blit: capture('blit', () => backend.getBlitPipeline()),
   bufferToTexture: capture('bufferToTexture', () => backend.getBufferToTextureRenderPipeline('rgba16float')),
-  frameExportResolve: capture('frameExportResolve', () => new WebGPUFrameExportAdapter(backend, globalThis)._ensureShared(globalThis))
+  mediaDisplayP3: capture('mediaDisplayP3', () => backend._createMediaDisplayP3Pipeline()),
+  frameExportResolve: capture('frameExportResolve', () => frameExport._ensureShared(globalThis)),
+  frameExportDisplayP3: capture('frameExportDisplayP3', () => frameExport._ensureDisplayP3Pipelines('straight'))
 }
 if (shaders.defaultVertex !== defaults.DEFAULT_VERTEX_SHADER_WGSL) throw new Error('default vertex module is not DEFAULT_VERTEX_SHADER_WGSL')
 for (const [name, value] of Object.entries(shaders)) {

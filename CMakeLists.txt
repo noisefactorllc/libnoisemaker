@@ -98,9 +98,7 @@ add_library(noisemaker_core_objects OBJECT
   src/core/edit/unparser.cpp
   src/core/edit/program_state/console.cpp
   src/core/edit/program_state/dsl_utils.cpp
-  src/core/edit/program_state/emitter.cpp
   src/core/edit/program_state/host.cpp
-  src/core/edit/program_state/js_map.cpp
   src/core/edit/program_state/palette.cpp
   src/core/edit/program_state/program_state.cpp
   src/core/graph/dsl_compiler.cpp
@@ -111,14 +109,20 @@ add_library(noisemaker_core_objects OBJECT
   src/core/js/js_unicode.cpp
   src/core/js/js_regexp.cpp
   src/core/js/js_syntax.cpp
+  src/core/lang/arg_values.cpp
   src/core/lang/diagnostics.cpp
-  src/core/lang/dim.cpp
+  src/core/lang/discrete_int.cpp
+  src/core/lang/draws.cpp
   src/core/lang/enums.cpp
+  src/core/lang/migration_entries.cpp
+  src/core/lang/randomize.cpp
   src/core/lang/effect_registry.cpp
   src/core/lang/validator.cpp
   src/core/lang/effect_validator.cpp
   src/core/lang/lexer.cpp
   src/core/lang/parser.cpp
+  src/core/lang/seeding.cpp
+  src/core/lang/string_literals.cpp
   src/core/value/js_string.cpp
   src/core/value/js_math.cpp
   src/core/value/js_number.cpp

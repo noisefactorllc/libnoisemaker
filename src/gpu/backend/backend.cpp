@@ -147,6 +147,21 @@ struct HandleGuard {
     void disarm() noexcept { handle = 0; }
 };
 
+// Keep the previous binding alive until the new view and upload succeed.
+// The record owns the handles. An incomplete upload also destroys the texture.
+struct PendingTexture {
+    Device& device;
+    std::shared_ptr<TextureRecord> record;
+    explicit PendingTexture(Device& owner) : device(owner) {}
+    PendingTexture(const PendingTexture&) = delete;
+    PendingTexture& operator=(const PendingTexture&) = delete;
+    ~PendingTexture() {
+        if (record && record->handle) {
+            try { device.destroyTexture(record->handle); } catch (...) {}
+        }
+    }
+};
+
 struct TempBufferGuard {
     Device& device;
     Handle handle = 0;
@@ -337,7 +352,9 @@ void WebGPUBackend::createTexture(const JsString& id, const Value& spec) {
     descriptor.format = jsv::to_string(format);
     descriptor.mipLevelCount = mipLevels;
     descriptor.usage = usage;
-    std::shared_ptr<TextureRecord> record = ownRecord(TextureRecord{});
+    PendingTexture staged(device_);
+    auto& record = staged.record;
+    record = ownRecord(TextureRecord{});
     record->handle = device_.createTexture(descriptor);
     record->view = device_.createView(record->handle, {});
     for (double level = 0; level < mipLevels; ++level) {
@@ -357,7 +374,10 @@ void WebGPUBackend::createTexture(const JsString& id, const Value& spec) {
     record->mipmaps = mipLevels > 1;
     record->mipLevels = mipLevels;
     record->persistent = jsv::truthy(jsv::get(spec, u"persistent"));
+    record->topDown = jsv::strict_equals(jsv::get(spec, u"rowOrder"), Value(u"top-down"));
+    const auto previous = textureRecord(id);
     setTexture(id, std::move(record));
+    if (previous) device_.destroyTexture(previous->handle);
 }
 
 void WebGPUBackend::createTexture3D(const JsString& id, const Value& spec) {
@@ -370,7 +390,9 @@ void WebGPUBackend::createTexture3D(const JsString& id, const Value& spec) {
     descriptor.dimension = u"3d";
     descriptor.format = jsv::to_string(format);
     descriptor.usage = usage;
-    std::shared_ptr<TextureRecord> record = ownRecord(TextureRecord{});
+    PendingTexture staged(device_);
+    auto& record = staged.record;
+    record = ownRecord(TextureRecord{});
     record->handle = device_.createTexture(descriptor);
     TextureViewDescriptor view;
     view.dimension = u"3d";
@@ -384,14 +406,20 @@ void WebGPUBackend::createTexture3D(const JsString& id, const Value& spec) {
     record->is3D = true;
     const Value filter = jsv::get(spec, u"filter");
     record->filter = jsv::truthy(filter) ? filter : Value(u"linear");
+    const auto previous = textureRecord(id);
     setTexture(id, std::move(record));
+    if (previous) device_.destroyTexture(previous->handle);
 }
 
 void WebGPUBackend::destroyTexture(const JsString& id) {
     const auto it = textures_.find(id);
     if (it == textures_.end()) return;
     device_.destroyTexture(it->second->handle);
-    textures_.erase(it);
+    removeTextureAlias(id);
+}
+
+void WebGPUBackend::removeTextureAlias(const JsString& id) {
+    if (!textures_.erase(id)) return;
     textureOrder_.erase(std::find(textureOrder_.begin(), textureOrder_.end(), id));
 }
 
@@ -450,44 +478,28 @@ void WebGPUBackend::createCubeTexture(const JsString& id, const Value& size) {
 
 void WebGPUBackend::uploadDataTexture(const JsString& id, const std::vector<float>& data, const Value& width,
                                       const Value& height) {
-    auto it = textures_.find(id);
-    if (it == textures_.end() || !jsv::strict_equals(it->second->width, width) ||
-        !jsv::strict_equals(it->second->height, height)) {
-        if (it != textures_.end()) device_.destroyTexture(it->second->handle);
-        TextureDescriptor descriptor;
-        descriptor.size = extent(width, height);
-        descriptor.format = u"rgba32float";
-        descriptor.usage = TextureUsage::TextureBinding | TextureUsage::CopyDst;
-        std::shared_ptr<TextureRecord> record = ownRecord(TextureRecord{});
-        record->handle = device_.createTexture(descriptor);
-        record->width = width;
-        record->height = height;
-        record->format = Value(u"rgba32float");
-        record->view = device_.createView(record->handle, {});
-        setTexture(id, std::move(record));
-        it = textures_.find(id);
+    const auto current = textureRecord(id);
+    if (current && jsv::strict_equals(current->width, width) && jsv::strict_equals(current->height, height)) {
+        writeTextureRows(current->handle, data, width, height, 16);
+        return;
     }
-    const double w = jsv::to_number(width);
-    const double h = jsv::to_number(height);
-    const double bytesPerRow = w * 4 * 4;
-    const double alignedBytesPerRow = std::ceil(bytesPerRow / 256) * 256;
-    std::vector<float> upload = data;
-    if (alignedBytesPerRow != bytesPerRow) {
-        const size_t srcRowFloats = size_t(w * 4);
-        const size_t dstRowFloats = size_t(alignedBytesPerRow / 4);
-        upload.assign(dstRowFloats * size_t(h), 0.0f);
-        for (size_t y = 0; y < size_t(h); ++y) {
-            for (size_t x = 0; x < srcRowFloats && y * srcRowFloats + x < data.size(); ++x) {
-                upload[y * dstRowFloats + x] = data[y * srcRowFloats + x];
-            }
-        }
-    }
-    std::vector<uint8_t> bytes(upload.size() * 4);
-    if (!upload.empty()) std::memcpy(bytes.data(), upload.data(), bytes.size());
-    TexelCopyBufferLayout layout;
-    layout.bytesPerRow = alignedBytesPerRow;
-    layout.rowsPerImage = h;
-    device_.writeTexture(TexelCopyTextureInfo{it->second->handle}, bytes, layout, extent(width, height));
+    TextureDescriptor descriptor;
+    descriptor.size = extent(width, height);
+    descriptor.format = u"rgba32float";
+    descriptor.usage = TextureUsage::TextureBinding | TextureUsage::CopyDst;
+    PendingTexture staged(device_);
+    auto& record = staged.record;
+    record = ownRecord(TextureRecord{});
+    record->handle = device_.createTexture(descriptor);
+    record->width = width;
+    record->height = height;
+    record->format = Value(u"rgba32float");
+    record->gpuFormat = record->format;
+    record->usage = descriptor.usage;
+    record->view = device_.createView(record->handle, {});
+    writeTextureRows(record->handle, data, width, height, 16);
+    if (current) device_.destroyTexture(current->handle);
+    setTexture(id, std::move(record));
 }
 
 const TextureRecord* WebGPUBackend::texture(const JsString& id) const {
@@ -582,20 +594,17 @@ std::optional<BlendState> WebGPUBackend::resolveBlendState(const Value& blend) c
 const ProgramInfo& WebGPUBackend::compileProgram(const JsString& id, const Value& spec, bool allowIncludes) {
     // resolveWGSLSource
     Value source = jsv::get(spec, u"wgsl");
-    if (!jsv::truthy(source)) source = jsv::get(spec, u"source");
-    if (!jsv::truthy(source)) {
-        // spec.fragment && !spec.fragment.includes('#version')
-        const Value fragment = jsv::get(spec, u"fragment");
-        bool glsl = false;
-        if (jsv::truthy(fragment)) {
-            if (fragment.is_string()) glsl = contains(fragment.as_string(), u"#version");
-            else if (!fragment.is_array()) throw JsError(u"TypeError", u"spec.fragment.includes is not a function");
-            else glsl = true;  // an array reaches the refusal below either way
+    for (const auto* key : {u"source", u"fragment"}) {
+        if (jsv::truthy(source)) break;
+        const auto candidate = jsv::get(spec, key);
+        if (candidate.is_string()) {
+            static const jsre::Regex glsl(u"(?:^|[\\n\\r\u2028\u2029])[ \\t]*#[ \\t]*version\\b|\\bvoid\\s+main\\s*\\(");
+            if (glsl.test(wgsl::stripComments(candidate.as_string()))) continue;
         }
-        source = jsv::truthy(fragment) && !glsl ? fragment : Value::null();
+        source = candidate;
     }
     if (jsv::truthy(source) && !source.is_string()) {
-        throw JsError(u"TypeError", u"a program source other than a string is outside the port");
+        throw JsError(u"TypeError", u"source.indexOf is not a function");
     }
     if (!jsv::truthy(source)) {
         if (jsv::get(spec, u"fragment").is_array()) {
@@ -611,8 +620,6 @@ const ProgramInfo& WebGPUBackend::compileProgram(const JsString& id, const Value
         : wgsl::IncludeResolver([](const JsString&) { return std::optional<JsString>{}; });
     const JsString expanded = wgsl::preprocessIncludes(jsv::to_string(source), resolver);
     const JsString processed = wgsl::injectDefines(expanded, jsv::truthy(defines) ? defines : Value(Object{}));
-    const bool hasCompute = wgsl::hasComputeEntry(processed);
-    const bool hasFragment = wgsl::hasFragmentEntry(processed);
     const wgsl::EntryPoints detected = wgsl::detectEntryPoints(processed);
     Object enhanced;
     for (const auto& [key, value] : jsv::entries(spec)) enhanced.set(key, value);
@@ -620,7 +627,7 @@ const ProgramInfo& WebGPUBackend::compileProgram(const JsString& id, const Value
     enhanced.set(u"vertexEntryPoint", detected.vertex ? Value(*detected.vertex) : jsv::get(spec, u"vertexEntryPoint"));
     enhanced.set(u"computeEntryPoint", detected.compute ? Value(*detected.compute) : jsv::get(spec, u"computeEntryPoint"));
     const Value enhancedSpec(std::move(enhanced));
-    if (hasCompute && !hasFragment) return compileComputeProgram(id, processed, enhancedSpec);
+    if (detected.compute && !detected.fragment) return compileComputeProgram(id, processed, enhancedSpec);
     return compileRenderProgram(id, processed, enhancedSpec);
 }
 
@@ -645,7 +652,7 @@ const ProgramInfo& WebGPUBackend::compileComputeProgram(const JsString& id, cons
     trackProgramHandle(info, info.pipeline);
     info.pipelines.emplace_back(info.entryPoint, info.pipeline);
     info.samplerTextureNames = wgsl::parseSamplerTextureUses(source);
-    info.sourceHasBindings = wgsl::hasShaderBindings(source);
+    info.hasReflectedBindings = true;
     info.uniforms = ProgramUniforms::fromSource(source, jsv::get(spec, u"uniformLayout"));
     programs_[id] = std::move(info);
     return programs_[id];
@@ -655,8 +662,8 @@ const ProgramInfo& WebGPUBackend::compileRenderProgram(const JsString& id, const
     ProgramInfo info;
     info.ownedHandles = ownProgram();
     info.bindings = wgsl::parseShaderBindings(source);
-    info.sourceHasBindings = wgsl::hasShaderBindings(source);
-    const bool hasVertex = wgsl::hasVertexEntry(source);
+    info.hasReflectedBindings = true;
+    const bool hasVertex = wgsl::detectEntryPoints(source).vertex.has_value();
     const Handle mainModule = device_.createShaderModule(source);
     trackProgramHandle(info, mainModule);
     if (const auto errors = device_.compilationErrors(mainModule); !errors.empty()) {
@@ -677,7 +684,6 @@ const ProgramInfo& WebGPUBackend::compileRenderProgram(const JsString& id, const
         }
         info.vertexEntryPoint = jsv::truthy(vertexEntry) ? entryPointName(vertexEntry) : defaultVertexEntry;
         const std::vector<wgsl::Binding> vertexBindings = wgsl::parseShaderBindings(vertexSource);
-        info.sourceHasBindings = info.sourceHasBindings || wgsl::hasShaderBindings(vertexSource);
         if (!vertexBindings.empty()) {
             // Merge, keeping the fragment's binding for a group and index both use.
             auto key = [](const wgsl::Binding& b) { return jsv::to_string(Value(b.group)) + u":" + jsv::to_string(Value(b.binding)); };
@@ -737,11 +743,12 @@ void WebGPUBackend::beginFrame() {
         uniformBufferPool_.push_back(activeUniformBuffers_.back());
         activeUniformBuffers_.pop_back();
     }
-    if (commandEncoder_) {
-        device_.release(commandEncoder_);
-        commandEncoder_ = 0;
-    }
+    abortFrame();
     commandEncoder_ = device_.createCommandEncoder();
+}
+
+void WebGPUBackend::abortFrame() noexcept {
+    if (commandEncoder_) device_.release(std::exchange(commandEncoder_, 0));
 }
 
 void WebGPUBackend::endFrame() {
@@ -801,14 +808,15 @@ Value WebGPUBackend::updateTextureFromPixels(const JsString& id, double width, d
         throw JsError(u"RangeError", u"updateTextureFromPixels: the pixels are not width * height * 4 bytes");
     }
     const auto it = textures_.find(id);
+    PendingTexture staged(device_);
     std::shared_ptr<TextureRecord> tex = it == textures_.end() ? nullptr : it->second;
     if (!tex || !jsv::strict_equals(tex->width, Value(width)) || !jsv::strict_equals(tex->height, Value(height))) {
-        if (tex) device_.destroyTexture(tex->handle);
         TextureDescriptor descriptor;
         descriptor.size = Extent3D{width, height, 1};
         descriptor.format = u"rgba8unorm";
         descriptor.usage = TextureUsage::TextureBinding | TextureUsage::CopyDst | TextureUsage::RenderAttachment;
-        std::shared_ptr<TextureRecord> record = ownRecord(TextureRecord{});
+        auto& record = staged.record;
+        record = ownRecord(TextureRecord{});
         record->handle = device_.createTexture(descriptor);
         record->view = device_.createView(record->handle, {});
         record->width = Value(width);
@@ -816,8 +824,8 @@ Value WebGPUBackend::updateTextureFromPixels(const JsString& id, double width, d
         record->format = Value(u"rgba8");
         record->gpuFormat = Value(u"rgba8unorm");
         record->isExternal = true;
-        tex = std::move(record);
-        setTexture(id, tex);
+        record->usage = descriptor.usage;
+        tex = record;
     }
     const auto rowBytes = size_t(width * 4);
     std::vector<uint8_t> data = rgba;
@@ -829,6 +837,10 @@ Value WebGPUBackend::updateTextureFromPixels(const JsString& id, double width, d
     }
     device_.writeTexture(TexelCopyTextureInfo{tex->handle}, data, TexelCopyBufferLayout{0, double(rowBytes), height},
                          Extent3D{width, height, 1});
+    if (staged.record) {
+        if (it != textures_.end()) destroyTexture(id);
+        setTexture(id, std::move(staged.record));
+    }
     return size(width, height);
 }
 
@@ -907,12 +919,13 @@ Pixels WebGPUBackend::readPixels(const JsString& textureId) {
         std::memcpy(&value, mapped.data() + size_t(index) * 4, 4);
         return double(value);
     };
+    const auto outRow = [&](double row) { return tex->topDown ? row : h - 1 - row; };
     if (singleHalf || singleFloat) {
         for (double row = 0; row < h; ++row) {
             for (double col = 0; col < w; ++col) {
                 const double srcPixel = row * bytesPerRow / bytesPerPixel + col;
                 const uint8_t gray = toByte(singleHalf ? float16ToFloat32(u16(srcPixel)) : f32(srcPixel));
-                const auto dstPixel = size_t((row * w + col) * 4);
+                const auto dstPixel = size_t((outRow(row) * w + col) * 4);
                 out.data[dstPixel] = out.data[dstPixel + 1] = out.data[dstPixel + 2] = gray;
                 out.data[dstPixel + 3] = 255;
             }
@@ -922,7 +935,7 @@ Pixels WebGPUBackend::readPixels(const JsString& textureId) {
             const double srcRowOffset = (row * bytesPerRow) / 2;
             for (double col = 0; col < w; col++) {
                 const double srcPixel = srcRowOffset + col * 4;
-                const size_t dstPixel = size_t((row * w + col) * 4);
+                const size_t dstPixel = size_t((outRow(row) * w + col) * 4);
                 for (int c = 0; c < 4; c++) out.data[dstPixel + size_t(c)] = toByte(float16ToFloat32(u16(srcPixel + c)));
             }
         }
@@ -931,14 +944,14 @@ Pixels WebGPUBackend::readPixels(const JsString& textureId) {
             const double srcRowOffset = (row * bytesPerRow) / 4;
             for (double col = 0; col < w; col++) {
                 const double srcPixel = srcRowOffset + col * 4;
-                const size_t dstPixel = size_t((row * w + col) * 4);
+                const size_t dstPixel = size_t((outRow(row) * w + col) * 4);
                 for (int c = 0; c < 4; c++) out.data[dstPixel + size_t(c)] = toByte(f32(srcPixel + c));
             }
         }
     } else {
         for (double row = 0; row < h; row++) {
             const size_t srcOffset = size_t(row * bytesPerRow);
-            const size_t dstOffset = size_t(row * w * 4);
+            const size_t dstOffset = size_t(outRow(row) * w * 4);
             const size_t end = std::min(mapped.size(), srcOffset + size_t(w * 4));
             if (srcOffset < end) std::copy(mapped.begin() + long(srcOffset), mapped.begin() + long(end), out.data.begin() + long(dstOffset));
         }
@@ -1283,9 +1296,9 @@ Handle WebGPUBackend::createBindGroup(const Value& pass, const ProgramInfo& prog
         }
     }
 
-    // A shader without declarations uses the legacy layout. A parsed MRT
-    // program needs the concrete pipeline created for its attachments.
-    if (bindings.empty() && !(program.module && program.sourceHasBindings)) {
+    // Reflection can produce an empty layout. Only a program supplied
+    // without reflection metadata needs the legacy entry builder.
+    if (bindings.empty() && !program.hasReflectedBindings) {
         return legacyBindGroup(pass, program, state);
     }
     if (!targetPipeline) throw JsError(u"TypeError", u"Cannot read properties of null (reading 'getBindGroupLayout')");
@@ -1360,12 +1373,12 @@ void WebGPUBackend::executePass(const Value& pass, const FrameState& state) {
 }
 
 std::optional<WebGPUBackend::Viewport> WebGPUBackend::resolveViewport(const Value& pass, const TextureRecord* tex) const {
-    if (tex && jsv::truthy(tex->width) && jsv::truthy(tex->height)) return Viewport{Value(0.0), Value(0.0), tex->width, tex->height};
     Value viewport = jsv::member(pass, u"viewportResolved");
     if (!jsv::truthy(viewport)) viewport = jsv::member(pass, u"viewport");
     if (jsv::truthy(viewport)) {
         return Viewport{jsv::member(viewport, u"x"), jsv::member(viewport, u"y"), jsv::member(viewport, u"w"), jsv::member(viewport, u"h")};
     }
+    if (tex && jsv::truthy(tex->width) && jsv::truthy(tex->height)) return Viewport{Value(0.0), Value(0.0), tex->width, tex->height};
     return std::nullopt;  // no canvas context
 }
 
@@ -1640,10 +1653,9 @@ void WebGPUBackend::executeMRTRenderPass(const Value& pass, ProgramInfo& program
     const JsString topology = jsv::strict_equals(drawMode, Value(u"points")) ? u"point-list" : u"triangle-list";
     const Handle pipeline = resolveMRTRenderPipeline(program, jsv::member(pass, u"blend"), topology, formats);
     HandleGuard passGuard(device_, device_.beginRenderPass(encoder(), descriptor));
-    if (viewportTex) {
-        const double w = jsv::to_number(viewportTex->width);
-        const double h = jsv::to_number(viewportTex->height);
-        device_.setViewport(passGuard.handle, 0, 0, w, h, 0, 1);
+    if (const auto viewport = resolveViewport(pass, viewportTex)) {
+        device_.setViewport(passGuard.handle, jsv::to_number(viewport->x), jsv::to_number(viewport->y),
+                            jsv::to_number(viewport->w), jsv::to_number(viewport->h), 0, 1);
     }
     HandleGuard bindGroupGuard(device_, createBindGroup(pass, program, state, pipeline));
     device_.setPipeline(passGuard.handle, pipeline);
@@ -1683,15 +1695,33 @@ std::vector<Value> WebGPUBackend::resolveWorkgroups(const Value& pass, const Fra
         }
         if (jsv::truthy(x) && jsv::truthy(y)) return {x, y, z};
     }
+    const TextureRecord* output = nullptr;
+    auto consider = [&](const Value& id) {
+        if (output || !jsv::truthy(id)) return;
+        const auto fromWrite = [&](const JsString& name) -> const TextureRecord* {
+            const Value* target = lookup(state.writeSurfaces, name);
+            return target && jsv::truthy(*target) ? textureFor(*target) : nullptr;
+        };
+        if (jsv::strict_equals(id, Value(u"outputTex")) && jsv::truthy(state.renderSurface))
+            output = fromWrite(jsv::to_property_key(state.renderSurface));
+        if (!output) output = fromWrite(jsv::to_property_key(id));
+        if (!output) {
+            if (const auto name = parseGlobalName(id); name && !name->empty()) output = fromWrite(*name);
+        }
+        if (!output) output = textureFor(id);
+    };
     const Value outputs = jsv::member(pass, u"outputs");
-    Value outputId = jsv::member(outputs, u"color");
-    if (!jsv::truthy(outputId)) {
-        const Array values = jsv::values(jsv::truthy(outputs) ? outputs : Value(Object{}));
-        outputId = values.empty() ? Value() : values[0];
+    if (jsv::truthy(outputs)) {
+        consider(jsv::member(outputs, u"color"));
+        for (const auto& id : jsv::values(outputs)) consider(id);
     }
-    const TextureRecord* output = jsv::truthy(outputId) ? textureFor(outputId) : nullptr;
-    if (output) {
-        return {Value(std::ceil(jsv::to_number(output->width) / 8)), Value(std::ceil(jsv::to_number(output->height) / 8)), Value(1.0)};
+    const Value storage = jsv::member(pass, u"storageTextures");
+    if (jsv::truthy(storage)) {
+        for (const auto& id : jsv::values(storage)) consider(id);
+    }
+    if (output && jsv::truthy(output->width) && jsv::truthy(output->height)) {
+        return {Value(std::ceil(jsv::to_number(output->width) / 8)), Value(std::ceil(jsv::to_number(output->height) / 8)),
+                jsv::truthy(output->depth) ? output->depth : Value(1.0)};
     }
     if (jsv::truthy(state.screenWidth) && jsv::truthy(state.screenHeight)) {
         return {Value(std::ceil(jsv::to_number(state.screenWidth) / 8)), Value(std::ceil(jsv::to_number(state.screenHeight) / 8)), Value(1.0)};
@@ -1875,31 +1905,45 @@ void WebGPUBackend::writeTextureRows(Handle textureHandle, const std::vector<flo
 Value WebGPUBackend::uploadMeshData(const JsString& meshId, const std::vector<float>& positions,
                                     const std::vector<float>& normals, const std::vector<float>& uvs,
                                     const Value& width, const Value& height, const Value& vertexCount) {
-    auto upload = [&](const JsString& id, const std::vector<float>& data) {
-        auto it = textures_.find(id);
-        if (it == textures_.end() || !jsv::strict_equals(it->second->width, width) ||
-            !jsv::strict_equals(it->second->height, height)) {
-            if (it != textures_.end()) device_.destroyTexture(it->second->handle);
-            TextureDescriptor descriptor;
-            descriptor.size = extent(width, height);
-            descriptor.format = u"rgba32float";
-            descriptor.usage = TextureUsage::TextureBinding | TextureUsage::CopyDst | TextureUsage::RenderAttachment |
-                               TextureUsage::StorageBinding;
-            std::shared_ptr<TextureRecord> record = ownRecord(TextureRecord{});
-            record->handle = device_.createTexture(descriptor);
-            record->view = device_.createView(record->handle, {});
-            record->width = width;
-            record->height = height;
-            record->format = Value(u"rgba32f");
-            record->gpuFormat = Value(u"rgba32float");
-            setTexture(id, std::move(record));
-            it = textures_.find(id);
-        }
-        writeTextureRows(it->second->handle, data, width, height, 16);
+    PendingTexture pos(device_), norm(device_), uv(device_);
+    struct Plane {
+        JsString id;
+        const std::vector<float>& data;
+        PendingTexture& staged;
+        std::shared_ptr<TextureRecord> current;
     };
-    upload(u"global_" + meshId + u"_positions", positions);
-    upload(u"global_" + meshId + u"_normals", normals);
-    upload(u"global_" + meshId + u"_uvs", uvs);
+    const auto prefix = u"global_" + meshId;
+    Plane planes[] = {{prefix + u"_positions", positions, pos, {}},
+                      {prefix + u"_normals", normals, norm, {}},
+                      {prefix + u"_uvs", uvs, uv, {}}};
+    for (auto& plane : planes) {
+        plane.current = textureRecord(plane.id);
+        if (plane.current && jsv::strict_equals(plane.current->width, width) &&
+            jsv::strict_equals(plane.current->height, height)) continue;
+        TextureDescriptor descriptor;
+        descriptor.size = extent(width, height);
+        descriptor.format = u"rgba32float";
+        descriptor.usage = TextureUsage::TextureBinding | TextureUsage::CopyDst | TextureUsage::RenderAttachment |
+                           TextureUsage::StorageBinding;
+        auto& record = plane.staged.record;
+        record = ownRecord(TextureRecord{});
+        record->handle = device_.createTexture(descriptor);
+        record->view = device_.createView(record->handle, {});
+        record->width = width;
+        record->height = height;
+        record->format = Value(u"rgba32f");
+        record->gpuFormat = Value(u"rgba32float");
+        record->usage = descriptor.usage;
+        writeTextureRows(record->handle, plane.data, width, height, 16);
+    }
+    for (const auto& plane : planes) {
+        if (!plane.staged.record) writeTextureRows(plane.current->handle, plane.data, width, height, 16);
+    }
+    for (auto& plane : planes) {
+        if (!plane.staged.record) continue;
+        if (plane.current) device_.destroyTexture(plane.current->handle);
+        setTexture(plane.id, std::move(plane.staged.record));
+    }
     Object result;
     result.set(u"success", Value(true));
     result.set(u"vertexCount", vertexCount);
@@ -1910,14 +1954,23 @@ void WebGPUBackend::copyTexture(const JsString& srcId, const JsString& dstId) {
     const TextureRecord* srcTex = texture(srcId);
     const TextureRecord* dstTex = texture(dstId);
     if (!srcTex || !dstTex) return;  // the reference warns
-    if (!jsv::strict_equals(srcTex->width, dstTex->width) || !jsv::strict_equals(srcTex->height, dstTex->height) ||
-        srcTex->mipLevels > 1 || dstTex->mipLevels > 1) {
+    const auto format = [&](const TextureRecord& tex) {
+        return jsv::truthy(tex.gpuFormat) ? tex.gpuFormat
+            : resolveFormat(jsv::truthy(tex.format) ? tex.format : Value(u"rgba16float"));
+    };
+    const bool compatible = jsv::strict_equals(srcTex->width, dstTex->width) &&
+        jsv::strict_equals(srcTex->height, dstTex->height) && jsv::strict_equals(format(*srcTex), format(*dstTex)) &&
+        (!srcTex->usage || (srcTex->usage & TextureUsage::CopySrc)) &&
+        (!dstTex->usage || (dstTex->usage & TextureUsage::CopyDst));
+    if (srcTex->is3D || dstTex->is3D) {
+        if (!srcTex->is3D || !dstTex->is3D || !compatible || !jsv::strict_equals(srcTex->depth, dstTex->depth)) return;
+    } else if (!compatible || srcTex->mipLevels > 1 || dstTex->mipLevels > 1) {
         copyTextureScaled(srcId, dstId);
         return;
     }
     HandleGuard encoderGuard(device_, device_.createCommandEncoder());
     device_.copyTextureToTexture(encoderGuard.handle, TexelCopyTextureInfo{srcTex->handle}, TexelCopyTextureInfo{dstTex->handle},
-                                 extent(srcTex->width, srcTex->height));
+                                 extent(srcTex->width, srcTex->height, srcTex->is3D ? srcTex->depth : Value(1)));
     HandleGuard cmdGuard(device_, device_.finish(encoderGuard.handle));
     encoderGuard.disarm();
     device_.submit({cmdGuard.handle});

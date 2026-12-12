@@ -12,14 +12,8 @@ namespace libnoisemaker {
 
 namespace {
 
-// An effect is a STARTER (valid as a chain root, needs no pipeline input)
-// iff none of its passes consumes one of these upstream-surface inputs.
-// This mirrors tools/export-graph.mjs / tools/dump-validate.mjs -- the
-// rule the REAL graph-producing path uses -- NOT the per-effect `starter`
-// JSON field (e.g. mixer.channelCombine has starter:false in its JSON but
-// takes its inputs via surface kwargs, so it IS a starter and renders;
-// verified empirically: derived-vs-baked starter status disagrees on
-// exactly this one effect across the whole 210-effect catalog).
+// Match the graph compiler's starter rule. A pass that consumes an
+// upstream surface needs an input even when its catalog flag differs.
 const JsSet<JsText>& starterInputSentinels() {
     static const JsSet<JsText> s = {
         JsText(u"inputTex"), JsText(u"inputTex3d"), JsText(u"inputGeo"),
@@ -52,11 +46,7 @@ bool isValidIdentifier(const JsText& name) {
 // Verbatim port of renderer/canvas.js sanitizeEnumName: "Cell Scale" ->
 // "CellScale" (uppercase the char after each whitespace run, drop the
 // spaces), then strip remaining non-identifier chars; empty string if the
-// result is not a valid identifier (reference returns null). Cross-checked
-// against godot/addons/noisemaker/compiler/lang/effect_registry.gd's
-// char-by-char transcription of the same reference regexes. Confirmed
-// (dump-registry.mjs header comment) that this never actually changes a
-// name across the current 210-effect catalog -- ported for completeness.
+// result is not a valid identifier.
 JsText sanitizeEnumName(const JsText& name) {
     JsText result;
     int i = 0;
@@ -193,6 +183,7 @@ void EffectRegistry::applySetup(const Value& actionValue) {
             def.uniformValue = arg.value(JsText(u"uniform"));
             def.choicesValue = arg.value(JsText(u"choices"));
             def.defaultFromValue = arg.value(JsText(u"defaultFrom"));
+            def.inheritsSeed = arg.value(JsText(u"inheritsSeed")).toBool();
             spec.args.append(def);
         }
         if (!ops_.contains(name)) opOrder_.append(name);
@@ -336,6 +327,7 @@ void EffectRegistry::registerEffect(const std::string& rawJson) {
         if (hasChoicesField) pd.choicesValue = choicesVal;
         const JsValue defaultFromVal = gspec.value(JsText(u"defaultFrom"));
         if (defaultFromVal.isString()) pd.defaultFromValue = defaultFromVal;
+        pd.inheritsSeed = gspec.value(JsText(u"inheritsSeed")).toBool();
 
         spec.args.append(pd);
     }
@@ -487,6 +479,7 @@ JsObject EffectRegistry::opSpecToJson(const OpSpec& spec) {
         if (pd.hasMax()) arg.insert(JsText(u"max"), pd.maxValue);
         if (pd.hasUniform()) arg.insert(JsText(u"uniform"), pd.uniformValue);
         if (pd.hasChoices()) arg.insert(JsText(u"choices"), pd.choicesValue);
+        if (pd.inheritsSeed) arg.insert(JsText(u"inheritsSeed"), true);
         // NOTE: defaultFrom is deliberately NOT dumped -- dump-registry.mjs's
         // own op-arg shape never includes it (validator-internal only).
         args.append(arg);

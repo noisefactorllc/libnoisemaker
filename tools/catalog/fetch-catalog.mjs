@@ -30,8 +30,9 @@ async function bytes (path) {
 }
 
 const meta = JSON.parse((await bytes('deployment-meta.json')).toString('utf8'))
-if (meta.git_hash !== lock.commit) {
-  throw new Error(`deployment-meta.json: expected commit ${lock.commit}, got ${meta.git_hash}`)
+// A parity-only runtime correction can follow the published catalog.
+if (!lock.cdnCommit || meta.git_hash !== lock.cdnCommit) {
+  throw new Error(`deployment-meta.json: expected commit ${lock.cdnCommit}, got ${meta.git_hash}`)
 }
 const manifestBytes = await bytes('effects/manifest.json')
 const manifest = JSON.parse(manifestBytes.toString('utf8'))

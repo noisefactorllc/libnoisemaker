@@ -104,11 +104,7 @@ Value parse(const JsString& source) {
 }
 
 Value parse_tokens(const Value& tokens, const Value& options) {
-    if (!tokens.is_array()) throw std::invalid_argument("parse_tokens: tokens must be an array");
-    std::vector<Token> list;
-    list.reserve(tokens.as_array().size());
-    for (const Value& token : tokens.as_array()) list.push_back(tokenFromJson(token));
-    try { return libnoisemaker::parse(list, options); }
+    try { return libnoisemaker::parse(tokensFromValue(tokens), options); }
     catch (const DslSyntaxError& error) { rethrow_syntax(error); }
 }
 
@@ -119,17 +115,7 @@ Value validate(const Value& ast, const Registry& registry) {
 Value expand(const Value& validated, const Registry& registry, const Value& options) {
     const ExpandResult expanded =
         libnoisemaker::expand(JsObject(validated), RegistryAccess::of(registry), JsObject(options));
-    Array passes;
-    passes.reserve(expanded.passes.size());
-    for (const auto& pass : expanded.passes) passes.push_back(toRawPassJson(pass));
-    Object out;
-    out.set(u"passes", Value(std::move(passes)));
-    out.set(u"errors", expanded.errors.raw());
-    out.set(u"programs", expanded.programs.raw());
-    out.set(u"textureSpecs", expanded.textureSpecs.raw());
-    out.set(u"renderSurface", expanded.renderSurface.raw());
-    out.set(u"mediaSteps", expanded.mediaSteps.raw());
-    return Value(std::move(out));
+    return Value(expandResultJson(expanded));
 }
 
 Value compile_graph(const JsString& source, const Registry& registry, const Value& options) {

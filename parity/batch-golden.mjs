@@ -81,6 +81,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { deflateSync } from 'node:zlib'
 
+import { compileFixture } from '../tools/fixture-edition.mjs'
 import { loadPortableDefinition, portableSidecar } from '../tools/portable.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -756,7 +757,29 @@ function midiMessages (dslPath) {
   return messages
 }
 
-async function mintOne (page, opts, dslPath, dsl, expectedPassCount, programName, portable) {
+// The renderer caches an edition for the life of the page. Later fixtures
+// can add effects to the same host bundle without replacing its registry.
+async function supplyEdition (page, bundle) {
+  await page.evaluate(async ({ version, manifest, effects }) => {
+    const { Effect } = await import('/shaders/src/runtime/effect.js')
+    const renderer = window.__noisemakerCanvasRenderer
+    const provider = renderer._legacyShadersProvider ??= new Map()
+    if (!provider.has(version)) {
+      const definitions = new Map()
+      provider.set(version, {
+        manifest,
+        definitions,
+        loadEffect (id) {
+          if (!definitions.has(id)) throw new Error('Missing legacy effect: ' + id)
+          return new Effect(structuredClone(definitions.get(id)))
+        }
+      })
+    }
+    for (const [id, def] of Object.entries(effects)) provider.get(version).definitions.set(id, def)
+  }, bundle)
+}
+
+async function mintOne (page, opts, dslPath, dsl, expectedPassCount, programName, portable, bundle) {
   await sizePage(page, opts.size)
   await installAsyncInitTracker(page)
   await page.evaluate(() => {
@@ -769,9 +792,11 @@ async function mintOne (page, opts, dslPath, dsl, expectedPassCount, programName
     }
   })
   if (portable) await registerPortable(page, portable)
+  if (bundle) await supplyEdition(page, bundle)
   await runDsl(page, dsl, expectedPassCount)
 
   const graph = await pageGraph(page)
+  if ((graph.shaders ?? null) !== (bundle?.version ?? null)) throw new Error('Unexpected shader edition')
   const meshes = await meshPlan(graph, dslPath)
   if (meshes) await applyMeshPlan(page, meshes)
   const midi = midiMessages(dslPath)
@@ -842,6 +867,22 @@ async function mintOne (page, opts, dslPath, dsl, expectedPassCount, programName
     return { cleared, staleGlobals }
   }, { keep: hostTextures })
   if (reset.error) throw new Error(`state reset failed: ${reset.error}`)
+
+  const surfaces = dslPath.replace(/\.dsl$/, '.surfaces.json')
+  if (existsSync(surfaces)) {
+    await page.evaluate(inputs => {
+      const renderer = window.__noisemakerCanvasRenderer
+      for (const [name, { width, height, data }] of Object.entries(inputs)) {
+        const canvas = document.createElement('canvas')
+        canvas.width = width
+        canvas.height = height
+        const image = new ImageData(new Uint8ClampedArray(data), width, height)
+        canvas.getContext('2d').putImageData(image, 0, 0)
+        const { read, write } = renderer.pipeline.surfaces.get(name)
+        for (const id of [read, write]) renderer.updateTextureFromSource(id, canvas, { flipY: false })
+      }
+    }, JSON.parse(readFileSync(surfaces, 'utf8')))
+  }
 
   const probePasses = opts.dumpPasses && opts.dumpTextures.length > 0
   if (opts.dumpTextures.length) await installProbeHelpers(page)
@@ -1043,14 +1084,15 @@ async function main () {
               try {
                 const dsl = readFileSync(dslPath, 'utf8')
                 const portable = await portableFor(dslPath)
-                const expectedPassCount = ref.compileGraph(dsl).passes.length
+                const { graph, bundle } = await compileFixture(ref, dsl)
+                const expectedPassCount = graph.passes.length
                 // The fixture's earlier goldens and captures; its candidates
                 // (<name>.candidate*.png) belong to the renderer.
                 for (const file of readdirSync(opts.outDir)) {
                   if (file.startsWith(`${programName}.`) && !file.startsWith(`${programName}.candidate`) &&
                     /\.(png|bin)$|\.passes\.json$/.test(file)) unlinkSync(join(opts.outDir, file))
                 }
-                const info = await mintOne(page, opts, dslPath, dsl, expectedPassCount, programName, portable)
+                const info = await mintOne(page, opts, dslPath, dsl, expectedPassCount, programName, portable, bundle)
                 const notes = session.getConsoleMessages().map(m => m.text)
                 session.clearConsoleMessages()
                 process.stderr.write(`[batch-golden] (${minted.size + 1}/${total}) ${programName}: ok ${Date.now() - t0}ms` +

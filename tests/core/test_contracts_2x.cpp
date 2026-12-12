@@ -3,6 +3,7 @@
 // definition admission.
 
 #include "core/catalog/legacy_1x.h"
+#include "core/edit/transform.h"
 #include "core/edit/unparser.h"
 #include "core/graph/dsl_compiler.h"
 #include "core/graph/expander.h"
@@ -250,6 +251,88 @@ EffectRegistry makeTestRegistry() {
       ]
     })");
 
+    regJson(u"user/storeNamed", R"({
+      "namespace": "user",
+      "name": "storeNamed",
+      "func": "storeNamed",
+      "starter": true,
+      "globals": {
+        "direction": {
+          "type": "vec3",
+          "uniform": "direction",
+          "default": [
+            0,
+            0,
+            0
+          ],
+          "min": -5,
+          "max": [
+            1,
+            2,
+            3
+          ]
+        }
+      },
+      "textures": {
+        "work": {
+          "width": "100%",
+          "height": "100%",
+          "format": "rgba8unorm"
+        }
+      },
+      "passes": [
+        {
+          "name": "fill",
+          "type": "compute",
+          "program": "fill",
+          "workgroups": [
+            8,
+            8,
+            1
+          ],
+          "storageTextures": {
+            "outputBuffer": "work"
+          }
+        },
+        {
+          "name": "copy",
+          "program": "copy",
+          "inputs": {
+            "workTex": "work"
+          },
+          "outputs": {
+            "fragColor": "outputTex"
+          },
+          "uniforms": {
+            "shift": "direction"
+          }
+        }
+      ]
+    })");
+
+    regJson(u"user/storeDirect", R"({
+      "namespace": "user",
+      "name": "storeDirect",
+      "func": "storeDirect",
+      "starter": true,
+      "globals": {},
+      "passes": [
+        {
+          "name": "fill",
+          "type": "compute",
+          "program": "fill",
+          "workgroups": [
+            8,
+            8,
+            1
+          ],
+          "storageTextures": {
+            "outputBuffer": "outputTex"
+          }
+        }
+      ]
+    })");
+
     reg.loadDefinitions(defs.raw());
     return reg;
 }
@@ -450,6 +533,87 @@ int main() {
         check(!written.isEmpty() && written == read, "declared cooperatingGroups share their declared global resource");
     }
 
+    // A keyed storage target must be the same texture in the writer,
+    // sampler, allocation table and element state.
+    {
+        const JsObject graph(libnoisemaker::Value(libnoisemaker::compileGraphJson(
+            u"search user\nstoreNamed(_id: \"probe\").write(o0)\nrender(o0)\n", reg)));
+        const auto passes = graph.value(u"passes").toArray();
+        const JsText work(u"id_probe@user.storeNamed_work");
+        const auto fill = passes.at(0).toObject();
+        const auto copy = passes.at(1).toObject();
+        check(!fill.contains(u"outputs") && fill.value(u"storageTextures").toObject().value(u"outputBuffer") == work
+                  && copy.value(u"inputs").toObject().value(u"workTex") == work,
+              "storage-only writer and copy pass agree on the keyed texture");
+        check(graph.value(u"elementKeys").toObject().value(u"probe") == JsValue(libnoisemaker::json::parse(R"({
+          "op":"user.storeNamed","key":"id_probe@user.storeNamed","state":{"work":"id_probe@user.storeNamed_work"}
+        })")), "element state records the texture under its authored identity");
+        check(graph.value(u"textures").toObject().value(work).toObject().value(u"usage")
+                  == JsValue(JsArray{u"render", u"sample", u"copySrc", u"copyDst", u"storage"})
+                  && graph.value(u"allocations").toObject().value(work) == JsText(u"phys_0")
+                  && graph.value(u"allocations").toObject().value(u"node_0_out") == JsText(u"phys_1"),
+              "storage usage and distinct allocations survive through the copy");
+        const auto specs = copy.value(u"uniformSpecs").toObject();
+        check(specs.value(u"shift") == JsValue(libnoisemaker::json::parse(
+                  R"({"type":"vec3","min":[-5,-5,-5],"max":[1,2,3]})"))
+                  && specs.value(u"shift") == specs.value(u"direction"),
+              "renamed vec3 uniform inherits scalar and per-component bounds");
+        check(graph.value(u"camera") == JsValue(libnoisemaker::json::parse(R"({
+          "source":"default","fields":{"pos":[0,0,5],"target":[0,0,0],"up":[0,1,0],
+          "fov":60,"height":2,"near":0.1,"far":1000},"bound":[]
+        })")), "ordinary graph carries the default view");
+    }
+    {
+        const JsObject direct(libnoisemaker::Value(libnoisemaker::compileGraphJson(
+            u"search user\nstoreDirect().write(o0)\nrender(o0)\n", reg)));
+        const auto passes = direct.value(u"passes").toArray();
+        check(passes.size() == 1 && !direct.contains(u"elementKeys")
+                  && passes.at(0).toObject().value(u"storageTextures").toObject().value(u"outputBuffer") == JsText(u"global_o0")
+                  && direct.value(u"allocations").toObject().isEmpty(),
+              "a final storage write goes to the surface without a pooled copy");
+        const JsObject chained(libnoisemaker::Value(libnoisemaker::compileGraphJson(
+            u"search user, filter\nstoreDirect().text().write(o0)\nrender(o0)\n", reg)));
+        const auto chain = chained.value(u"passes").toArray();
+        check(chain.at(0).toObject().value(u"storageTextures").toObject().value(u"outputBuffer") == JsText(u"node_0_out")
+                  && chain.at(1).toObject().value(u"inputs").toObject().value(u"inputTex") == JsText(u"node_0_out")
+                  && chained.value(u"textures").toObject().value(u"node_0_out").toObject().value(u"usage")
+                      == JsValue(JsArray{u"render", u"sample", u"storage", u"copySrc", u"copyDst"}),
+              "an intermediate storage write supplies a storage-capable chain input");
+    }
+    {
+        const JsObject graph(libnoisemaker::Value(libnoisemaker::compileGraphJson(
+            u"search synth, filter\nnoise().coopWriter(_id: \"abc\").coopReader(_id: \"def\").write(o0)\nrender(o0)\n", reg)));
+        const auto reader = graph.value(u"stepStateKeys").toObject().value(u"2").toObject();
+        check(reader.value(u"shared").toObject().value(u"global_shared") == JsValue(libnoisemaker::json::parse(R"({
+          "step":2,"op":"filter.coopReader","identity":"def","group":"sharedLoop","role":"reader",
+          "resource":"global_shared","resourceRole":"read","ownerStep":1,"ownerOp":"filter.coopWriter",
+          "ownerIdentity":"abc","ownerKey":"id_abc@filter.coopWriter","key":"global_shared_id_abc@filter.coopWriter"
+        })")), "a reader records the cooperating writer's step, identity and scoped name");
+    }
+
+    // A starter can replace an interior effect only in the current edition.
+    for (const bool legacy : {false, true}) {
+        const JsText source = JsText(u"search synth, filter\n") + (legacy ? u"shaders 1\n" : u"")
+                            + u"noise().text().write(o0)\nrender(o0)\n";
+        const auto compiled = libnoisemaker::validate(parseSrc(source), reg).raw();
+        const libnoisemaker::Value empty(libnoisemaker::Object{});
+        const auto replace = [&](const char16_t* name) {
+            return JsObject(libnoisemaker::replace_effect(compiled, 1, name, empty, empty, reg));
+        };
+        const auto changed = replace(u"synth.noise");
+        check(changed.value(u"success").toBool() == !legacy, "transform enforces inline starter edition rules");
+        if (!legacy && changed.value(u"success").toBool()) {
+            const auto chain = changed.value(u"program").toObject().value(u"plans").toArray().at(0)
+                                   .toObject().value(u"chain").toArray();
+            check(chain.at(1).toObject().value(u"inlineStarter").toBool()
+                      && chain.at(1).toObject().value(u"op") == JsText(u"synth.noise"),
+                  "replacement preserves inline starter metadata");
+        }
+        check(replace(u"\u00a0").value(u"error") == JsText(u"Invalid replacement effect name: expected a non-empty string")
+                  && !replace(u"toString").value(u"success").toBool(),
+              "transform rejects whitespace and inherited names");
+    }
+
     // 5. Portable v2 format admission + new 2.x definition fields + object-keyed passes.
     {
         const JsObject validV2(libnoisemaker::json::parse(R"({
@@ -574,8 +738,8 @@ int main() {
         for (const auto& p : exp1.passes) {
             if (p.effectFunc.toString() == JsText(u"behSt")) legBeh = &p;
         }
-        check(legBeh && !legBeh->inheritsStateSize && legBeh->uniforms.value(JsText(u"stateSize")).toDouble() == 256.0,
-              "shaders 1 preserves 1.x downstream stateSize overwrite");
+        check(legBeh && legBeh->inheritsStateSize && legBeh->uniforms.value(JsText(u"stateSize")).toDouble() == 64.0,
+              "shaders 1 keeps the emitter's stateSize downstream");
     }
 
     // 7. particle surface forwarding + _id: externalTexture keying.
@@ -661,7 +825,7 @@ int main() {
               "2.x uniformSpecs emits type:\"int\" for int globals");
     }
 
-    // 8. Portable v2 [2]-only admission (rejects Portable v1, admits format-less legacy version)
+    // 8. Portable v2 [2]-only admission (rejects Portable v1, and package fields with no format)
     //    plus strict tiling/loopLevel validation.
     {
         const JsObject portableV1(libnoisemaker::json::parse(R"({
@@ -684,8 +848,9 @@ int main() {
           "globals": {},
           "passes": [{ "name": "main", "program": "formatlessLegacy", "inputs": {}, "outputs": { "fragColor": "outputTex" } }]
         })"));
-        check(libnoisemaker::validateEffectDefinition(formatlessLegacy).empty(),
-              "Format-less legacy definition carrying version field is admitted");
+        const auto formatlessErrors = libnoisemaker::validateEffectDefinition(formatlessLegacy);
+        check(formatlessErrors.size() == 1 && formatlessErrors[0] == "Unknown definition field 'version'",
+              "version is a package field: a definition with no format marker has none");
 
         const JsObject validOverlapNoise(libnoisemaker::json::parse(R"({
           "format": "noisemaker-portable-effect",
@@ -795,6 +960,18 @@ int main() {
                 }
             }
             check(hasWgsl, "compiled legacy graph attaches immutable legacy 1.x WGSL source");
+            const JsText points = JsText(u"search synth, render\nshaders ") + tc.pragma +
+                                  u"\nnoise().pointsRender(viewMode: perspective).write(o0)";
+            const JsObject draws(libnoisemaker::Value(libnoisemaker::compileGraphJson(points, embeddedReg)));
+            const JsObject programs = draws.value(u"programs").toObject();
+            JsList names;
+            for (auto it = programs.constBegin(); it != programs.constEnd(); ++it) {
+                if (it.key().startsWith(JsText(u"node_1_"))) names.append(it.key());
+            }
+            check(names == JsList{u"node_1_blend", u"node_1_copy", u"node_1_deposit", u"node_1_diffuse",
+                                          u"node_1_deposit__VIEW_MODE_0", u"node_1_deposit__VIEW_MODE_1",
+                                          u"node_1_deposit__VIEW_MODE_2"},
+                  "legacy graph keeps bundle program order independently of draw order");
         }
 
         // Different immutable legacy editions emit distinct edition-pinned WGSL bytes (synth.roll).
@@ -803,16 +980,12 @@ int main() {
                 u"search synth\nshaders 1\nroll().write(o0)\nrender(o0)\n", embeddedReg)));
             const JsObject g353(libnoisemaker::Value(libnoisemaker::compileGraphJson(
                 u"search synth\nshaders 1.0.353\nroll().write(o0)\nrender(o0)\n", embeddedReg)));
-            auto firstWgsl = [](const JsObject& graph) -> JsText {
-                const JsObject progs = graph.value(JsText(u"programs")).toObject();
-                for (auto it = progs.constBegin(); it != progs.constEnd(); ++it) {
-                    const JsValue w = it.value().toObject().value(JsText(u"wgsl"));
-                    if (w.isString() && !w.toString().isEmpty()) return w.toString();
-                }
-                return JsText();
+            // The copy program is identical across editions. Compare the roll program itself.
+            const auto rollWgsl = [](const JsObject& graph) {
+                return graph.value(u"programs").toObject().value(u"node_0_roll").toObject().value(u"wgsl").toString();
             };
-            const JsText w1 = firstWgsl(g1);
-            const JsText w353 = firstWgsl(g353);
+            const JsText w1 = rollWgsl(g1);
+            const JsText w353 = rollWgsl(g353);
             check(!w1.isEmpty() && !w353.isEmpty() && w1 != w353,
                   "shaders 1 (1.5.48) and shaders 1.0.353 emit distinct immutable WGSL bytes for synth.roll");
         }
@@ -984,11 +1157,13 @@ int main() {
             check(!exp.passes.isEmpty(), "choiceProbe expanded");
             if (!exp.passes.isEmpty()) {
                 const JsObject specs = exp.passes[0].uniformSpecs;
+                const bool legacy = JsText(pragma) == JsText(u"shaders 1\n");
                 check(specs.value(JsText(u"count")).toObject().value(JsText(u"type")).toString() == JsText(u"int"),
                       "uniformSpecs emits type:'int' for non-choice int in both 2.x and 1.x");
-                check(specs.value(JsText(u"mode")).toObject().value(JsText(u"type")).toString() == JsText(u"int")
-                          && !specs.value(JsText(u"mode")).toObject().value(JsText(u"legacyRound")).toBool(false),
-                      "uniformSpecs emits choice-int without legacyRound when non-conditional in both editions");
+                const JsObject mode = specs.value(JsText(u"mode")).toObject();
+                check(mode.value(JsText(u"type")).toString() == (legacy ? JsText() : JsText(u"int"))
+                          && !mode.value(JsText(u"legacyRound")).toBool(false),
+                      "uniformSpecs types a non-conditional choice-int in 2.x only, without legacyRound");
                 check(specs.value(JsText(u"blend")).toObject().value(JsText(u"type")).toString() == JsText(u"int")
                           && specs.value(JsText(u"blend")).toObject().value(JsText(u"legacyRound")).toBool(false),
                       "uniformSpecs emits choice-int legacyRound:true when conditional in both editions");
@@ -1005,7 +1180,7 @@ int main() {
           "name": "SurfacePkg",
           "namespace": "user",
           "func": "surfacePkg",
-          "feature": "effects",
+          "feature": "gltf",
           "includes": ["shared/hash.glsl"],
           "capabilities": [],
           "cooperatingGroups": [

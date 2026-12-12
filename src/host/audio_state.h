@@ -62,7 +62,7 @@ public:
 
     // reference updateFromAnalyser(analyser, smoothing): reads the
     // analyser's byte frequency data, then updates low/mid/high (rolling
-    // average over `smoothing` frames, clamped 1..10), fft and vol.
+    // average over `smoothing` whole frames, clamped 1..10), fft and vol.
     void updateFromAnalyser(AudioAnalyzer& analyser, double smoothing = 5);
     // The same update from byte frequency data the host already holds.
     void updateFromFrequencyData(const std::uint8_t* data, int count, double smoothing = 5);

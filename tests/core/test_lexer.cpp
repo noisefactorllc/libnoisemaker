@@ -442,15 +442,54 @@ int main() {
               "token JSON round-trip preserves position");
     }
     {
+        // Only the keyword table's own names are keywords.
         const auto inherited = libnoisemaker::lexTokens(u"constructor __proto__ toString");
-        const libnoisemaker::Value functionToken = libnoisemaker::toJson(inherited[0]);
-        const libnoisemaker::Value objectToken = libnoisemaker::toJson(inherited[1]);
-        check(!functionToken.as_object().has(u"type")
-                  && objectToken.as_object().find(u"type")->is_object(),
-              "inherited object-prototype token types preserve JSON omission/object shape");
-        check(inherited[0].type == u"function Object() { [native code] }"
-                  && inherited[1].type == u"[object Object]",
-              "inherited token types preserve JS error-message coercion");
+        check(inherited[0].type == libnoisemaker::TokenType::IDENT && inherited[1].type == libnoisemaker::TokenType::IDENT
+                  && inherited[2].type == libnoisemaker::TokenType::IDENT,
+              "names that JavaScript objects inherit are identifiers");
+    }
+    {
+        // A surface name ends where the word ends.
+        bool ok = true;
+        for (const char16_t* word : {u"o0x", u"s1_", u"vol2d", u"geo0a", u"xyz1_", u"vel0z", u"rgba0b", u"mesh0c"}) {
+            const auto tokens = libnoisemaker::lexTokens(word);
+            ok = ok && tokens.size() == 2 && tokens[0].type == libnoisemaker::TokenType::IDENT && tokens[0].lexeme == word;
+        }
+        check(ok, "a word that only starts like a surface reference is an identifier");
+        const auto refs = libnoisemaker::lexTokens(u"o0 vol2");
+        check(refs[0].type == libnoisemaker::TokenType::OUTPUT_REF && refs[1].type == libnoisemaker::TokenType::VOL_REF,
+              "a whole surface reference keeps its type");
+    }
+    {
+        // Expected values are the reference lexer's for the same source.
+        struct Case { const char16_t* source; const char16_t* expr; size_t tokens; };
+        bool ok = true;
+        for (const Case& c : {
+                 Case{u"[1, () => time]", u"time", 6},
+                 Case{u"(() => f([1, 2], {a: 3}))", u"f([1, 2], {a: 3})", 4},
+                 Case{u"(() => \")\" + 1)", u"\")\" + 1", 4},
+                 Case{u"(() => a /* ) */ + b)", u"a /* ) */ + b", 4},
+                 Case{u"() => `a\n)` ; x", u"`a\n)`", 4},
+             }) {
+            const auto tokens = libnoisemaker::lexTokens(c.source);
+            bool found = false;
+            for (const auto& token : tokens) {
+                if (token.type == libnoisemaker::TokenType::FUNC) found = token.lexeme == c.expr;
+            }
+            ok = ok && found && tokens.size() == c.tokens;
+        }
+        check(ok, "a function body ends outside its own brackets, strings and comments");
+        const auto message = [](const char16_t* source) {
+            try {
+                libnoisemaker::lexTokens(source);
+            } catch (const libnoisemaker::DslSyntaxError& e) {
+                return std::string(e.what());
+            }
+            return std::string();
+        };
+        check(message(u"x\n(() => 'a)").ends_with("Unterminated string literal at line 2 col 8")
+                  && message(u"(() => a /* b)").ends_with("Unterminated comment at line 1 col 10"),
+              "an open string or comment in a function body is an error at its own position");
     }
     if (g_failures == 0) {
         std::printf("ALL PASS (test_lexer)\n");

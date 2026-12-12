@@ -14,7 +14,10 @@ def main() -> None:
     header = Path(sys.argv[3])
     root = Path(__file__).resolve().parents[2]
     lock = json.loads((root / "parity/reference.json").read_text())
-    paths = sorted(p for p in catalog.rglob("*") if p.is_file())
+    # catalog_find() searches these names in byte order. Path objects do not
+    # sort that way on Windows, where their comparison ignores case.
+    paths = sorted((p for p in catalog.rglob("*") if p.is_file()),
+                   key=lambda p: p.relative_to(catalog).as_posix().encode())
     output.parent.mkdir(parents=True, exist_ok=True)
     header.parent.mkdir(parents=True, exist_ok=True)
     with output.open("w") as cpp:
