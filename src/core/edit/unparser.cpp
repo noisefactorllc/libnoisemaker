@@ -452,6 +452,7 @@ JsString format_lossless_number(double number) {
     if (std::isnan(number)) return utf8_to_js("0 / 0");
     if (number == std::numeric_limits<double>::infinity()) return utf8_to_js("1 / 0");
     if (number == -std::numeric_limits<double>::infinity()) return utf8_to_js("-1 / 0");
+    if (number == 0.0 && std::signbit(number)) return utf8_to_js("-0");
     std::string s = js_to_utf8(js_number_to_string(number));
     auto e = s.find_first_of("eE");
     if (e == std::string::npos) return utf8_to_js(s);

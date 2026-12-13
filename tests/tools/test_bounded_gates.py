@@ -280,7 +280,8 @@ class BoundedGateTests(unittest.TestCase):
             result = subprocess.run([bash, (root / 'scripts/test').as_posix()], env=later_shard,
                                     capture_output=True, text=True, timeout=5)
             self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-            self.assertNotIn('ctest', result.stdout)
+            self.assertIn('[gate] start: ctest', result.stdout)
+            self.assertIn('-I 2,9999,8', result.stdout)
             self.assertIn('cmake', commands.read_text())
             commands.write_text('')
             first_shard = dict(env, NM_CHANGED_FILES='parity/x.json\n',
@@ -289,6 +290,7 @@ class BoundedGateTests(unittest.TestCase):
                                     capture_output=True, text=True, timeout=5)
             self.assertEqual(0, result.returncode, result.stdout + result.stderr)
             self.assertIn('[gate] start: ctest', result.stdout)
+            self.assertIn('-I 1,9999,8', result.stdout)
 
     def test_missing_duplicate_or_wrong_partition_receipt_cannot_pass(self):
         runner = self.runner()

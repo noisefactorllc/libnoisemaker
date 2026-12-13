@@ -116,9 +116,37 @@ bool isTruthy(const JsValue& v) {
     return false;
 }
 
+JsValue withNegativeZeros(const JsValue& source, const JsValue& copy);
+
 JsValue cloneJson(const JsValue& value) {
     if (!value.isObject() && !value.isArray()) return value;
-    return json::parse(json::stringify(value.raw()));
+    return withNegativeZeros(value, json::parse(json::stringify(value.raw())));
+}
+
+// JSON writes a negative zero as 0. Put the sign back wherever the source
+// held one, so the JSON copy differs from the source in nothing else.
+JsValue withNegativeZeros(const JsValue& source, const JsValue& copy) {
+    if (source.isArray() && copy.isArray()) {
+        const JsArray src = source.toArray();
+        JsArray out = copy.toArray();
+        for (std::size_t i = 0; i < src.size() && i < out.size(); ++i)
+            out.replace(i, withNegativeZeros(src[i], out[i]));
+        return JsValue(std::move(out));
+    }
+    if (source.type() != JsValue::Object || copy.type() != JsValue::Object) return copy;
+    if (source.isFunction()) return copy;
+    JsObject out = copy.toObject();
+    const JsObject src = source.toObject();
+    for (auto it = src.constBegin(); it != src.constEnd(); ++it) {
+        if (!out.contains(it.key())) continue;
+        const JsValue& s = it.value();
+        if (s.isDouble() && s.toDouble() == 0.0 && std::signbit(s.toDouble())) {
+            out.insert(it.key(), JsValue(-0.0));
+        } else {
+            out.insert(it.key(), withNegativeZeros(s, out.value(it.key())));
+        }
+    }
+    return JsValue(std::move(out));
 }
 
 // Marks the validator leaves on the nodes of a `let` value. They are hidden

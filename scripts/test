@@ -20,7 +20,9 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 build_dir="${NM_TEST_BUILD_DIR:-$repo_root/build-test}"
-jobs="${NM_TEST_JOBS:-4}"
+jobs="${NM_TEST_JOBS:-$(nproc 2>/dev/null || echo 4)}"
+case "$jobs" in (*[!0-9]*|'') jobs=4 ;; esac
+[[ "$jobs" -gt 8 ]] && jobs=8
 
 python=""
 for candidate in "${NM_PYTHON:-}" python3.14 python3.13 python3.12 python3; do
@@ -72,8 +74,10 @@ if $run_core; then
   cmake --build "$build_dir" --parallel "$jobs"
   # Under the gate shard split every shard rebuilds, and the shards together
   # still run the core tests once, so only the first shard runs them.
-  if [[ -z "${NM_SHARD_COUNT:-}" || "${NM_SHARD_INDEX:-0}" == "0" ]]; then
-    "$python" tools/run_gates.py --run ctest --test-dir "$build_dir" --output-on-failure --timeout 300
+  if [[ -n "${NM_SHARD_COUNT:-}" ]]; then
+    "$python" tools/run_gates.py --run ctest --test-dir "$build_dir" --output-on-failure --timeout 300 --parallel "$jobs" -I "$(( ${NM_SHARD_INDEX:-0} + 1 )),9999,${NM_SHARD_COUNT}"
+  elif [[ "${NM_SHARD_INDEX:-0}" == "0" ]]; then
+    "$python" tools/run_gates.py --run ctest --test-dir "$build_dir" --output-on-failure --timeout 300 --parallel "$jobs"
   fi
 fi
 if $run_tools; then
