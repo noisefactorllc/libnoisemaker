@@ -47,7 +47,8 @@ const OUT_DIR = resolve(process.env.NM_OUT_DIR)
 // Namespaces, mirrored from shaders/scripts/generate-shader-manifest.mjs.
 const NAMESPACES = [
   'classicNoisedeck', 'filter', 'filter3d',
-  'mixer', 'points', 'render', 'synth', 'synth3d'
+  'mixer', 'points', 'render', 'synth', 'synth3d',
+  'tiles', 'vj'
 ]
 
 // Bootstrap metadata — the `starter` flag is computed by the reference manifest

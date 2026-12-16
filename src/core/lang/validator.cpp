@@ -8,6 +8,7 @@
 #include "discrete_int.h"
 #include "draws.h"
 #include "effect_registry.h"
+#include "enum_paths.h"
 #include "enums.h"
 #include "migration_entries.h"
 #include "randomize.h"
@@ -688,6 +689,8 @@ private:
     // unparser writes choices by bare name, so `geometry: seed` and
     // `channel: a` must read back as written.
     bool isOwnChoice(const ParamDef& def, const JsText& name);
+    Value choicesTable(const ParamDef& def) const;
+    void unknownChoice(const JsValue& node, const ParamDef& def, const JsText& code = JsText(u"S003"));
     int compileElement(JsArray& chain, const JsObject& original, int current, bool allowStarterless,
                        const JsText& writeName, SplitOrigins& splitOrigins);
     void nameElement(Element& element, bool heldByLet, SplitOrigins& splitOrigins);
@@ -1951,10 +1954,6 @@ void Validator::declareVar(const JsObject& v) {
         if (outer != outerScope.end()) binding = outer->second;
     }
     expr = markLetIds(expr);
-    if (isStarterChain(expr)) {
-        const JsValue head = firstChainCall(expr);
-        if (!head.isUndefined()) pushDiag(JsText(u"S006"), head);
-    }
     const JsText exprType = nodeType(expr);
     if (expr.isUndefined() || expr.isNull()
         || (exprType == NodeKind::Ident
@@ -3446,14 +3445,28 @@ std::optional<double> Validator::enumNumber(const JsList& path) {
 }
 
 bool Validator::isOwnChoice(const ParamDef& def, const JsText& name) {
-    // Reference 29e76468 validator.js isOwnChoice: an inline choice whose
-    // value is a number, or a member of the param's own enum (enumPath or
-    // enum; ParamDef.enumPath already merges `spec.enum || spec.enumPath`),
-    // resolves as that choice even when the name shadows a state value.
-    if (def.hasChoices() && def.choicesObject().value(name).isDouble()) return true;
-    if (!def.hasEnumPath()) return false;
-    const JsValue resolved = resolveEnum(applyEnumPrefix(JsList{name}, normalizeMemberPath(def.enumPath)));
-    return resolved.isDouble();
+    // Reference validator.js isOwnChoice: a bare name the parameter defines
+    // itself, as an inline choice or a member of its enum, means that value
+    // even where it shadows a state value such as `seed` or `a`.
+    return !enum_paths::choice_value(choicesTable(def), name).is_undefined();
+}
+
+Value Validator::choicesTable(const ParamDef& def) const {
+    const Object project = reg_.enums().project().raw().as_object();
+    const Object standard = reg_.enums().std().raw().as_object();
+    return enum_paths::parameter_choices(def.enumPath.raw(), def.choicesValue.raw(), project, standard);
+}
+
+void Validator::unknownChoice(const JsValue& node, const ParamDef& def, const JsText& code) {
+    const JsText names = enum_paths::enum_alternatives(choicesTable(def));
+    if (names.isEmpty()) {
+        pushDiag(code, node);
+        return;
+    }
+    const JsValue ident = extractIdentifierName(node);
+    pushDiag(code, node,
+              JsText(u"Unknown value '%1' for '%2'. Valid values: %3")
+                  .arg(ident.isUndefined() ? JsText() : ident.toVariant(), def.name, names));
 }
 
 void Validator::resolveMemberArg(const ParamDef& def, const JsValue& node, const JsObject& call,
@@ -3469,6 +3482,15 @@ void Validator::resolveMemberArg(const ParamDef& def, const JsValue& node, const
     bool unusableNode = false;
     const JsText t = nodeType(node);
     if (t == NodeKind::Member) {
+        // A member written in its typed slot means that choice.
+        const Object project = reg_.enums().project().raw().as_object();
+        const Object standard = reg_.enums().std().raw().as_object();
+        const Value member = enum_paths::bare_member_name(node.raw(), def.enumPath.raw(), def.choicesValue.raw(),
+                                                         project, standard);
+        if (!member.is_undefined()) {
+            args.insert(argKey, enum_paths::choice_value(choicesTable(def), JsText(jsv::to_string(member))));
+            return;
+        }
         path = normalizeMemberPath(node.toObject().value(JsText(u"path")));
         rawMemberPath = path;
     } else if (t == NodeKind::Number || t == NodeKind::Boolean) {
@@ -3476,8 +3498,11 @@ void Validator::resolveMemberArg(const ParamDef& def, const JsValue& node, const
         args.insert(argKey, t == NodeKind::Boolean ? JsValue(n.value(JsText(u"value")).toBool() ? 1 : 0)
                                                      : n.value(JsText(u"value")));
         return;
-    } else if (t == NodeKind::Ident && stateValues().contains(node.toObject().value(JsText(u"name")).toString())
-               && !isOwnChoice(def, node.toObject().value(JsText(u"name")).toString())) {
+    } else if (t == NodeKind::Ident && isOwnChoice(def, node.toObject().value(JsText(u"name")).toString())) {
+        args.insert(argKey, enum_paths::choice_value(choicesTable(def),
+                                                     node.toObject().value(JsText(u"name")).toString()));
+        return;
+    } else if (t == NodeKind::Ident && stateValues().contains(node.toObject().value(JsText(u"name")).toString())) {
         // Reference member branch: `{fn: (state) => state[key]}`.
         args.insert(argKey, JsObject{{JsText(u"fn"), Value::function(node.toObject().value(JsText(u"name")).toString())}});
         return;
@@ -3502,7 +3527,7 @@ void Validator::resolveMemberArg(const ParamDef& def, const JsValue& node, const
     }
     if (!node.isUndefined() && !unusableNode) {
         if (t == NodeKind::Ident) {
-            pushDiag(JsText(u"S003"), node);
+            unknownChoice(node, def);
         } else if (!prefix.isEmpty() && !rawMemberPath.isEmpty() && !pathStartsWith(rawMemberPath, prefix)) {
             pushDiag(JsText(u"S001"), node,
                      JsText(u"Invalid enum value for '%1': expected path starting with '%2'").arg(def.name, prefix.join(u'.')));
@@ -3609,14 +3634,20 @@ void Validator::resolveStringArg(const ParamDef& def, const JsValue& node, const
         args.insert(argKey, node.toObject().value(JsText(u"value")));
         return;
     }
-    if (nodeType(node) == NodeKind::Ident && def.hasChoices()) {
-        const JsText name = node.toObject().value(JsText(u"name")).toString();
-        const JsObject choices = def.choicesObject();
-        if (choices.contains(name)) {
-            args.insert(argKey, choices.value(name));
-        } else {
-            pushDiag(JsText(u"S001"), node, JsText(u"Invalid choice '%1' for string parameter '%2'").arg(name, def.name));
+    if (def.hasChoices() && (nodeType(node) == NodeKind::Ident || nodeType(node) == NodeKind::Member)) {
+        const Object project = reg_.enums().project().raw().as_object();
+        const Object standard = reg_.enums().std().raw().as_object();
+        const Value bare = nodeType(node) == NodeKind::Ident
+            ? node.toObject().value(JsText(u"name")).raw()
+            : enum_paths::bare_member_name(node.raw(), def.enumPath.raw(), def.choicesValue.raw(),
+                                           project, standard);
+        const Value value = enum_paths::choice_value(choicesTable(def),
+                                                     bare.is_undefined() ? JsText() : JsText(jsv::to_string(bare)));
+        if (!value.is_string()) {
+            unknownChoice(node, def, JsText(u"S001"));
             args.insert(argKey, def.defaultValue);
+        } else {
+            args.insert(argKey, value);
         }
         return;
     }
@@ -3753,7 +3784,13 @@ void Validator::resolveNumericArg(const ParamDef& def, const JsValue& node, cons
         return;
     }
     if (t == NodeKind::Member) {
-        const JsValue cur = resolveEnum(normalizeMemberPath(node.toObject().value(JsText(u"path"))));
+        const Object project = reg_.enums().project().raw().as_object();
+        const Object standard = reg_.enums().std().raw().as_object();
+        const Value member = enum_paths::bare_member_name(node.raw(), def.enumPath.raw(), def.choicesValue.raw(),
+                                                         project, standard);
+        const JsValue cur = member.is_undefined()
+            ? resolveEnum(normalizeMemberPath(node.toObject().value(JsText(u"path"))))
+            : JsValue(enum_paths::choice_value(choicesTable(def), JsText(jsv::to_string(member))));
         if (cur.isDouble() || cur.isBool()) {
             const double num = cur.isBool() ? (cur.toBool() ? 1.0 : 0.0) : cur.toDouble();
             if (isInt) {
@@ -3796,26 +3833,13 @@ void Validator::resolveNumericArg(const ParamDef& def, const JsValue& node, cons
         args.insert(argKey, Value(std::move(value)));
         return;
     }
-    if (t == NodeKind::Ident && def.hasEnumPath()) {
-        const JsList prefix = normalizeMemberPath(def.enumPath);
-        const JsList path = prefix.isEmpty() ? JsList{identName} : (prefix + JsList{identName});
-        const JsValue resolved = resolveEnum(path);
+    if (t == NodeKind::Ident && (def.hasEnumPath() || def.hasChoices())) {
+        const JsValue resolved = JsValue(enum_paths::choice_value(choicesTable(def), identName));
         if (resolved.isDouble()) {
             args.insert(argKey, isInt ? discreteInt(resolved.toDouble())
                                       : JsValue(clampValue(resolved.toDouble(), def.minValue, def.maxValue)));
         } else {
-            pushDiag(JsText(u"S003"), node);
-            args.insert(argKey, def.defaultValue);
-        }
-        return;
-    }
-    if (t == NodeKind::Ident && def.hasChoices()) {
-        const JsValue choiceVal = def.choicesObject().value(identName);
-        if (choiceVal.isDouble()) {
-            args.insert(argKey, isInt ? discreteInt(choiceVal.toDouble())
-                                      : JsValue(clampValue(choiceVal.toDouble(), def.minValue, def.maxValue)));
-        } else {
-            pushDiag(JsText(u"S003"), node);
+            unknownChoice(node, def);
             args.insert(argKey, def.defaultValue);
         }
         return;
@@ -3835,12 +3859,19 @@ JsValue Validator::resolveAutomationEnum(const JsValue& nodeVal, const JsText& e
     JsValue resolved(JsValue::Undefined);
     const JsObject node = nodeVal.toObject();
     const JsText type = nodeType(nodeVal);
+    const Object standard = reg_.enums().std().raw().as_object();
     if (type == NodeKind::Number) {
         resolved = node.value(JsText(u"value"));
     } else if (type == NodeKind::Member) {
-        resolved = resolveEnum(normalizeMemberPath(node.value(JsText(u"path"))));
+        const Value member = enum_paths::bare_member_name(nodeVal.raw(), Value(enumName), Value(),
+                                                        standard, standard);
+        resolved = member.is_undefined()
+            ? resolveEnum(normalizeMemberPath(node.value(JsText(u"path"))))
+            : JsValue(enum_paths::choice_value(standard.find(enumName) ? *standard.find(enumName) : Value(),
+                                               JsText(jsv::to_string(member))));
     } else if (type == NodeKind::Ident) {
-        resolved = resolveEnum({enumName, node.value(JsText(u"name")).toString()});
+        resolved = JsValue(enum_paths::choice_value(standard.find(enumName) ? *standard.find(enumName) : Value(),
+                                                   node.value(JsText(u"name")).toString()));
     }
     if (resolved.isObject() && nodeType(resolved) == NodeKind::Number) {
         resolved = resolved.toObject().value(JsText(u"value"));
@@ -3864,7 +3895,15 @@ JsValue Validator::resolveAutomationEnum(const JsValue& nodeVal, const JsText& e
                                                                               : resolved.toVariant().toString());
             message = JsText(u"audio() band must resolve to an integer from 0 to 4 (got %1)").arg(got);
         }
-        pushDiag(JsText(u"S002"), nodeVal, message);
+        if (type == NodeKind::Ident) {
+            const Value table = standard.find(enumName) ? *standard.find(enumName) : Value();
+            pushDiag(JsText(u"S002"), nodeVal,
+                     message + JsText(u": '%1'. Valid values: %2")
+                                   .arg(node.value(JsText(u"name")).toString(),
+                                        enum_paths::enum_alternatives(table)));
+        } else {
+            pushDiag(JsText(u"S002"), nodeVal, message);
+        }
     }
     return fallback;
 }

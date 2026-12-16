@@ -358,6 +358,47 @@ Value Pipeline::clampVolumeSize(const Value& value) {
     return Value(clamped);
 }
 
+void Pipeline::resolveGraphTextureSizeFunctions() {
+    Array* list = passes();
+    if (!list) return;
+    std::unordered_map<JsString, double> resolvedByScope;
+    for (size_t index = 0; index < list->size(); ++index) {
+        Value& pass = (*list)[index];
+        const Value uniforms = jsv::member(pass, u"uniforms");
+        const Value scoped = jsv::member(pass, u"scopedParams");
+        if (!jsv::truthy(uniforms) || !jsv::truthy(scoped)) continue;
+        const Value specs = jsv::member(pass, u"uniformSpecs");
+        for (const auto& [name, scopedNameValue] : jsv::entries(scoped)) {
+            const JsString scopedName = jsv::to_property_key(scopedNameValue);
+            if (scopedName.empty()) continue;
+            if (name == u"volumeSize" && jsv::truthy(jsv::member(pass, u"inheritsVolumeSize"))) continue;
+            if (name == u"stateSize" && jsv::truthy(jsv::member(pass, u"inheritsStateSize"))) continue;
+            if (!jsv::in_operator(Value(name), uniforms)) continue;
+            const Value value = jsv::get(uniforms, name);
+            const Value spec = nullish(specs) ? Value() : jsv::get(specs, name);
+            if (!isRuntimeIntegerFunction(value, spec, graph_)) continue;
+            const auto found = resolvedByScope.find(scopedName);
+            if (found != resolvedByScope.end()) {
+                Object& target = pass.as_object()[u"uniforms"].as_object();
+                target.set(name, Value(found->second));
+                target.set(scopedName, Value(found->second));
+                continue;
+            }
+            const double raw = js::evaluateFrameNumber(jsv::get(value, u"fn").as_string(), globalUniforms_.as_object(),
+                                                      jsv::get(value, kIntegerCallSeed).as_number());
+            const auto coerced = coerceDiscreteInt(raw, jsv::get(spec, u"min"), jsv::get(spec, u"max"), true);
+            if (!coerced.ok)
+                throw JsError(u"RangeError", u"Automation value for integer parameter must be finite and within |round(value)| < 2^24 (got " +
+                                  jsv::to_string(Value(raw)) + u")");
+            Object& target = pass.as_object()[u"uniforms"].as_object();
+            target.set(name, Value(coerced.value));
+            target.set(scopedName, Value(coerced.value));
+            broadcastChainScopedParam(index, name, scopedName);
+            resolvedByScope[scopedName] = coerced.value;
+        }
+    }
+}
+
 void Pipeline::clampGraphVolumeSizes() {
     Array* list = passes();
     if (!list) return;
@@ -466,6 +507,7 @@ void Pipeline::refreshMipTargets() {
 }
 
 void Pipeline::createSurfaces() {
+    resolveGraphTextureSizeFunctions();
     clampGraphVolumeSizes();
     applyMrtFormatBudget();
 
@@ -1282,9 +1324,14 @@ Value* Pipeline::resolvePassUniforms(Value& pass, double time) {
     const Value uniforms = jsv::get(pass, u"uniforms");
     if (!jsv::truthy(uniforms)) return &pass;
 
-    // Clear the reused object: its keys stay, set to undefined.
+    // Drop the keys the pass does not carry: a stale key left behind would
+    // suppress the global uniform of the same name when the buffer merges.
     Object& resolved = resolvedUniforms_.as_object();
-    for (const JsString& key : resolved.keys()) resolved.set(key, Value());
+    const bool passIsObject = uniforms.is_object();
+    for (const JsString& key : resolved.keys()) {
+        if (!passIsObject || !uniforms.as_object().has(key)) resolved.erase(key);
+        else resolved.set(key, Value());
+    }
 
     bool hasOscillators = false;
     const Value uniformSpecs = jsv::get(pass, u"uniformSpecs");
@@ -1332,9 +1379,9 @@ Value* Pipeline::resolvePassUniforms(Value& pass, double time) {
     if (!hasOscillators) return &pass;
 
     Object& proxy = oscillatorPassProxy_.as_object();
-    for (const char16_t* key : {u"id", u"program", u"inputs", u"outputs", u"clear", u"blend", u"drawMode", u"count",
-                                u"repeat", u"conditions", u"viewport", u"viewportResolved", u"drawBuffers",
-                                u"storageTextures", u"samplerTypes", u"entryPoint", u"uniformSpecs"}) {
+    for (const char16_t* key : {u"id", u"program", u"effectKey", u"inputs", u"outputs", u"clear", u"blend",
+                                u"drawMode", u"count", u"repeat", u"conditions", u"viewport", u"viewportResolved",
+                                u"drawBuffers", u"storageTextures", u"samplerTypes", u"entryPoint", u"uniformSpecs"}) {
         proxy.set(key, jsv::get(pass, key));
     }
     // The proxy takes the resolved object; the next resolution fills the other.
@@ -1770,9 +1817,7 @@ double Pipeline::executeGraphPass(Value& originalPass, double time, std::unorder
     if (hasViewport) resolvePassViewport(originalPass, originalPass);
     Value* pass = resolvePassUniforms(originalPass, time);
     if (hasViewport) resolvePassViewport(*pass, originalPass);
-    // onUpdate uniforms bind only where the pass resolves no value. A
-    // pass rendered through the oscillator proxy gets none: the proxy
-    // carries no effectKey, in the reference as here.
+    // onUpdate uniforms bind only where the pass resolves no value.
     Value withRuntime;
     if (hasRuntimeUniforms_) {
         const Value effectKey = jsv::get(*pass, u"effectKey");

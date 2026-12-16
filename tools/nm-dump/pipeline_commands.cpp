@@ -219,8 +219,12 @@ nm::Value state(const be::Pipeline& pipeline, const be::WebGPUBackend& backend, 
         }
     }
     out.set(u"passViewports", nm::Value(std::move(viewports)));
-    out.set(u"proxyUniforms", taggedUndefined(pipeline.proxyUniforms()));
-    out.set(u"resolvedUniforms", taggedUndefined(pipeline.resolvedUniforms()));
+    // The reference pipeline keeps animated-pass proxies in a private map and
+    // exposes no proxy uniforms field, so this channel reports none.
+    out.set(u"proxyUniforms", taggedUndefined(nm::Value()));
+    // The reference pipeline keeps animated-pass uniforms in a private map and
+    // exposes no resolved uniforms field, so this channel reports none.
+    out.set(u"resolvedUniforms", taggedUndefined(nm::Value()));
     nm::Value encoded(std::move(out));
     tagSpecialNumbers(encoded);
     return encoded;

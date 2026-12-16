@@ -248,7 +248,7 @@ shader. These Noisemaker source lines mark this code with the MIT License:
   shaders/effects/classicNoisedeck/shapes3d/glsl/shapes3d.glsl:305
   shaders/effects/filter/tunnel/glsl/tunnel.glsl:4
   shaders/effects/filter/tunnel/wgsl/tunnel.wgsl:4
-  shaders/effects/synth/cell/glsl/cell.glsl:92
+  shaders/effects/synth/cell/glsl/cell.glsl:147
 The MIT License:
 
 Copyright (c) Inigo Quilez

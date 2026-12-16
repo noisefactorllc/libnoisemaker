@@ -1301,9 +1301,11 @@ Handle WebGPUBackend::createBindGroup(const Value& pass, const ProgramInfo& prog
     if (bindings.empty() && !program.hasReflectedBindings) {
         return legacyBindGroup(pass, program, state);
     }
+    // An automatic layout omits group 0 when the entry point uses no resources.
+    // The reference returns null and skips setBindGroup for that pass.
+    if (bindings.empty()) return 0;
     if (!targetPipeline) throw JsError(u"TypeError", u"Cannot read properties of null (reading 'getBindGroupLayout')");
     const auto layout = device_.getBindGroupLayout(targetPipeline, 0);
-    if (bindings.empty()) return device_.createBindGroup(layout, {});
     return createBindGroupFromEntries(layout, entries);
 }
 
@@ -1605,9 +1607,11 @@ void WebGPUBackend::executeRenderPass(const Value& pass, ProgramInfo& program, c
     }
     HandleGuard bindGroupGuard(device_, createBindGroup(pass, program, state, pipeline));
     device_.setPipeline(passGuard.handle, pipeline);
-    device_.setBindGroup(passGuard.handle, 0, bindGroupGuard.handle);
-    device_.release(bindGroupGuard.handle);
-    bindGroupGuard.disarm();
+    if (bindGroupGuard.handle) {
+        device_.setBindGroup(passGuard.handle, 0, bindGroupGuard.handle);
+        device_.release(bindGroupGuard.handle);
+        bindGroupGuard.disarm();
+    }
     if (viewport) {
         const double x = jsv::to_number(viewport->x);
         const double y = jsv::to_number(viewport->y);
@@ -1659,9 +1663,11 @@ void WebGPUBackend::executeMRTRenderPass(const Value& pass, ProgramInfo& program
     }
     HandleGuard bindGroupGuard(device_, createBindGroup(pass, program, state, pipeline));
     device_.setPipeline(passGuard.handle, pipeline);
-    device_.setBindGroup(passGuard.handle, 0, bindGroupGuard.handle);
-    device_.release(bindGroupGuard.handle);
-    bindGroupGuard.disarm();
+    if (bindGroupGuard.handle) {
+        device_.setBindGroup(passGuard.handle, 0, bindGroupGuard.handle);
+        device_.release(bindGroupGuard.handle);
+        bindGroupGuard.disarm();
+    }
     drawPass(passGuard.handle, pass, state, Value::null(), viewportTex);
     passGuard.disarm();
 }
@@ -1737,9 +1743,11 @@ void WebGPUBackend::executeComputePass(const Value& pass, ProgramInfo& program, 
     if (!commandEncoder_) throw JsError(u"TypeError", u"Cannot read properties of null (reading 'beginComputePass')");
     HandleGuard passGuard(device_, device_.beginComputePass(commandEncoder_));
     device_.setPipeline(passGuard.handle, pipeline);
-    device_.setBindGroup(passGuard.handle, 0, bindGroupGuard.handle);
-    device_.release(bindGroupGuard.handle);
-    bindGroupGuard.disarm();
+    if (bindGroupGuard.handle) {
+        device_.setBindGroup(passGuard.handle, 0, bindGroupGuard.handle);
+        device_.release(bindGroupGuard.handle);
+        bindGroupGuard.disarm();
+    }
     // dispatchWorkgroups(x, y = 1, z = 1)
     auto dimension = [](const Value& v) { return v.is_undefined() ? 1.0 : jsv::to_number(v); };
     const double x = jsv::to_number(workgroups[0]);
@@ -1831,9 +1839,11 @@ void WebGPUBackend::copyBufferToTexture(const FrameState& state, const Value& ou
     descriptor.colorAttachments.push_back(color);
     HandleGuard passGuard(device_, device_.beginRenderPass(encoder(), descriptor));
     device_.setPipeline(passGuard.handle, pipeline);
-    device_.setBindGroup(passGuard.handle, 0, bindGroupGuard.handle);
-    device_.release(bindGroupGuard.handle);
-    bindGroupGuard.disarm();
+    if (bindGroupGuard.handle) {
+        device_.setBindGroup(passGuard.handle, 0, bindGroupGuard.handle);
+        device_.release(bindGroupGuard.handle);
+        bindGroupGuard.disarm();
+    }
     device_.draw(passGuard.handle, 3, 1, 0, 0);
     device_.end(passGuard.handle);
     passGuard.disarm();
@@ -2023,9 +2033,11 @@ void WebGPUBackend::copyTextureScaled(const JsString& srcId, const JsString& dst
     const Handle layout = device_.getBindGroupLayout(pipeline, 0);
     HandleGuard bindGroupGuard(device_, device_.createBindGroup(layout, {BindGroupEntry{0, BindGroupEntry::Kind::TextureView, srcView},
                                                                          BindGroupEntry{1, BindGroupEntry::Kind::Buffer, dimsGuard.handle}}));
-    device_.setBindGroup(passGuard.handle, 0, bindGroupGuard.handle);
-    device_.release(bindGroupGuard.handle);
-    bindGroupGuard.disarm();
+    if (bindGroupGuard.handle) {
+        device_.setBindGroup(passGuard.handle, 0, bindGroupGuard.handle);
+        device_.release(bindGroupGuard.handle);
+        bindGroupGuard.disarm();
+    }
     device_.draw(passGuard.handle, 3, 1, 0, 0);
     device_.end(passGuard.handle);
     passGuard.disarm();

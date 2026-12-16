@@ -67,7 +67,7 @@ async function route (ref, id, original) {
   }
   if (id === 'solid') {
     assert.equal(record.originalSha256, 'c0c53ed6fdd9783489c9fd4817f2c526d74d6d06fa4496d6e3224624da544fef')
-    assert.deepEqual(migration.revision, { from: 0, to: 9 })
+    assert.deepEqual(migration.revision, { from: 0, to: 10 })
     const refusals = []
     for (const source of [original, input, original.replace('\n', '\nshaders 1\n')]) {
       refusals.push(await refusal(ref, source, [['S002', 'warning'], ['S009', 'error']]))

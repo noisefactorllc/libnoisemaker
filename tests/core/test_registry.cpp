@@ -307,7 +307,7 @@ int main() {
                   && dump.contains(libnoisemaker::JsText(u"paramAliases")) && dump.contains(libnoisemaker::JsText(u"effectAliases"))
                   && dump.contains(libnoisemaker::JsText(u"effectKeys")) && dump.size() == 5,
               "dumpSummary() has exactly the five gate keys");
-        check(dump.value(libnoisemaker::JsText(u"ops")).toObject().size() == 203, "dumpSummary().ops has 203 entries");
+        check(dump.value(libnoisemaker::JsText(u"ops")).toObject().size() == 403, "dumpSummary().ops has 403 entries");
         const libnoisemaker::JsObject remapArg = dump.value(libnoisemaker::JsText(u"ops")).toObject().value(libnoisemaker::JsText(u"synth.remap"))
                                           .toObject();
         check(!remapArg.isEmpty(), "dumpSummary().ops has a synth.remap entry");

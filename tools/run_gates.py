@@ -282,7 +282,45 @@ def sharded_plan(plan):
         raise ValueError('shard index must fall inside a shard count of 2 to 8')
     serial = [row for row in plan if row.get('serial')]
     rest = [row for row in plan if not row.get('serial')]
-    return serial + rest[index::count]
+    # The unit-test discovery row covers the same tests in every shard; one
+    # shard runs it so the others keep their budget for their own gates.
+    if index:
+        rest = [row for row in rest
+                if 'unittest' not in ' '.join(map(str, row['command']))]
+    # Balance the shards by relative gate cost: an interleaved split leaves one
+    # shard holding both the named suites and its share of the slow partitions,
+    # and that shard can exceed the per-invocation bound while the others finish.
+    # Weights are child seconds measured from gate logs, so the greedy split
+    # equalises wall time instead of row counts.
+    weights = []
+    for row in rest:
+        command = ' '.join(map(str, row['command']))
+        if row.get('partition') is not None:
+            weight = 32.0 if row['group'] == 'dsl-tools' else 28.0
+        elif '--isolated' in command:
+            weight = 19.0
+        elif 'check_uniforms' in command:
+            weight = 45.0
+        elif 'check_pipeline' in command:
+            weight = 155.0
+        elif 'check_obj_parser' in command:
+            weight = 19.0
+        elif 'check_js_math' in command:
+            weight = 12.0
+        elif 'check_frontend' in command:
+            weight = 18.0
+        elif 'check_dsl_tools' in command or 'check_program_state' in command:
+            weight = 22.0
+        else:
+            weight = 1.4
+        weights.append(weight)
+    loads = [0.0] * count
+    buckets = [[] for _ in range(count)]
+    for row, weight in sorted(zip(rest, weights), key=lambda pair: -pair[1]):
+        target = min(range(count), key=lambda k: loads[k])
+        buckets[target].append(row)
+        loads[target] += weight
+    return serial + buckets[index]
 
 
 def main():

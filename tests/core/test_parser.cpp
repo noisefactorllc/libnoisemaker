@@ -324,8 +324,8 @@ int main() {
         const JsonObject prog = parseSrc(LangString(u"search synth\nsolid(osc(), 0.2, 0.3).write(o0)\nrender(o0)\n"));
         const JsonObject arg0 = prog.value(LangString(u"plans")).toArray().at(0).toObject().value(LangString(u"chain")).toArray().at(0).toObject().value(LangString(u"args")).toArray().at(0).toObject();
         check(arg0.value(LangString(u"type")).toString() == libnoisemaker::NodeKind::Oscillator, "bare osc() -> Oscillator");
-        check(arg0.value(LangString(u"oscType")).toObject().value(LangString(u"path")).toArray().at(1).toString() == LangString(u"sine"),
-              "default oscType is oscKind.sine");
+        check(arg0.value(LangString(u"oscType")).toObject().value(LangString(u"name")).toString() == LangString(u"sine"),
+              "default oscType is a bare sine choice");
         check(numEq(arg0.value(LangString(u"max")).toObject().value(LangString(u"value")).toDouble(), 1.0), "default max is 1");
     }
     {
@@ -864,7 +864,7 @@ int main() {
             {"duplicate directive", LangString(u"search synth search filter"),
              LangString(u"Only one search directive is allowed per program at line 1 col 14"), 1, 14},
             {"invalid namespace", LangString(u"search bogus"),
-             LangString(u"Invalid namespace 'bogus' at line 1 col 8. Valid namespaces: io, classicNoisedeck, synth, mixer, filter, render, points, synth3d, filter3d, user"), 1, 8},
+             LangString(u"Invalid namespace 'bogus' at line 1 col 8. Valid namespaces: io, classicNoisedeck, synth, mixer, filter, render, points, synth3d, filter3d, vj, tiles, user"), 1, 8},
             {"missing first namespace", LangString(u"search"),
              LangString(u"Expected namespace identifier after search at line 1 col 7"), 1, 7},
             {"missing additional namespace", LangString(u"search synth,"),

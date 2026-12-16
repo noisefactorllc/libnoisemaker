@@ -146,7 +146,7 @@ const state = op => {
     frameReadTextures: pipeline.frameReadTextures ? [...pipeline.frameReadTextures] : null,
     frameWriteTextures: pipeline.frameWriteTextures ? [...pipeline.frameWriteTextures] : null,
     passViewports: passes.map(pass => pass?.viewportResolved ?? null),
-    proxyUniforms: taggedUndefined(pipeline._oscillatorPassProxy.uniforms),
+    proxyUniforms: taggedUndefined(pipeline._oscillatorPassProxy?.uniforms),
     resolvedUniforms: taggedUndefined(pipeline._resolvedUniforms)
   })
 }

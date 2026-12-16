@@ -84,6 +84,11 @@ if $run_tools; then
   "$python" tools/run_gates.py --run "$python" -m unittest discover -s tests/tools -t .
 fi
 if $run_gates; then
+  # The gate plan's worker count defaults to the CPU count it detects, which
+  # over-subscribes a shard invocation and pushes it past the per-invocation
+  # budget. Run four gates at a time so a shard's plan overlaps its children's
+  # I/O waits and finishes inside that budget.
+  export NM_GATE_JOBS="${NM_GATE_JOBS:-4}"
   NM_BUILD_DIR="$build_dir" NM_PYTHON="$python" scripts/gates
 fi
 echo "scripts/test: all tests and gates passed"

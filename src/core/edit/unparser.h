@@ -42,7 +42,8 @@ Value format_value(const Value& value, const Value& spec = Value(),
                    const UnparseOptions& options = {}, const Value& source_form = Value());
 JsString unparse_call(const Value& call, const UnparseOptions& options = {});
 JsString unparse_chain(const Value& chain, const UnparseOptions& options = {});
-Value format_let_expr(const Value& expr, const UnparseOptions& options = {});
+Value format_let_expr(const Value& expr, const UnparseOptions& options = {}, const Value& spec = Value());
+Value normalised_enums(const Value& enums, const EffectRegistry& registry);
 JsString unparse(const Value& compiled, const Value& overrides,
                  const UnparseOptions& options, const EffectRegistry& registry);
 JsString apply_parameter_updates(const JsString& dsl, const Value& compiled,

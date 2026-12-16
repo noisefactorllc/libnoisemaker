@@ -19,11 +19,14 @@ bool automation(const Value& value) {
     };
     return is_kind(property(value, u"type")) || is_kind(property(property(value, u"_ast"), u"type"));
 }
-Value error_arg(const JsString& name, const JsString& message) {
+Value error_arg(const JsString& name, const JsString& message, const Value& diagnostic = Value()) {
     Object tagged;
     tagged.set(u"$js", Value(u"error"));
     tagged.set(u"name", Value(name));
     tagged.set(u"message", Value(message));
+    // A parser error carries the location it reported, which the formatter
+    // reads before the message.
+    if (diagnostic.is_object()) tagged.set(u"diagnostic", diagnostic);
     return Value(std::move(tagged));
 }
 }  // namespace
@@ -92,10 +95,13 @@ Value extract_effects_from_dsl(const JsString& dsl, EffectRegistry& registry) {
             }
         }
     } catch (const DslSyntaxError& error) {
-        const Value tagged = error_arg(u"SyntaxError", error.message());
+        const Value tagged = error_arg(u"SyntaxError", error.message(), error.diagnostic());
         if (is_dsl_syntax_error(tagged))
             program_console_warn({Value(u"DSL Syntax Error:\n" + format_dsl_error(Value(dsl), tagged))});
-        else program_console_warn({Value(u"Failed to parse DSL for effect extraction:"), tagged});
+        else
+            // The reference encodes a warned error as name and message only.
+            program_console_warn({Value(u"Failed to parse DSL for effect extraction:"),
+                                  error_arg(u"SyntaxError", error.message())});
     } catch (const JsError& error) {
         const Value tagged = error_arg(error.name(), error.message());
         if (is_dsl_syntax_error(tagged))

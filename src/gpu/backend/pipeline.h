@@ -209,7 +209,13 @@ public:
     const FrameBindings& frameReadTextures() const { return frameReadTextures_; }
     const FrameBindings& frameWriteTextures() const { return frameWriteTextures_; }
     // The proxy's uniforms and the object the next resolution fills.
-    const Value& proxyUniforms() const { return *oscillatorPassProxy_.as_object().find(u"uniforms"); }
+    // A pipeline without an oscillator pass proxy has no proxy uniforms.
+    Value proxyUniforms() const {
+        if (!oscillatorPassProxy_.is_object()) return Value();
+        const Value* found = oscillatorPassProxy_.as_object().find(u"uniforms");
+        if (!found || !found->is_object() || found->as_object().keys().empty()) return Value();
+        return *found;
+    }
     const Value& resolvedUniforms() const { return resolvedUniforms_; }
 
 private:
@@ -233,6 +239,7 @@ private:
     static std::optional<JsString> parseGlobalName(const Value& texId);
     static bool isVolumeSizeUniform(const JsString& name);
     Value clampVolumeSize(const Value& value);
+    void resolveGraphTextureSizeFunctions();
     void clampGraphVolumeSizes();
     void applyMrtFormatBudget();
     void recreateTexturePreserving(const std::optional<JsString>& texId, const Value& spec);

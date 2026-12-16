@@ -94,6 +94,14 @@ inline JsonObject memberOf(const LangString& a, const LangString& b) {
     return o;
 }
 
+// A bare identifier literal, as a typed descriptor default is written.
+inline JsonObject ident(const LangString& name) {
+    JsonObject o;
+    o.insert(LangString(u"type"), NodeKind::Ident);
+    o.insert(LangString(u"name"), name);
+    return o;
+}
+
 // The {line,col} source location the reference attaches to
 // Write/Write3D/Subchain/Read/Read3D/Oscillator/Midi/Audio/ArrayLiteral.
 inline JsonObject loc(int line, int col) {

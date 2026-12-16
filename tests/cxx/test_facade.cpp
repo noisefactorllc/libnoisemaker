@@ -126,7 +126,7 @@ void registries() {
     CHECK(embedded.effect(u"synth/missing").is_undefined());
     const nm::Value summary = embedded.summary();
     const nm::Value& ops = member(summary, u"ops");
-    CHECK(ops.is_object() && ops.as_object().size() == 203);
+    CHECK(ops.is_object() && ops.as_object().size() == 403);
     CHECK(member(embedded.std_enums(), u"oscKind").is_object());
     const nm::Value head = embedded.enum_head(u"oscKind");
     CHECK(head.is_object());

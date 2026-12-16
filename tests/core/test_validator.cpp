@@ -196,8 +196,7 @@ int main() {
                u"base().write(o0)\nnoise().write(o1)\nsolid().blendMode(blendTex: chained).write(o2)\n"
                u"solid().blendMode(blendTex: noise()).write(o3)\nrender(o0)\n",
                "- noise_3/noise_3 solid_1/solid_1 - - blendMode_1/blendMode_1 solid_2/solid_2 noise_4/noise_4 "
-               "blendMode_2/blendMode_2",
-               "S006 error 3:15 Starter chain missing write() call: 'noise'\n");
+               "blendMode_2/blendMode_2");
     checkNames("an _id: in a let value names one element only",
                u"search synth\nlet base = noise(_id: \"hero\")\nbase().write(o0)\nbase().write(o1)\n"
                u"base(_id: \"other\").write(o2)\nrender(o0)\n",
@@ -207,8 +206,7 @@ int main() {
                u"search synth, filter, mixer\nlet pair = noise(_id: \"blur_1\").blur()\n"
                u"solid().blendMode(blendTex: pair).write(o0)\nrender(o0)\n",
                "solid_1/solid_1 - - blendMode_1/blendMode_1",
-               "S014 warning 2:33 'blur_1' is another element's _id: in this let, so this element draws as 'blur_1''\n"
-               "S006 error 2:12 Starter chain missing write() call: 'noise'\n");
+               "S014 warning 2:33 'blur_1' is another element's _id: in this let, so this element draws as 'blur_1''\n");
     checkNames("a migrated element and its split steps share the names of the effect they came from",
                u"search synth, filter\nshape(_drawOp: \"classicNoisedeck.shapes\")"
                u".palette(_drawOp: \"classicNoisedeck.shapes\").palette().write(o0)\n"
@@ -272,7 +270,7 @@ int main() {
         const libnoisemaker::JsArray bd = diags(bad);
         check(bd.size() == 1 && bd.at(0).toObject().value(libnoisemaker::JsText(u"code")).toString() == libnoisemaker::JsText(u"S003")
                   && bd.at(0).toObject().value(libnoisemaker::JsText(u"message")).toString()
-                         == libnoisemaker::JsText(u"Variable used before assignment: 'bogus'"),
+                         == libnoisemaker::JsText(u"Unknown value 'bogus' for 'type'. Valid values: constant, linear, hermite, catmullRom3x3, catmullRom4x4, bSpline3x3, bSpline4x4, simplex, sine"),
               "numeric-with-enum path pushes S003 on an unresolvable Ident (matches the oracle's exact message)");
     }
 
@@ -461,8 +459,8 @@ int main() {
               "(compileChainStatement checks the raw, un-substituted chain)");
 
         const libnoisemaker::JsObject viaFromLet = validateSrc(libnoisemaker::JsText(u"search filter\nlet x = from(synth, solid()).noise()\nrender(o0)\n"));
-        check(anyDiagCode(viaFromLet, libnoisemaker::JsText(u"S006")),
-              "a let-bound starter chain produces S006 with bare starter registration");
+        check(diags(viaFromLet).isEmpty(),
+              "a let-bound starter chain produces no S006 in the current reference");
     }
 
     // ==================================================================

@@ -125,10 +125,10 @@ std::vector<Token> lexTokens(const JsString& source) {
         Token token;
         token.type = type;
         token.lexeme = lexeme;
-        token.line = tokLine;
-        token.col = tokCol;
-        token.hasLine = (tokLine > 0);
-        token.hasCol = (tokCol > 0);
+        token.line = startLine;
+        token.col = startColumn;
+        token.hasLine = true;
+        token.hasCol = true;
         token.hasPosition = true;
         token.posLine = startLine;
         token.posColumn = startColumn;

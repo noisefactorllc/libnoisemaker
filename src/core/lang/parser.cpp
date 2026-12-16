@@ -23,6 +23,7 @@ const LangStringList& validNamespaces() {
         LangString(u"io"),      LangString(u"classicNoisedeck"), LangString(u"synth"),
         LangString(u"mixer"),   LangString(u"filter"),           LangString(u"render"),
         LangString(u"points"),  LangString(u"synth3d"),          LangString(u"filter3d"),
+        LangString(u"vj"),      LangString(u"tiles"),
         LangString(u"user"),
     };
     return list;
@@ -1437,7 +1438,7 @@ JsonObject Parser::transformOscInvocation(const JsonObject& call, const Token& n
     JsonObject node;
     node.insert(LangString(u"type"), NodeKind::Oscillator);
     node.insert(LangString(u"oscType"),
-                resolve(LangString(u"type"), 0, ast::memberOf(LangString(u"oscKind"), LangString(u"sine"))));
+                resolve(LangString(u"type"), 0, ast::ident(LangString(u"sine"))));
     node.insert(LangString(u"min"), resolve(LangString(u"min"), 1, ast::number(0)));
     node.insert(LangString(u"max"), resolve(LangString(u"max"), 2, ast::number(1)));
     node.insert(LangString(u"speed"), resolve(LangString(u"speed"), 3, ast::number(1)));
@@ -1477,7 +1478,7 @@ JsonObject Parser::transformMidiInvocation(const JsonObject& call, const Token& 
     }
 
     const JsonObject defaults = {
-        {LangString(u"mode"), ast::memberOf(LangString(u"midiMode"), LangString(u"velocity"))},
+        {LangString(u"mode"), ast::ident(LangString(u"velocity"))},
         {LangString(u"min"), ast::number(0)},
         {LangString(u"max"), ast::number(1)},
         {LangString(u"sensitivity"), ast::number(1)},

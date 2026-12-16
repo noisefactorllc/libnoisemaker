@@ -726,7 +726,7 @@ Value ProgramStateCore::rewrite_dsl(const std::function<void(Value&)>& edit) con
         const Value overrides = build_parameter_overrides();
         apply_routing_overrides(compiled);
         UnparseOptions options;
-        options.enums = renderer_enums(registry);
+        options.enums = normalised_enums(renderer_enums(registry), registry);
         // The reference formats each value with { enums }, the same enum
         // tree every time. Build those options once: a Value copy is deep,
         // and copying the whole tree for every formatted value dominated

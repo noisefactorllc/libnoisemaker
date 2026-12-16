@@ -62,6 +62,18 @@ bool released_a(const DiagnosticDevice& device, Handle handle) {
 const char16_t* kFragment = u"@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(0.0); }";
 const char16_t* kVertex = u"@vertex fn vs() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }";
 const char16_t* kCompute = u"@compute @workgroup_size(1) fn main() {}";
+// A compute program whose entry point uses one uniform resource, so the pass
+// creates a bind group the exception path must release.
+const char16_t* kComputeWithParams =
+    u"struct Params { a: vec4<f32> };\n"
+    u"@group(0) @binding(0) var<uniform> params: Params;\n"
+    u"@compute @workgroup_size(1) fn main() { let v = params.a; }";
+// A fragment program whose entry point uses one uniform resource, so a pass
+// reaches the device's createBindGroup.
+const char16_t* kFragmentWithParams =
+    u"struct Params { a: vec4<f32> };\n"
+    u"@group(0) @binding(0) var<uniform> params: Params;\n"
+    u"@fragment fn main() -> @location(0) vec4<f32> { return params.a; }";
 
 // A failing compute module is released when compileProgram throws.
 void test_releases_a_failed_compute_module() {
@@ -967,7 +979,7 @@ void test_exception_paths_and_abandoned_frame_release_transient_handles() {
         WebGPUBackend backend(device);
         backend.init();
         Object spec;
-        spec.set(u"wgsl", Value(JsString(kCompute)));
+        spec.set(u"wgsl", Value(JsString(kComputeWithParams)));
         backend.compileProgram(u"c", Value(std::move(spec)));
         backend.beginFrame();
         Object pass;
@@ -985,6 +997,30 @@ void test_exception_paths_and_abandoned_frame_release_transient_handles() {
         backend.endFrame();
     }
 
+    // 2b. A pass whose entry point uses no resources creates no bind group,
+    //     so executeComputePass() skips setBindGroup for it.
+    {
+        FaultInjectingDevice device;
+        WebGPUBackend backend(device);
+        backend.init();
+        Object spec;
+        spec.set(u"wgsl", Value(JsString(kCompute)));
+        backend.compileProgram(u"c", Value(std::move(spec)));
+        backend.beginFrame();
+        Object pass;
+        pass.set(u"id", Value(u"p0"));
+        pass.set(u"program", Value(u"c"));
+        bool threw = false;
+        try {
+            backend.executePass(Value(std::move(pass)), FrameState{});
+        } catch (const libnoisemaker::backend::ThrownValue&) {
+            threw = true;
+        }
+        NM_CHECK(threw);
+        NM_CHECK(device.bindGroups.empty());
+        backend.endFrame();
+    }
+
     // 3. executeRenderPass() releases depth view when encoder() throws (no active frame)
     //    and releases passEncoder when createBindGroup() throws.
     {
@@ -992,7 +1028,7 @@ void test_exception_paths_and_abandoned_frame_release_transient_handles() {
         WebGPUBackend backend(device);
         backend.init();
         Object spec;
-        spec.set(u"wgsl", Value(JsString(kFragment)));
+        spec.set(u"wgsl", Value(JsString(kFragmentWithParams)));
         backend.compileProgram(u"mesh", Value(std::move(spec)));
         Object texSpec;
         texSpec.set(u"width", Value(4.0));

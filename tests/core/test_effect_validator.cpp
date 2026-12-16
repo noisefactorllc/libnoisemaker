@@ -946,7 +946,7 @@ int main() {
             }
         }
         std::printf("[definition corpus] expected=%d pass=%d\n", expected, passed);
-        if (expected != 203 || passed != expected) ++g_failures;
+        if (expected != 403 || passed != expected) ++g_failures;
     }
 
     // Rules of the definition grammar, with the reference's own errors. Each

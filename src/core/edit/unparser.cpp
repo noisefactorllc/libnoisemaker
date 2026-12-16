@@ -1,5 +1,6 @@
 #include "core/edit/unparser.h"
 #include "core/lang/arg_values.h"
+#include "core/lang/enum_paths.h"
 #include "core/lang/enums.h"
 #include "core/lang/seeding.h"
 #include "core/lang/string_literals.h"
@@ -162,8 +163,9 @@ Value format_oscillator(const Value& v) {
     Value ast = field(v, u"_ast");
     if (is(ast, u"Oscillator")) return format_let_expr(ast);
     Value kind = jsv::get(v, u"oscType");
+    if (is(kind, u"Member") || is(kind, u"Ident") || is(kind, u"Number")) return format_let_expr(v);
     JsString name = indexed_name(names, kind, u"sine");
-    std::vector<JsString> parts{u"type: oscKind." + name};
+    std::vector<JsString> parts{u"type: " + name};
     for (const auto& [key, def] : std::initializer_list<std::pair<const char16_t*, double>>{
              {u"min", 0}, {u"max", 1}, {u"speed", 1}, {u"offset", 0}, {u"seed", 1}}) {
         Value val = jsv::get(v, key);
@@ -185,14 +187,14 @@ Value format_midi(const Value& v) {
     if (is(ast, u"Midi")) return format_let_expr(ast);
     std::vector<JsString> parts;
     if (!zone.is_undefined())
-        parts.push_back(u"zone: midiZone." + JsString(jsv::strict_equals(zone, 0) ? u"lower" : u"upper"));
+        parts.push_back(u"zone: " + JsString(jsv::strict_equals(zone, 0) ? u"lower" : u"upper"));
     else
         parts.push_back(u"channel: " + text(channel));
     Value members = jsv::get(v, u"members");
     if (!members.is_undefined()) parts.push_back(u"members: " + text(members));
     Value mode = jsv::get(v, u"mode");
     JsString mode_name = indexed_name(names, mode, u"velocity");
-    if (mode_name != u"velocity") parts.push_back(u"mode: midiMode." + mode_name);
+    if (mode_name != u"velocity") parts.push_back(u"mode: " + mode_name);
     for (const char16_t* key : {u"cc", u"nrpn"}) {
         Value x = jsv::get(v, key);
         if (!x.is_undefined()) parts.push_back(JsString(key) + u": " + text(x));
@@ -215,8 +217,7 @@ Value format_audio(const Value& v) {
     if (jsv::truthy(band) && jsv::is_object_like(band)) return format_let_expr(v);
     Value ast = field(v, u"_ast");
     if (is(ast, u"Audio")) return format_let_expr(ast);
-    std::vector<JsString> parts{u"band: audioBand." +
-                                indexed_name(names, band, u"low")};
+    std::vector<JsString> parts{u"band: " + indexed_name(names, band, u"low")};
     for (const auto& [key, def] : std::initializer_list<std::pair<const char16_t*, double>>{{u"min", 0}, {u"max", 1}}) {
         Value x = jsv::get(v, key);
         if (!jsv::strict_equals(x, Value(def))) parts.push_back(JsString(key) + u": " + format_number_text(x));
@@ -310,6 +311,16 @@ void merge_enums(Object& target, const Value& source) {
             target.set(key, value);
     }
 }
+}
+// A caller may name the enum tree instead of passing it: the host tree is the
+// standard enums merged with the project's.
+Value normalised_enums(const Value& enums, const EffectRegistry& registry) {
+    if (!jsv::is_object_like(enums)) return enums;
+    const Value named = field(enums, u"$enums");
+    if (!named.is_string()) return enums;
+    Object merged = registry.enums().std().raw().as_object();
+    if (named.as_string() == u"host") merge_enums(merged, registry.enums().project().raw());
+    return Value(merged);
 }
 UnparseOptions UnparseOptions::from_value(const Value& source, const EffectRegistry* reg) {
     UnparseOptions o;
@@ -502,6 +513,26 @@ JsString format_lossless_value(const Value& value) {
     const size_t index = std::isnan(decimal_index) ? 0 : static_cast<size_t>(decimal_index);
     return sign + coefficient.substr(0, index) + u"." + coefficient.substr(index);
 }
+namespace {
+// The standard enum tables the DSL always knows (lang/enums.js), the fallback
+// a project registry extends.
+const Object& standard_enums(const UnparseOptions& options) {
+    static const Enums standard;
+    static const EffectRegistry* cachedRegistry = nullptr;
+    static Object cached;
+    if (!options.registry) {
+        static const Object plain = Object(standard.std().raw().as_object());
+        return plain;
+    }
+    if (cachedRegistry != options.registry) {
+        Object merged = Object(standard.std().raw().as_object());
+        merge_enums(merged, options.registry->enums().project().raw());
+        cached = merged;
+        cachedRegistry = options.registry;
+    }
+    return cached;
+}
+}
 Value format_value(const Value& value, const Value& spec, const UnparseOptions& options, const Value& source_form) {
     DepthGuard guard;
     if (jsv::strict_equals(field(value, u"kind"), u"temp") && options.format_temp)
@@ -540,35 +571,36 @@ Value format_value(const Value& value, const Value& spec, const UnparseOptions& 
     // parser Func node, which carries the let name when one was used.
     if (is(ast, u"Func")) return format_let_expr(ast, options);
     if (value.is_bool()) return Value(value.as_bool() ? u"true" : u"false");
-    Value choices = field(spec, u"choices");
-    if (jsv::truthy(choices) && value.is_number())
-        for (const auto& [name, item] : jsv::entries(choices))
-            if (!name.empty() && name.back() != u':' && jsv::strict_equals(item, value)) {
-                JsString n = name;
-                if (n.size() >= 4 && n.substr(n.size() - 4) == u"Enum") n.resize(n.size() - 4);
-                return Value(n);
-            }
-    Value enum_spec = field(spec, u"enum");
-    if (jsv::truthy(enum_spec) && value.is_number()) {
-        if (!enum_spec.is_string()) throw jsv::not_a_function(u"enumPath.split");
-        Value node = options.enums;
-        JsString path = enum_spec.as_string();
-        size_t pos = 0;
-        while (pos <= path.size()) {
-            auto end = path.find(u'.', pos);
-            node = own(node, path.substr(pos, end == JsString::npos ? JsString::npos : end - pos));
-            if (end == JsString::npos) break;
-            pos = end + 1;
+    // A typed slot writes its choice by bare name; the enum the parameter
+    // declares gives the value its meaning.
+    Value slot_enum = field(spec, u"enum");
+    if (!jsv::truthy(slot_enum)) slot_enum = field(spec, u"enumPath");
+    const Value choices_spec = field(spec, u"choices");
+    static const Object no_registry;
+    const Object& registry = jsv::is_object_like(options.enums) ? options.enums.as_object() : no_registry;
+    const Value table = enum_paths::parameter_choices(slot_enum, choices_spec, registry, standard_enums(options));
+    if (table.is_object() && (value.is_number() || value.is_string())) {
+        for (const JsString& name : table.as_object().keys())
+            if (jsv::strict_equals(enum_paths::choice_value(table, name), value) &&
+                enum_paths::is_bare_name(name))
+                return Value(name);
+        if (value.is_string()) {
+            Array segments;
+            for (const JsString& segment : JsText(value.as_string()).split(u'.', false)) segments.push_back(Value(segment));
+            Object member;
+            member.set(u"type", Value(u"Member"));
+            member.set(u"path", Value(segments));
+            const Value bare = enum_paths::bare_member_name(Value(member), slot_enum, choices_spec, registry, standard_enums(options));
+            if (!bare.is_undefined()) return bare;
         }
-        if (jsv::is_object_like(node))
-            for (const auto& [name, item] : jsv::entries(node)) {
-                Value candidate = has_own(item, u"value") ? own(item, u"value") : item;
-                if (jsv::strict_equals(candidate, value)) return Value(name);
-            }
     }
-    if (jsv::truthy(enum_spec) && value.is_string()) {
-        JsString prefix = text(enum_spec) + u".";
-        if (value.as_string().rfind(prefix, 0) == 0) return Value(value.as_string().substr(prefix.size()));
+    if (is(value, u"Member")) {
+        const Value bare = enum_paths::bare_member_name(value, slot_enum, choices_spec, registry, standard_enums(options));
+        if (!bare.is_undefined()) return bare;
+        const Value path = field(value, u"path");
+        if (path.is_undefined()) throw jsv::cannot_read(Value(), u"join");
+        if (!path.is_array()) throw jsv::not_a_function(u"value.path.join");
+        return Value(jsv::join(path.as_array(), u"."));
     }
     if (jsv::strict_equals(type, u"surface") || jsv::strict_equals(type, u"volume") ||
         jsv::strict_equals(type, u"geometry"))
@@ -643,6 +675,89 @@ bool repeats_default(const Value& formatted, const Value& spec, const Value& def
     return jsv::strict_equals(formatted, formatted_default) && !explicit_none;
 }
 }
+
+namespace {
+// lang/enumPaths.js enumArguments: the typed slot each argument of a call
+// fills, keyed by keyword name or positional index. The unparser writes a
+// typed member by its short name in the slot that gives it meaning.
+struct EnumSlot {
+    bool positional = false;
+    std::size_t index = 0;
+    JsString key;
+    Value spec;
+};
+Value descriptor_spec(const Value& call, const JsString& field_name) {
+    const Value type = field(call, u"type");
+    if (!type.is_string()) return Value();
+    const Value name = enum_paths::descriptor_field(type.as_string(), field_name);
+    if (name.is_undefined()) return Value();
+    Object spec;
+    spec.set(u"enum", Value(name));
+    return Value(spec);
+}
+Value typed_spec(const ParamDef& def) {
+    Object spec;
+    if (def.hasEnumPath()) spec.set(u"enum", def.enumPath.raw());
+    if (def.hasChoices()) spec.set(u"choices", def.choicesValue.raw());
+    return Value(spec);
+}
+std::vector<EnumSlot> enum_arguments(const Value& call, const Value& search_order, const UnparseOptions& options) {
+    std::vector<EnumSlot> slots;
+    const Value type = field(call, u"type");
+    if (type.is_string() && enum_paths::is_descriptor(type.as_string())) {
+        for (const char16_t* name : {u"oscType", u"mode", u"zone", u"band"}) {
+            const Value spec = descriptor_spec(call, JsString(name));
+            if (!spec.is_undefined()) slots.push_back({false, 0, JsString(name), spec});
+        }
+        return slots;
+    }
+    if (!is(call, u"Call")) return slots;
+    const JsString name = text(field(call, u"name"));
+    Value order = field(field(call, u"namespace"), u"searchOrder");
+    if (!order.is_array()) order = search_order;
+    if (!order.is_array()) return slots;
+    for (const Value& ns : order.as_array()) {
+        const JsString op = text(ns) + u"." + name;
+        const OpSpec* ospec = options.registry ? options.registry->getOp(op) : nullptr;
+        if (!ospec) continue;
+        const Value aliases = options.registry ? options.registry->paramAliasesValue(op) : Value();
+        const Value kwargs = fallback(field(call, u"kwargs"), Value(Object{}));
+        std::set<JsString> filled;
+        if (kwargs.is_object())
+            for (const auto& [key, value] : jsv::entries(kwargs)) {
+                JsString canonical = key;
+                const Value alias = own(aliases, key);
+                if (alias.is_string()) canonical = alias.as_string();
+                filled.insert(canonical);
+                for (const ParamDef& def : ospec->args)
+                    if (def.name == canonical) {
+                        if (def.hasEnumPath() || def.hasChoices())
+                            slots.push_back({false, 0, canonical, typed_spec(def)});
+                        break;
+                    }
+            }
+        const Value args = field(call, u"args");
+        const bool by_index = jsv::truthy(field(call, u"positionalsByIndex"));
+        std::size_t index = 0;
+        if (args.is_array())
+            for (const ParamDef& def : ospec->args) {
+                if (index >= args.as_array().size()) break;
+                if (filled.contains(def.name) && !by_index) continue;
+                if (def.hasEnumPath() || def.hasChoices()) slots.push_back({true, index, JsString(), typed_spec(def)});
+                ++index;
+            }
+        break;
+    }
+    return slots;
+}
+// A literal typed by its slot, or undefined. The unparser asks before it
+// formats the node as a value.
+Value slot_spec(const std::vector<EnumSlot>& slots, bool positional, std::size_t index, const JsString& key) {
+    for (const EnumSlot& slot : slots)
+        if (slot.positional == positional && (positional ? slot.index == index : slot.key == key)) return slot.spec;
+    return Value();
+}
+}
 JsString unparse_call(const Value& call, const UnparseOptions& options) {
     Value name = jsv::get(call, u"name");
     std::vector<JsString> parts;
@@ -652,10 +767,23 @@ JsString unparse_call(const Value& call, const UnparseOptions& options) {
     JsString child_indent = jsv::repeat(u" ", std::max(0.0, base + 2));
     // Let declarations retain parser nodes. The host's value formatter works
     // on compiled parameters, so a binding's expressions are written as DSL.
+    const Value search_order = field(options.lookup_spec, u"searchNamespaces");
+    const std::vector<EnumSlot> slots = enum_arguments(call, search_order, options);
+    const Object enums = jsv::is_object_like(options.enums) ? Object(options.enums.as_object()) : Object();
     const auto format_argument = [&](const Value& value, const Value& spec, const Value& source_form = Value()) {
         if (is(value, u"Color") && (options.let_arguments || field(value, u"value").is_array()))
             return Value(format_color_literal(field(value, u"value")));
-        if (options.let_arguments && jsv::truthy(field(value, u"type"))) return format_let_expr(value, options);
+        if (is(value, u"Member")) {
+            // A member in its typed slot takes the slot's short name.
+            Value slot_enum = field(spec, u"enum");
+            if (!jsv::truthy(slot_enum)) slot_enum = field(spec, u"enumPath");
+            const Value bare = enum_paths::bare_member_name(value, slot_enum, field(spec, u"choices"), enums, standard_enums(options));
+            if (!bare.is_undefined()) return Value(jsv::to_string(bare));
+        }
+        if (jsv::truthy(field(value, u"type")))
+            for (const char16_t* node_type : {u"Random", u"Binary", u"Unary", u"ArrayLiteral"})
+                if (is(value, node_type)) return format_let_expr(value, options, spec);
+        if (options.let_arguments && jsv::truthy(field(value, u"type"))) return format_let_expr(value, options, spec);
         return format_value(value, spec, options, source_form);
     };
     // Source-preserved positional arguments that must precede keywords.
@@ -696,8 +824,15 @@ JsString unparse_call(const Value& call, const UnparseOptions& options) {
                 parts.push_back(key + u": " + text(format_let_expr(random, source_options)));
                 continue;
             }
-            Value spec = fallback(own(options.specs, key), Value::null());
-            Value default_spec = jsv::truthy(spec) ? spec : own(options.schema_specs, key);
+            const Value schema_spec = own(options.schema_specs, key);
+            Value spec = fallback(own(options.specs, key), slot_spec(slots, false, 0, key));
+            // The effect's own parameter spec types the value when the call
+            // carries no spec of its own.
+            if (!jsv::truthy(spec) && (jsv::truthy(field(schema_spec, u"choices"))
+                                       || jsv::truthy(field(schema_spec, u"enum"))
+                                       || jsv::truthy(field(schema_spec, u"enumPath"))))
+                spec = schema_spec;
+            Value default_spec = jsv::truthy(spec) ? spec : schema_spec;
             const Value formatted = format_argument(value, spec, own(field(call, u"argSources"), key));
             // An authored seed is kept in a program with a seed directive,
             // where leaving it out would make the effect inherit the program
@@ -709,9 +844,11 @@ JsString unparse_call(const Value& call, const UnparseOptions& options) {
             parts.push_back(key + u": " + text(formatted));
         }
     Value args = jsv::get(call, u"args");
-    if (jsv::truthy(args) && jsv::to_number(field(args, u"length")) > 0)
+    if (jsv::truthy(args) && jsv::to_number(field(args, u"length")) > 0) {
+        std::size_t index = 0;
         for (const auto& arg : jsv::iterate(args, u"call.args"))
-            parts.push_back(text(format_argument(arg, Value::null())));
+            parts.push_back(text(format_argument(arg, slot_spec(slots, true, index++, JsString()))));
+    }
     bool has_kwargs = kwarg_count > 0 && !parts.empty();
     JsString op = text(name);
     if (multiline && has_kwargs && parts.size() > 2) {
@@ -751,20 +888,17 @@ void push_if_non_default(std::vector<JsString>& parts, const char16_t* name, con
 }
 Value format_let_oscillator(const Value& expr, const UnparseOptions& options) {
     Value kind = field(expr, u"oscType");
-    JsString type = u"oscKind.sine";
+    JsString type = u"sine";
+    static const Enums standard;
     if (is(kind, u"Member") && jsv::truthy(field(kind, u"path"))) {
-        // Rewrite the namespace to oscKind only where oscKind has the same name
-        // (oscType.linear has no oscKind.linear); otherwise keep the path as
-        // written so it resolves to the same kind.
-        static const Enums standard;
+        // A member written in its typed slot keeps the short name the slot
+        // gives it; otherwise keep the path as written.
+        const Object std_enums = standard.std().raw().as_object();
+        const Value bare = enum_paths::bare_member_name(kind, Value(u"oscKind"), Value(), std_enums, std_enums);
         Value path = field(kind, u"path");
-        Value name = last_segment(path);
-        if (standard.std().value(u"oscKind").toObject().contains(jsv::to_property_key(name)))
-            type = u"oscKind." + text(name);
-        else if (path.is_array())
-            type = jsv::join(path.as_array(), u".");
-        else
-            throw jsv::not_a_function(u"expr.oscType.path.join");
+        if (!bare.is_undefined()) type = text(bare);
+        else if (path.is_array()) type = jsv::join(path.as_array(), u".");
+        else throw jsv::not_a_function(u"expr.path.join");
     } else if (is(kind, u"Ident"))
         type = text(field(kind, u"name"));
     else if (is(kind, u"Number")) {
@@ -772,7 +906,7 @@ Value format_let_oscillator(const Value& expr, const UnparseOptions& options) {
         static const char16_t* names[] = {u"sine", u"tri", u"saw", u"sawInv", u"square", u"noise1d", u"noise2d"};
         constexpr double count = std::size(names);
         if (n.is_number() && n.as_number() >= 0 && n.as_number() < count && std::floor(n.as_number()) == n.as_number())
-            type = u"oscKind." + JsString(names[static_cast<int>(n.as_number())]);
+            type = JsString(names[static_cast<int>(n.as_number())]);
         else
             type = text(format_let_expr(kind, options));
     } else if (jsv::truthy(kind))
@@ -784,6 +918,9 @@ Value format_let_oscillator(const Value& expr, const UnparseOptions& options) {
     return Value(u"osc(" + join_text(parts, u", ") + u")");
 }
 Value format_let_midi(const Value& expr, const UnparseOptions& options) {
+    static const char16_t* names[] = {u"noteChange", u"gateNote", u"gateVelocity", u"triggerNote",
+                                      u"velocity",   u"cc",       u"cc14",         u"nrpn",
+                                      u"pitchBend",  u"pressure", u"polyPressure"};
     std::vector<JsString> parts;
     Value channel = field(expr, u"channel");
     if (jsv::truthy(channel)) parts.push_back(u"channel: " + text(format_let_expr(channel, options)));
@@ -791,19 +928,31 @@ Value format_let_midi(const Value& expr, const UnparseOptions& options) {
     JsString mode_text;
     if (is(mode, u"Member") && jsv::truthy(field(mode, u"path"))) {
         JsString n = text(last_segment(field(mode, u"path")));
-        if (n != u"velocity") mode_text = u"midiMode." + n;
-    } else if (is(mode, u"Ident"))
-        mode_text = text(field(mode, u"name"));
+        if (n != u"velocity") mode_text = n;
+    } else if (is(mode, u"Ident")) {
+        const JsString n = text(field(mode, u"name"));
+        if (n != u"velocity") mode_text = n;
+    }
     else if (is(mode, u"Number")) {
-        if (!jsv::strict_equals(field(mode, u"value"), 4)) mode_text = text(field(mode, u"value"));
+        // A value the program took from a variable keeps the variable's name.
+        if (jsv::truthy(field(mode, u"_varRef"))) mode_text = text(field(mode, u"_varRef"));
+        else if (!jsv::strict_equals(field(mode, u"value"), 4)) mode_text = text(field(mode, u"value"));
+    } else if (mode.is_number()) {
+        if (!jsv::strict_equals(mode, 4)) mode_text = text(mode);
     } else if (jsv::truthy(mode))
         mode_text = text(format_let_expr(mode, options));
     if (!mode_text.empty()) parts.push_back(u"mode: " + mode_text);
     for (const auto& [key, def] :
          std::initializer_list<std::pair<const char16_t*, double>>{{u"min", 0}, {u"max", 1}, {u"sensitivity", 1}})
         push_if_non_default(parts, key, field(expr, key), def, options);
-    for (const char16_t* key : {u"cc", u"nrpn", u"zone", u"members"})
+    for (const char16_t* key : {u"cc", u"nrpn"})
         push_if_non_default(parts, key, field(expr, key), 0, options, false);
+    if (jsv::truthy(field(expr, u"zone"))) {
+        Object zone_spec;
+        zone_spec.set(u"enum", Value(u"midiZone"));
+        parts.push_back(u"zone: " + text(format_let_expr(field(expr, u"zone"), options, Value(zone_spec))));
+    }
+    push_if_non_default(parts, u"members", field(expr, u"members"), 0, options, false);
     for (const char16_t* key : {u"name", u"id"}) {
         Value n = field(expr, key);
         if (is(n, u"String")) parts.push_back(JsString(key) + u": " + quoted_decoded(field(n, u"value")));
@@ -812,10 +961,12 @@ Value format_let_midi(const Value& expr, const UnparseOptions& options) {
 }
 Value format_let_audio(const Value& expr, const UnparseOptions& options) {
     Value band = field(expr, u"band");
+    Object band_spec;
+    band_spec.set(u"enum", Value(u"audioBand"));
     std::vector<JsString> parts{u"band: " + (jsv::truthy(band)
                                                  ? (is(band, u"String") ? quoted_decoded(field(band, u"value"))
-                                                                        : text(format_let_expr(band, options)))
-                                                 : JsString(u"audioBand.low"))};
+                                                                        : text(format_let_expr(band, options, Value(band_spec))))
+                                                 : JsString(u"low"))};
     for (const auto& [key, def] :
          std::initializer_list<std::pair<const char16_t*, double>>{{u"min", 0}, {u"max", 1}, {u"channel", 0}}) {
         Value node = field(expr, key);
@@ -851,7 +1002,7 @@ JsString format_operand(const Value& node, const Value& outer_op, bool right, co
     return inner < outer || (right && inner == outer) ? u"(" + code + u")" : code;
 }
 }
-Value format_let_expr(const Value& expr, const UnparseOptions& options) {
+Value format_let_expr(const Value& expr, const UnparseOptions& options, const Value& spec) {
     DepthGuard guard;
     if (!jsv::truthy(expr)) return Value(u"null");
     Value var = field(expr, u"_varRef");
@@ -860,7 +1011,18 @@ Value format_let_expr(const Value& expr, const UnparseOptions& options) {
     if (!type.is_string()) return format_value(expr, Value::null(), options);
     const auto& t = type.as_string();
     if (t == u"Random") {
-        JsString parts = format_expressions(field(expr, u"args"), options);
+        // A pick carries the type of its destination; its other arguments are
+        // independent expressions.
+        const bool pick = jsv::strict_equals(field(expr, u"fn"), u"pick");
+        JsString parts;
+        // The array copy keeps its elements alive while they format.
+        const Array arguments = field(expr, u"args").is_array() ? field(expr, u"args").as_array() : Array{};
+        for (const Value& arg : arguments) {
+            const JsString written = pick ? text(format_let_expr(arg, options, spec))
+                                         : text(format_let_expr(arg, options));
+                if (!parts.empty()) parts += u", ";
+                parts += written;
+            }
         for (const auto& [key, value] : jsv::entries(field(expr, u"kwargs")))
             parts += (parts.empty() ? u"" : u", ") + key + u": " + text(format_let_expr(value, options));
         return Value(text(field(expr, u"fn")) + u"(" + parts + u")");
@@ -890,6 +1052,16 @@ Value format_let_expr(const Value& expr, const UnparseOptions& options) {
         Value path = field(expr, u"path");
         if (path.is_null() || path.is_undefined()) throw jsv::cannot_read(path, u"join");
         if (!path.is_array()) throw jsv::not_a_function(u"expr.path.join");
+        Value slot_enum = field(spec, u"enum");
+        if (!jsv::truthy(slot_enum)) slot_enum = field(spec, u"enumPath");
+        // A descriptor's typed slot is given by the standard enums, which are
+        // present whether or not the caller supplied a table.
+        static const Enums standard;
+        const Object enums = jsv::is_object_like(options.enums)
+            ? Object(options.enums.as_object())
+            : Object(standard.std().raw().as_object());
+        const Value bare = enum_paths::bare_member_name(expr, slot_enum, field(spec, u"choices"), enums, enums);
+        if (!bare.is_undefined()) return Value(jsv::to_string(bare));
         return Value(jsv::join(path.as_array(), u"."));
     }
     if (t == u"Oscillator") return format_let_oscillator(expr, options);
@@ -1722,7 +1894,10 @@ JsString effect_code(const Value& step, const Value& step_override, const Value&
     call_options.schema_specs = schema;
     call_options.indent = Value(indent);
     const JsString code = unparse_call(Value(std::move(call)), call_options);
-    // Wrap in from(namespace, call) for cross-namespace references
+    // Wrap in from(namespace, call) for cross-namespace references. A call of a
+    // let's name resolves the variable, not a namespace; any from() override
+    // belongs on the let's declaration.
+    if (as_let_call) return code;
     return jsv::truthy(from_namespace) ? u"from(" + text(from_namespace) + u", " + code + u")" : code;
 }
 }
@@ -1733,7 +1908,14 @@ JsString unparse(const Value& compiled, const Value& override_input, const Unpar
     if (!jsv::is_object_like(compiled)) return JsString();
     const Value overrides = jsv::is_object_like(override_input) ? override_input : Value(Object{});
     UnparseOptions options = options_input;
-    if (!jsv::truthy(options.enums)) options.enums = registry.enums().std().raw();
+    // The typed slot of a call argument comes from the effect registry.
+    if (!options.registry) options.registry = &registry;
+    options.enums = normalised_enums(options.enums, registry);
+    if (!jsv::truthy(options.enums)) {
+        Object merged = registry.enums().std().raw().as_object();
+        merge_enums(merged, registry.enums().project().raw());
+        options.enums = Value(merged);
+    }
     // In a program that draws, an element from a let draws under the let's
     // key, so a save writes each use of a let by name: written inline, it
     // would draw as an element of the body.

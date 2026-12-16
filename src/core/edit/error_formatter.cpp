@@ -110,19 +110,23 @@ std::optional<std::pair<double, double>> parse_location(const JsString& message)
     return std::nullopt;
 }
 
-bool suffix_location(const JsString& value, size_t start) {
-    if (value.compare(start, 8, u"at line ") != 0) return false;
+size_t suffix_location_end(const JsString& value, size_t start) {
+    if (value.compare(start, 8, u"at line ") != 0) return JsString::npos;
     size_t pos = start + 8;
     size_t digits = 0;
     while (pos < value.size() && value[pos] >= u'0' && value[pos] <= u'9') { ++pos; ++digits; }
-    if (!digits || value.compare(pos, 4, u" col") != 0) return false;
+    if (!digits || value.compare(pos, 4, u" col") != 0) return JsString::npos;
     pos += 4;
     if (value.compare(pos, 4, u"umn ") == 0) pos += 4;
     else if (pos < value.size() && value[pos] == u' ') ++pos;
-    else return false;
+    else return JsString::npos;
     digits = 0;
     while (pos < value.size() && value[pos] >= u'0' && value[pos] <= u'9') { ++pos; ++digits; }
-    return digits && pos == value.size();
+    if (!digits) return JsString::npos;
+    // The suffix ends the message or precedes the validator's value list.
+    if (pos == value.size()) return pos;
+    if (value.compare(pos, 8, u". Valid:") == 0) return pos;
+    return JsString::npos;
 }
 
 JsString extract_message(const JsString& message) {
@@ -130,7 +134,8 @@ JsString extract_message(const JsString& message) {
         if (!whitespace(message[i])) { ++i; continue; }
         const size_t begin = i;
         while (i < message.size() && whitespace(message[i])) ++i;
-        if (suffix_location(message, i)) return trim(message.substr(0, begin));
+        const size_t end = suffix_location_end(message, i);
+        if (end != JsString::npos) return trim(message.substr(0, begin) + message.substr(end));
     }
     return trim(message);
 }
@@ -164,13 +169,28 @@ JsString joined(const std::vector<JsString>& parts) {
 
 }  // namespace
 
+// errorLocation: the location an error carries on its diagnostic, else the
+// one its message states. Source is the text to bound a column against.
+std::optional<std::pair<double, double>> error_location(const Value& error, const Value& source) {
+    const Value loc = field(field(error, u"diagnostic"), u"location");
+    const Value line = field(loc, u"line");
+    const Value column = field(loc, u"column");
+    const double max_column = source.is_string() ? static_cast<double>(source.as_string().size() + 1)
+                                                : 9007199254740991.0;
+    const bool safe = line.is_number() && std::isfinite(line.as_number()) && std::floor(line.as_number()) == line.as_number() &&
+                      column.is_number() && std::isfinite(column.as_number()) &&
+                      std::floor(column.as_number()) == column.as_number();
+    if (safe && line.as_number() >= 1 && column.as_number() >= 1 && column.as_number() <= max_column)
+        return std::pair{line.as_number(), column.as_number()};
+    const Value message = field(error, u"message");
+    return message.is_string() ? parse_location(message.as_string()) : std::nullopt;
+}
+
 bool is_dsl_syntax_error(const Value& error) {
     const Value tag = field(error, u"$js");
     if (!tag.is_string() || tag.as_string() != u"error") return false;
     const Value name = field(error, u"name");
-    const Value message = field(error, u"message");
-    return name.is_string() && name.as_string() == u"SyntaxError" &&
-           message.is_string() && parse_location(message.as_string()).has_value();
+    return name.is_string() && name.as_string() == u"SyntaxError" && error_location(error, Value()).has_value();
 }
 
 JsString format_dsl_error(const Value& source, const Value& error, const Value& options) {
@@ -186,7 +206,7 @@ JsString format_dsl_error(const Value& source, const Value& error, const Value& 
     }
     const JsString& raw = message.as_string();
     const JsString core = extract_message(raw);
-    const auto location = parse_location(raw);
+    const auto location = error_location(error, source);
     if (!location || !source.is_string() || source.as_string().empty()) return u"SyntaxError: " + core;
 
     const Value context_option = field(options, u"contextLines");
