@@ -101,7 +101,7 @@ std::vector<Token> lexTokens(const JsString& source) {
     int srcCol = 1;
     int anchor = 0;
 
-    auto add = [&](const LangString& type, const LangString& lexeme, int tokLine, int tokCol, int end) {
+    auto add = [&](const LangString& type, const LangString& lexeme, int, int, int end) {
         for (int offset = anchor; offset < i; ++offset) {
             if (src.at(offset) == u'\n') {
                 srcLine++;
