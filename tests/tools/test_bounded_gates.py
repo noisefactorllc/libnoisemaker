@@ -291,6 +291,28 @@ class BoundedGateTests(unittest.TestCase):
             self.assertEqual(0, result.returncode, result.stdout + result.stderr)
             self.assertIn('[gate] start: ctest', result.stdout)
             self.assertIn('-I 1,9999,8', result.stdout)
+            # A program-state change brings in the program-state parity suite,
+            # and a DSL change without one leaves that suite out.
+            (root / 'tools/run_gates.py').write_text(
+                'import os\nprint("scope=" + os.environ.get("NM_GATE_SCOPE", ""))\n')
+            program_state = dict(env, NM_CHANGED_FILES='src/core/edit/program_state/dsl_utils.cpp\n')
+            result = subprocess.run([bash, (root / 'scripts/test').as_posix()], env=program_state,
+                                    capture_output=True, text=True, timeout=5)
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+            self.assertIn('scope=gate,dsl-tools,program-state\n', result.stdout)
+            dsl_only = dict(env, NM_CHANGED_FILES='src/core/lang/lexer.cpp\n')
+            result = subprocess.run([bash, (root / 'scripts/test').as_posix()], env=dsl_only,
+                                    capture_output=True, text=True, timeout=5)
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+            self.assertIn('scope=gate,dsl-tools\n', result.stdout)
+            self.assertNotIn('program-state', result.stdout)
+            # A mixed change set leaves the scope unset, so the whole plan,
+            # program-state suite included, runs.
+            mixed = dict(env, NM_CHANGED_FILES='src/core/edit/program_state/dsl_utils.cpp\nparity/x.json\n')
+            result = subprocess.run([bash, (root / 'scripts/test').as_posix()], env=mixed,
+                                    capture_output=True, text=True, timeout=5)
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+            self.assertIn('scope=\n', result.stdout)
 
     def test_missing_duplicate_or_wrong_partition_receipt_cannot_pass(self):
         runner = self.runner()
