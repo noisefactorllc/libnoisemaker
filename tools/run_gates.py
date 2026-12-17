@@ -342,6 +342,11 @@ def main():
     receipts = pathlib.Path(args.receipts) if args.receipts else None
     with tempfile.TemporaryDirectory(prefix='nm-gates-') as directory:
         plan = sharded_plan(gate_plan(ROOT, pathlib.Path(directory)))
+        # NM_GATE_SCOPE names suite groups, comma separated. It narrows the run
+        # to the suites that exercise a changed path; unset, every row runs.
+        scope = {part.strip() for part in os.environ.get('NM_GATE_SCOPE', '').split(',') if part.strip()}
+        if scope:
+            plan = [row for row in plan if row.get('group') in scope]
         return run_plan(plan, args.jobs, args.timeout_seconds,
                         receipts or pathlib.Path(directory), head)
 

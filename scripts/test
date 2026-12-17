@@ -41,8 +41,10 @@ if [[ -z "$python" ]]; then
 fi
 
 run_core=true; run_tools=true; run_gates=true
+only_core_edit=false
 if [[ -n "${NM_CHANGED_FILES:-}" ]]; then
   run_core=false; run_tools=false; run_gates=false
+  only_core_edit=true
   while IFS= read -r path; do
     [[ -z "$path" ]] && continue
     case "$path" in
@@ -60,9 +62,15 @@ if [[ -n "${NM_CHANGED_FILES:-}" ]]; then
       tools/*|scripts/*|tests/tools/*) run_tools=true ;;
       *) run_core=true; run_tools=true; run_gates=true ;;
     esac
+    case "$path" in src/core/edit/*|scripts/test|tools/run_gates.py) ;; *) only_core_edit=false ;; esac
   done <<< "$NM_CHANGED_FILES"
   # The parity gates compare the native build, so a gate run needs the build.
   $run_gates && run_core=true
+  # An edit to the DSL sources reaches the DSL tool suite and the frontend
+  # gate, which run the lexer, parser and unparser of the built binary.
+  if $run_gates && $only_core_edit; then
+    export NM_GATE_SCOPE="${NM_GATE_SCOPE:-gate,dsl-tools}"
+  fi
 fi
 
 generator=()

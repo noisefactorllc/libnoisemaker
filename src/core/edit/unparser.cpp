@@ -918,9 +918,6 @@ Value format_let_oscillator(const Value& expr, const UnparseOptions& options) {
     return Value(u"osc(" + join_text(parts, u", ") + u")");
 }
 Value format_let_midi(const Value& expr, const UnparseOptions& options) {
-    static const char16_t* names[] = {u"noteChange", u"gateNote", u"gateVelocity", u"triggerNote",
-                                      u"velocity",   u"cc",       u"cc14",         u"nrpn",
-                                      u"pitchBend",  u"pressure", u"polyPressure"};
     std::vector<JsString> parts;
     Value channel = field(expr, u"channel");
     if (jsv::truthy(channel)) parts.push_back(u"channel: " + text(format_let_expr(channel, options)));
