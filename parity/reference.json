@@ -1,7 +1,7 @@
 {
   "repository": "https://github.com/noisefactorllc/noisemaker",
-  "commit": "70f83c893c80ce800b952e168acddff8469688fe",
-  "version": "1.5.55",
+  "commit": "8ba21378b0a064c88a7b2805abf661c8190b13dd",
+  "version": "1.5.57",
   "cdn": "https://shaders.noisedeck.app",
   "files": {
     "effects/classicNoisedeck/bitEffects.js": "ff7cb4aa0b8f2516159ea2b85e18c318b112c3c591beee51eb77aba1fa15f4d9",
@@ -170,7 +170,7 @@
     "effects/render/loopEnd.js": "312b76bf8a28c681e4fdc383ae36ab5f800a905aeaa6fff49a9b52394b427687",
     "effects/render/meshLoader.js": "c796ccddb2bb741b69eb97b31104a7bc5ad6f1e69916a662921abf89f69c6d68",
     "effects/render/meshRender.js": "2b08dde0fe904529e4f3abbfc165e4b428cfc6c302801324451de78737bac4e7",
-    "effects/render/pointsBillboardRender.js": "78b41a991786a64b45f1ae4e8114a8278e9c6f472550e2ac4905c0309213325f",
+    "effects/render/pointsBillboardRender.js": "d2186c914d561167f725b7f63cb4bc3c23bac9946f9f97a74c3e1ffa390f6920",
     "effects/render/pointsEmit.js": "f57c54adcce2b91cfd836c1cb332a80d4f31885bc395b0648b67df06bcdbcab6",
     "effects/render/pointsRender.js": "b03b3a7af4553d92d1a226ea4d312d0804cd7f0edb1a1998894eebc4ee27ecea",
     "effects/render/render3d.js": "e272f8b1cc15405f0980549a6dae69906e842eda51a68af1856de01ec0fb0a34",
