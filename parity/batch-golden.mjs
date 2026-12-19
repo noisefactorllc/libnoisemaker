@@ -77,6 +77,7 @@
 // "BATCH-GOLDEN: minted=N failed=M total=T" and "DONE".
 
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -85,6 +86,9 @@ import { deflateSync } from 'node:zlib'
 import { loadPortableDefinition, portableSidecar } from '../tools/portable.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+// Keep the browser binaries beside the checkout cache: a home directory can be
+// mounted noexec, and a browser on such a mount cannot start.
+process.env.PLAYWRIGHT_BROWSERS_PATH ??= join(ROOT, '.cache', 'pw-browsers')
 if (!process.env.NM_REFERENCE_ROOT) {
   console.error('NM_REFERENCE_ROOT is not set; point it at a checkout of the noisemaker reference repository')
   process.exit(2)
@@ -117,6 +121,24 @@ if (process.platform === 'linux' && !process.env.FONTCONFIG_FILE) {
 </fontconfig>
 `)
     process.env.FONTCONFIG_FILE = fontConfig
+  }
+}
+
+// Chromium on Linux exposes the physical WebGPU adapter to a windowed process.
+// Its headless mode starts a software adapter, so a GPU host with no display
+// server cannot mint hardware goldens there. Run the minter under a virtual
+// display in that case, with the browser windowed. A caller's own
+// SHADE_HEADLESS choice still wins, and the re-executed process skips this
+// block.
+if (process.platform === 'linux' && !process.env.DISPLAY && !process.env.SHADE_HEADLESS &&
+    !process.env.NM_GOLDEN_XVFB) {
+  const xvfb = ['/usr/bin/xvfb-run', '/usr/local/bin/xvfb-run'].find((path) => existsSync(path))
+  if (xvfb) {
+    const run = spawnSync(xvfb, ['-a', process.execPath, ...process.argv.slice(1)], {
+      stdio: 'inherit',
+      env: { ...process.env, NM_GOLDEN_XVFB: '1', SHADE_HEADLESS: '0' },
+    })
+    process.exit(run.status ?? 1)
   }
 }
 

@@ -77,11 +77,19 @@ export NM_CATALOG_EFFECTS_DIR="${NM_CATALOG_EFFECTS_DIR:-$ROOT/build/catalog/eff
 # ---- reference -----------------------------------------------------------------
 NM_REFERENCE_ROOT="$("$ROOT/scripts/reference")" || fail_infra "cannot check out the pinned reference"
 export NM_REFERENCE_ROOT
+# Browser binaries go beside the checkout cache, not under a home directory that
+# can be mounted noexec (a build container, for example), where the browser
+# cannot start.
+export PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$ROOT/.cache/pw-browsers}"
+mkdir -p "$PLAYWRIGHT_BROWSERS_PATH"
 if [ ! -f "$NM_REFERENCE_ROOT/node_modules/playwright/package.json" ]; then
   echo "[parity-summary] installing playwright into the reference checkout" >&2
   (cd "$NM_REFERENCE_ROOT" && npm install --no-save --no-audit --no-fund playwright@1.63.0 >&2) \
     || fail_infra "cannot install playwright for the golden minter"
-  (cd "$NM_REFERENCE_ROOT" && npx playwright install chromium >&2) || fail_infra "cannot install chromium"
+fi
+if ! (cd "$NM_REFERENCE_ROOT" && node -e 'const p = require("playwright").chromium.executablePath(); process.exit(require("fs").existsSync(p) ? 0 : 1)' >/dev/null 2>&1); then
+  echo "[parity-summary] installing chromium for the golden minter" >&2
+  (cd "$NM_REFERENCE_ROOT" && node node_modules/playwright/cli.js install chromium >&2) || fail_infra "cannot install chromium"
 fi
 
 # ---- python with numpy + pillow --------------------------------------------------
