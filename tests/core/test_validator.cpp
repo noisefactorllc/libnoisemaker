@@ -202,20 +202,20 @@ int main() {
     }
 
     // ==================================================================
-    // "numeric catch-all" for types outside the 8 explicitly dispatched
-    // ones (vec2/mat3/palette/...): an array default passes through
-    // verbatim; a bare Number override clamps as a SCALAR even though the
-    // default is an array (verified against the oracle: synth.media).
+    // vec2 parameters take the cloned array default unless they are a
+    // vec2(x, y) constructor call (verified against the oracle: synth.media).
     // ==================================================================
     {
         const libnoisemaker::JsObject dflt = validateSrc(libnoisemaker::JsText(u"search synth\nmedia().write(o0)\nrender(o0)\n"));
         const libnoisemaker::JsArray sz = args(dflt, 0, 0).value(libnoisemaker::JsText(u"imageSize")).toArray();
         check(sz.size() == 2 && sz.at(0).toDouble() == 1024.0 && sz.at(1).toDouble() == 1024.0,
-              "vec2-typed imageSize keeps its [1024,1024] array default verbatim (falls through to the numeric resolver)");
+              "vec2-typed imageSize keeps its [1024,1024] array default verbatim");
 
         const libnoisemaker::JsObject scalar = validateSrc(libnoisemaker::JsText(u"search synth\nmedia(imageSize: 5).write(o0)\nrender(o0)\n"));
-        check(args(scalar, 0, 0).value(libnoisemaker::JsText(u"imageSize")).toDouble() == 5.0,
-              "a bare Number override on a vec2-typed param clamps as a SCALAR, not an array");
+        const libnoisemaker::JsArray scalarSize = args(scalar, 0, 0).value(libnoisemaker::JsText(u"imageSize")).toArray();
+        check(scalarSize.size() == 2 && scalarSize.at(0).toDouble() == 1024.0 && scalarSize.at(1).toDouble() == 1024.0 &&
+                  anyDiagCode(scalar, libnoisemaker::JsText(u"S002")),
+              "a bare Number override on a vec2-typed param takes the array default and reports S002");
     }
 
     // ==================================================================
@@ -941,10 +941,15 @@ int main() {
     {
         const libnoisemaker::JsText big(std::u16string(u"1") + std::u16string(309, u'0'));
 
+        const libnoisemaker::JsObject plainOut = validateSrc(
+            libnoisemaker::JsText(u"search synth\nnoise().write(o0)\nrender(o0)\n"));
+        const double speedDefault = args(plainOut, 0, 0).value(libnoisemaker::JsText(u"speed")).toDouble();
+
         const libnoisemaker::JsObject clampOut = validateSrc(
             libnoisemaker::JsText(u"search synth\nnoise(speed: ") + big + libnoisemaker::JsText(u").write(o0)\nrender(o0)\n"));
-        check(args(clampOut, 0, 0).value(libnoisemaker::JsText(u"speed")).toDouble() == 100.0,
-              "overflowing literal clamps speed to max 100");
+        check(args(clampOut, 0, 0).value(libnoisemaker::JsText(u"speed")).toDouble() == speedDefault &&
+                  anyDiagCode(clampOut, libnoisemaker::JsText(u"S002")),
+              "overflowing literal takes the speed default and reports S002");
 
         const libnoisemaker::JsObject divOut = validateSrc(
             libnoisemaker::JsText(u"search synth\nnoise(speed: 1 / ") + big + libnoisemaker::JsText(u").write(o0)\nrender(o0)\n"));
@@ -953,8 +958,9 @@ int main() {
 
         const libnoisemaker::JsObject mulOut = validateSrc(
             libnoisemaker::JsText(u"search synth\nnoise(speed: ") + big + libnoisemaker::JsText(u" * 0).write(o0)\nrender(o0)\n"));
-        check(std::isnan(args(mulOut, 0, 0).value(libnoisemaker::JsText(u"speed")).toDouble()),
-              "overflowing literal * 0 produces NaN");
+        check(args(mulOut, 0, 0).value(libnoisemaker::JsText(u"speed")).toDouble() == speedDefault &&
+                  anyDiagCode(mulOut, libnoisemaker::JsText(u"S002")),
+              "overflowing literal * 0 takes the speed default and reports S002");
 
         const libnoisemaker::JsObject boolOut = validateSrc(
             libnoisemaker::JsText(u"search synth\nnoise(wrap: ") + big + libnoisemaker::JsText(u").write(o0)\nrender(o0)\n"));
@@ -1010,19 +1016,22 @@ int main() {
         check(negSpeed.toDouble() == 0.0 && std::signbit(negSpeed.toDouble()),
               "let-bound -0 keeps its sign through substitution onto a numeric param");
 
+        const double speedDefault = args(validateSrc(libnoisemaker::JsText(
+            "search synth\nnoise().write(o0)\nrender(o0)\n")), 0, 0).value(libnoisemaker::JsText(u"speed")).toDouble();
+
         const libnoisemaker::JsObject nan = validateSrc(libnoisemaker::JsText(
             "search synth\nlet s = 0 / 0\nnoise(speed: s).write(o0)\nrender(o0)\n"));
         const libnoisemaker::JsValue nanSpeed =
             args(nan, 0, 0).value(libnoisemaker::JsText(u"speed")).toObject().value(libnoisemaker::JsText(u"value"));
-        check(std::isnan(nanSpeed.toDouble()) && anyDiagCode(nan, libnoisemaker::JsText(u"S002")),
-              "let-bound 0 / 0 stays NaN and reports S002");
+        check(nanSpeed.toDouble() == speedDefault && anyDiagCode(nan, libnoisemaker::JsText(u"S002")),
+              "let-bound 0 / 0 takes the speed default and reports S002");
 
         const libnoisemaker::JsObject infin = validateSrc(libnoisemaker::JsText(
             "search synth\nlet s = 1 / 0\nnoise(speed: s).write(o0)\nrender(o0)\n"));
         const libnoisemaker::JsValue infSpeed =
             args(infin, 0, 0).value(libnoisemaker::JsText(u"speed")).toObject().value(libnoisemaker::JsText(u"value"));
-        check(infSpeed.toDouble() == 100.0 && anyDiagCode(infin, libnoisemaker::JsText(u"S002")),
-              "let-bound 1 / 0 stays Infinity, clamps to max 100 and reports S002");
+        check(infSpeed.toDouble() == speedDefault && anyDiagCode(infin, libnoisemaker::JsText(u"S002")),
+              "let-bound 1 / 0 takes the speed default and reports S002");
 
         const libnoisemaker::JsObject condInf = validateSrc(libnoisemaker::JsText(
             "search synth\nlet b = 1 / 0\nif (b) {\n  noise().write(o0)\n}\n"));

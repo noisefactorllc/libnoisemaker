@@ -53,6 +53,12 @@ bool isLetter(char16_t c) {
     return (c >= u'a' && c <= u'z') || (c >= u'A' && c <= u'Z');
 }
 
+// A surface-reference token ends at an identifier boundary: `o1x` is the
+// identifier o1x, not the reference o1 followed by x.
+bool isIdentPart(char16_t c) {
+    return isLetter(c) || c == u'_';
+}
+
 bool isHexDigit(char16_t c) {
     return isDigit(c) || (c >= u'a' && c <= u'f') || (c >= u'A' && c <= u'F');
 }
@@ -224,17 +230,21 @@ std::vector<Token> lexTokens(const JsString& source) {
             const LangString lexeme = src.mid(i, j - i);
             const LangString tokenType = (ch == u'o') ? TokenType::OUTPUT_REF : TokenType::SOURCE_REF;
             const bool isMemberSegment = !tokens.isEmpty() && tokens.last().type == TokenType::DOT;
-            if (tokenType == TokenType::OUTPUT_REF && !isMemberSegment
-                && !(lexeme.length() == 2 && lexeme.at(1) >= u'0' && lexeme.at(1) <= u'7')) {
-                fail(LangString(u"L004"),
-                     LangString(u"Output surface reference '%1' is out of range; expected o0-o7 at line %2 col %3")
-                         .arg(lexeme).arg(startLine).arg(startCol),
-                     i, j);
+            if (isIdentPart(at(src, j))) {
+                // A longer identifier that only starts with a reference prefix.
+            } else {
+                if (tokenType == TokenType::OUTPUT_REF && !isMemberSegment
+                    && !(lexeme.length() == 2 && lexeme.at(1) >= u'0' && lexeme.at(1) <= u'7')) {
+                    fail(LangString(u"L004"),
+                         LangString(u"Output surface reference '%1' is out of range; expected o0-o7 at line %2 col %3")
+                             .arg(lexeme).arg(startLine).arg(startCol),
+                         i, j);
+                }
+                add(tokenType, lexeme, startLine, startCol, j);
+                col += j - i;
+                i = j;
+                continue;
             }
-            add(tokenType, lexeme, startLine, startCol, j);
-            col += j - i;
-            i = j;
-            continue;
         }
 
         // volume reference (vol0-vol7, or more digits) -- tested BEFORE vel
@@ -242,10 +252,12 @@ std::vector<Token> lexTokens(const JsString& source) {
             && isDigit(at(src, i + 3))) {
             int j = i + 3;
             while (j < n && isDigit(src.at(j))) j++;
-            add(TokenType::VOL_REF, src.mid(i, j - i), startLine, startCol, j);
-            col += j - i;
-            i = j;
-            continue;
+            if (!isIdentPart(at(src, j))) {
+                add(TokenType::VOL_REF, src.mid(i, j - i), startLine, startCol, j);
+                col += j - i;
+                i = j;
+                continue;
+            }
         }
 
         // geometry reference (geo0-geo7)
@@ -253,10 +265,12 @@ std::vector<Token> lexTokens(const JsString& source) {
             && isDigit(at(src, i + 3))) {
             int j = i + 3;
             while (j < n && isDigit(src.at(j))) j++;
-            add(TokenType::GEO_REF, src.mid(i, j - i), startLine, startCol, j);
-            col += j - i;
-            i = j;
-            continue;
+            if (!isIdentPart(at(src, j))) {
+                add(TokenType::GEO_REF, src.mid(i, j - i), startLine, startCol, j);
+                col += j - i;
+                i = j;
+                continue;
+            }
         }
 
         // xyz reference (xyz0-xyz7) -- agent position surfaces
@@ -264,10 +278,12 @@ std::vector<Token> lexTokens(const JsString& source) {
             && isDigit(at(src, i + 3))) {
             int j = i + 3;
             while (j < n && isDigit(src.at(j))) j++;
-            add(TokenType::XYZ_REF, src.mid(i, j - i), startLine, startCol, j);
-            col += j - i;
-            i = j;
-            continue;
+            if (!isIdentPart(at(src, j))) {
+                add(TokenType::XYZ_REF, src.mid(i, j - i), startLine, startCol, j);
+                col += j - i;
+                i = j;
+                continue;
+            }
         }
 
         // vel reference (vel0-vel7) -- agent velocity surfaces; 'v' is
@@ -277,10 +293,12 @@ std::vector<Token> lexTokens(const JsString& source) {
             && isDigit(at(src, i + 3))) {
             int j = i + 3;
             while (j < n && isDigit(src.at(j))) j++;
-            add(TokenType::VEL_REF, src.mid(i, j - i), startLine, startCol, j);
-            col += j - i;
-            i = j;
-            continue;
+            if (!isIdentPart(at(src, j))) {
+                add(TokenType::VEL_REF, src.mid(i, j - i), startLine, startCol, j);
+                col += j - i;
+                i = j;
+                continue;
+            }
         }
 
         // rgba reference (rgba0-rgba7) -- agent color surfaces
@@ -288,10 +306,12 @@ std::vector<Token> lexTokens(const JsString& source) {
             && at(src, i + 3) == u'a' && isDigit(at(src, i + 4))) {
             int j = i + 4;
             while (j < n && isDigit(src.at(j))) j++;
-            add(TokenType::RGBA_REF, src.mid(i, j - i), startLine, startCol, j);
-            col += j - i;
-            i = j;
-            continue;
+            if (!isIdentPart(at(src, j))) {
+                add(TokenType::RGBA_REF, src.mid(i, j - i), startLine, startCol, j);
+                col += j - i;
+                i = j;
+                continue;
+            }
         }
 
         // mesh reference (mesh0-mesh7) -- mesh geometry surfaces
@@ -299,10 +319,12 @@ std::vector<Token> lexTokens(const JsString& source) {
             && at(src, i + 3) == u'h' && isDigit(at(src, i + 4))) {
             int j = i + 4;
             while (j < n && isDigit(src.at(j))) j++;
-            add(TokenType::MESH_REF, src.mid(i, j - i), startLine, startCol, j);
-            col += j - i;
-            i = j;
-            continue;
+            if (!isIdentPart(at(src, j))) {
+                add(TokenType::MESH_REF, src.mid(i, j - i), startLine, startCol, j);
+                col += j - i;
+                i = j;
+                continue;
+            }
         }
 
         // html hex color literal -- only length 4/7/9 (3/6/8 hex digits);

@@ -9,6 +9,9 @@ else
   # This repository's own cache follows the lock in parity/reference.json.
   checkout="$repo_root/.cache/reference"
   if [[ ! -d "$checkout/.git" ]]; then
+    # git clone refuses a non-empty destination, so a stale directory left by
+    # another tool (for example an extracted archive) is replaced here.
+    if [[ -e "$checkout" ]]; then rm -rf "$checkout"; fi
     git clone --filter=blob:none --no-checkout \
       https://github.com/noisefactorllc/noisemaker "$checkout" >&2
   fi

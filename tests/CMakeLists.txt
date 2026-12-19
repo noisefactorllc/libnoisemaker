@@ -113,6 +113,12 @@ target_include_directories(test_backend_compile PRIVATE ${PROJECT_SOURCE_DIR}/sr
 target_link_libraries(test_backend_compile PRIVATE noisemaker_backend)
 add_test(NAME test_backend_compile COMMAND test_backend_compile)
 
+# Dispatch targets, texture copies and readbacks over the recording device.
+add_executable(test_backend_targets gpu/test_backend_targets.cpp)
+target_include_directories(test_backend_targets PRIVATE ${PROJECT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(test_backend_targets PRIVATE noisemaker_backend)
+add_test(NAME test_backend_targets COMMAND test_backend_targets)
+
 foreach(name test_async_overlays test_midi_state test_obj_parser test_text_canvas)
   add_executable(${name} host/${name}.cpp)
   target_include_directories(${name} PRIVATE ${PROJECT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR})

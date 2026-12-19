@@ -1541,9 +1541,18 @@ JsValue Validator::resolveArgs(JsArray& chain, const OpSpec& spec, const JsObjec
         // array literal -- additive numeric input form.
         if (nodeType(node) == NodeKind::ArrayLiteral) {
             JsArray value;
+            bool nonFinite = false;
             for (const JsValue& el : node.toObject().value(JsText(u"elements")).toArray()) {
                 if (nodeType(el) == NodeKind::Number) {
-                    value.append(el.toObject().value(JsText(u"value")));
+                    const JsValue elementValue = el.toObject().value(JsText(u"value"));
+                    if (!elementValue.isDouble() || !std::isfinite(elementValue.toDouble())) {
+                        pushDiag(JsText(u"S002"), el,
+                                 JsText(u"Argument out of range for '%1' in %2() (got %3, requires a finite number)")
+                                     .arg(def.name, call.value(JsText(u"name")).toString(), elementValue.toVariant()));
+                        nonFinite = true;
+                    } else {
+                        value.append(elementValue);
+                    }
                 } else {
                     pushDiag(JsText(u"S002"), el,
                               JsText(u"Array element must be a number for '%1' in %2()")
@@ -1551,9 +1560,13 @@ JsValue Validator::resolveArgs(JsArray& chain, const OpSpec& spec, const JsObjec
                     value.append(0);
                 }
             }
-            args.insert(argKey, value);
-            argSources.insert(argKey, JsText(u"array"));
-            haveArgSources = true;
+            if (nonFinite) {
+                args.insert(argKey, def.defaultValue.isArray() ? def.defaultValue : JsValue(JsValue::Undefined));
+            } else {
+                args.insert(argKey, value);
+                argSources.insert(argKey, JsText(u"array"));
+                haveArgSources = true;
+            }
             continue;
         }
 
@@ -1562,6 +1575,7 @@ JsValue Validator::resolveArgs(JsArray& chain, const OpSpec& spec, const JsObjec
         // supplied components, independently of the parameter's default
         // length. Invalid constructor arity takes the branches below.
         bool vecComponents = false;
+        bool vec2Constructor = false;
         if ((ty == JsText(u"vec2") || ty == JsText(u"color")) && nodeType(node) == NodeKind::Call) {
             const JsObject ctorNode = node.toObject();
             const JsText ctor = ctorNode.value(JsText(u"name")).toString();
@@ -1569,6 +1583,7 @@ JsValue Validator::resolveArgs(JsArray& chain, const OpSpec& spec, const JsObjec
             const int want = ctor == JsText(u"vec2") ? 2 : ctor == JsText(u"vec3") ? 3 : 4;
             if (ctorArgsVal.isArray() && std::ssize(ctorArgsVal.toArray()) == want) {
                 if (ty == JsText(u"vec2") && ctor == JsText(u"vec2")) {
+                    vec2Constructor = true;
                     vecComponents = true;
                 } else if (ty == JsText(u"color") && !ctorNode.contains(JsText(u"kwargs"))
                            && (ctor == JsText(u"vec3") || ctor == JsText(u"vec4"))) {
@@ -1576,11 +1591,41 @@ JsValue Validator::resolveArgs(JsArray& chain, const OpSpec& spec, const JsObjec
                 }
             }
         }
-        if (vecComponents) {
+        const auto vec2Default = [&]() -> JsValue {
+            if (def.defaultValue.isArray()) return JsValue(def.defaultValue.raw());
+            JsArray pair;
+            pair.append(0.0);
+            pair.append(0.0);
+            return JsValue(pair.raw());
+        };
+        if (ty == JsText(u"vec2") && nodeType(node) == NodeKind::String) {
+            pushDiag(JsText(u"S001"), node,
+                     JsText(u"String literal not allowed for vec2 parameter '%1'").arg(def.name));
+            args.insert(argKey, vec2Default());
+        } else if (ty == JsText(u"vec2") && !vecComponents) {
+            const JsText nodeKind = nodeType(node);
+            if (nodeKind == NodeKind::Ident && !stateValues().contains(node.toObject().value(JsText(u"name")).toString())) {
+                pushDiag(JsText(u"S003"), node);
+            } else if (!nodeKind.empty() && !node.isUndefined()) {
+                pushDiag(JsText(u"S002"), node,
+                         JsText(u"Argument out of range for '%1' in %2()")
+                             .arg(def.name, call.value(JsText(u"name")).toString()));
+            }
+            args.insert(argKey, vec2Default());
+        } else if (vecComponents) {
             JsArray components;
+            bool nonFinite = false;
             for (const JsValue& arg : node.toObject().value(JsText(u"args")).toArray()) {
                 if (nodeType(arg) == NodeKind::Number) {
-                    components.append(arg.toObject().value(JsText(u"value")));
+                    const JsValue argValue = arg.toObject().value(JsText(u"value"));
+                    if (!argValue.isDouble() || !std::isfinite(argValue.toDouble())) {
+                        pushDiag(JsText(u"S002"), arg,
+                                 JsText(u"Argument out of range for '%1' in %2() (got %3, requires a finite number)")
+                                     .arg(def.name, call.value(JsText(u"name")).toString(), argValue.toVariant()));
+                        nonFinite = true;
+                    } else {
+                        components.append(argValue);
+                    }
                 } else {
                     pushDiag(JsText(u"S002"), arg,
                              JsText(u"Argument out of range for '%1' in %2()")
@@ -1588,7 +1633,15 @@ JsValue Validator::resolveArgs(JsArray& chain, const OpSpec& spec, const JsObjec
                     components.append(0);
                 }
             }
-            args.insert(argKey, components.raw());
+            if (nonFinite) {
+                if (ty == JsText(u"vec2")) {
+                    args.insert(argKey, vec2Default());
+                } else {
+                    args.insert(argKey, def.defaultValue.isArray() ? def.defaultValue : JsValue(JsValue::Undefined));
+                }
+            } else {
+                args.insert(argKey, components.raw());
+            }
         } else if (ty == JsText(u"surface")) {
             resolveSurfaceArg(chain, def, node, call, args, argKey, writeName);
             if (hasKw && kw.contains(def.name)) {
@@ -1874,16 +1927,25 @@ void Validator::resolveVecArg(const ParamDef& def, const JsValue& node, const Js
     if (nodeType(node) == NodeKind::Call && node.toObject().value(JsText(u"name")).toString() == ctor
         && std::ssize(node.toObject().value(JsText(u"args")).toArray()) == n) {
         JsArray value;
+        bool nonFinite = false;
         for (const JsValue& a : node.toObject().value(JsText(u"args")).toArray()) {
             if (nodeType(a) == NodeKind::Number) {
-                value.append(a.toObject().value(JsText(u"value")));
+                const JsValue argValue = a.toObject().value(JsText(u"value"));
+                if (!argValue.isDouble() || !std::isfinite(argValue.toDouble())) {
+                    pushDiag(JsText(u"S002"), a,
+                             JsText(u"Argument out of range for '%1' in %2() (got %3, requires a finite number)")
+                                 .arg(def.name, call.value(JsText(u"name")).toString(), argValue.toVariant()));
+                    nonFinite = true;
+                } else {
+                    value.append(argValue);
+                }
             } else {
                 pushDiag(JsText(u"S002"), a,
                           JsText(u"Argument out of range for '%1' in %2()").arg(def.name, call.value(JsText(u"name")).toString()));
                 value.append(0);
             }
         }
-        args.insert(argKey, value);
+        args.insert(argKey, nonFinite ? defaultOrZero() : JsValue(value.raw()));
         return;
     }
     if (nodeType(node) == NodeKind::Color) {
@@ -2145,12 +2207,19 @@ void Validator::resolveNumericArg(const ParamDef& def, const JsValue& node, cons
         // JSON cloning turns nonfinite Number values into null. JS compares
         // null numerically as zero but leaves it null when no bound clamps it.
         JsValue clamped = value;
-        if (value.isDouble() || value.isNull()) {
+        const bool nonFinite = value.isDouble() && !std::isfinite(value.toDouble());
+        if (nonFinite) {
+            // A non-finite argument takes the parameter's default, not a clamp.
+            pushDiag(JsText(u"S002"), node,
+                     JsText(u"Argument out of range for '%1' in %2() (got %3, requires a finite number)")
+                         .arg(def.name, call.value(JsText(u"name")).toString(), value.toVariant()));
+            clamped = numericDefault();
+        } else if (value.isDouble() || value.isNull()) {
             const double comparable = value.isNull() ? 0.0 : value.toDouble();
             if (def.minValue.isDouble() && comparable < def.minValue.toDouble()) clamped = def.minValue;
             else if (def.maxValue.isDouble() && comparable > def.maxValue.toDouble()) clamped = def.maxValue;
         }
-        if (clamped != value) {
+        if (!nonFinite && clamped != value) {
             pushDiag(JsText(u"S002"), node,
                       JsText(u"Argument out of range for '%1' in %2() (got %3, clamped to %4)")
                           .arg(def.name, call.value(JsText(u"name")).toString(), value.toVariant(),

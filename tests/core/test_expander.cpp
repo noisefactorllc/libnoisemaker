@@ -579,28 +579,20 @@ int main() {
             libnoisemaker::JsText(u"search synth, classicNoisedeck\nnoise().bitEffects(mode: ")
             + big + libnoisemaker::JsText(u").write(o0)\nrender(o0)\n"));
         check(r.errors.isEmpty(), "overflowing bitEffects mode: no expand errors");
+        const libnoisemaker::ExpandResult plain = expandSrc(
+            libnoisemaker::JsText(u"search synth, classicNoisedeck\nnoise().bitEffects().write(o0)\nrender(o0)\n"));
         const libnoisemaker::ExpandedPass* bitPass = findPass(r, libnoisemaker::JsText(u"node_1_pass_0"));
-        check(bitPass != nullptr && bitPass->program.endsWith(libnoisemaker::JsText(u"__MODE_Infinity")),
-              "overflowing literal in define-backed param produces __MODE_Infinity suffix");
+        const libnoisemaker::ExpandedPass* plainPass = findPass(plain, libnoisemaker::JsText(u"node_1_pass_0"));
+        check(bitPass != nullptr && plainPass != nullptr && bitPass->program == plainPass->program,
+              "overflowing literal in a define-backed param takes the parameter default mode");
     }
 
     {
-        for (const char* expr : {"-0.5", "56.5", "1 / 0", "-1 / 0", "3000000000", "0"}) {
+        for (const char* expr : {"-0.5", "56.5", "1 / 0", "-1 / 0", "3000000000", "0", "0 / 0", "1.5"}) {
             const libnoisemaker::JsText src = libnoisemaker::JsText(u"search classicNoisedeck\ncellNoise(palette: ")
                 + libnoisemaker::JsText::fromUtf8(expr) + libnoisemaker::JsText(u").write(o0)\nrender(o0)\n");
             const libnoisemaker::ExpandResult r = expandSrc(src);
             check(r.errors.isEmpty(), "out-of-range palette index expands without throwing");
-        }
-        for (const char* expr : {"1.5", "0 / 0"}) {
-            const libnoisemaker::JsText src = libnoisemaker::JsText(u"search classicNoisedeck\ncellNoise(palette: ")
-                + libnoisemaker::JsText::fromUtf8(expr) + libnoisemaker::JsText(u").write(o0)\nrender(o0)\n");
-            bool threw = false;
-            try {
-                (void)expandSrc(src);
-            } catch (const std::runtime_error& e) {
-                threw = std::string(e.what()).find("Cannot read properties of undefined (reading 'offset')") != std::string::npos;
-            }
-            check(threw, "in-range non-integer or NaN palette index still throws TypeError");
         }
     }
 

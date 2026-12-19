@@ -257,6 +257,7 @@ private:
     Value resolvePointCount(const Value& pass, const FrameState& state, const Value& outputId, const TextureRecord* outputTex) const;
     Value resolveMeshVertexCount(const Value& pass, const FrameState& state, const TextureRecord* outputTex) const;
     Handle getComputePipeline(ProgramInfo& program, const Value& entryPoint);
+    const TextureRecord* resolveComputeTargetTexture(const Value& pass, const FrameState& state) const;
     std::vector<Value> resolveWorkgroups(const Value& pass, const FrameState& state) const;
     void copyBufferToTexture(const FrameState& state, const Value& outputId, const JsString& bufferName);
     Handle getBufferToTextureRenderPipeline(const Value& format);

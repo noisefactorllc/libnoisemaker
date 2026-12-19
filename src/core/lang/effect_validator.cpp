@@ -302,6 +302,21 @@ std::string numToStd(double value) { return toStd(js::numberToString(value)); }
 // JS String(value) over a JSON value (the reference's `${expr}` interpolation
 // where the operand is not statically known to be a string).
 std::string jsStringOf(const JsValue& value) {
+    // String(value) in the reference: objects and arrays stringify to
+    // "[object Object]" inside a diagnostic message.
+    if (value.isString()) return toStd(value.toVariant());
+    if (value.isArray()) {
+        // String([a, b]) joins the element strings with commas.
+        std::string joined;
+        const JsArray items = value.toArray();
+        for (size_t i = 0; i < items.size(); ++i) {
+            if (i) joined += ",";
+            const JsValue item(items[i]);
+            if (!item.isUndefined() && !item.isNull()) joined += jsStringOf(item);
+        }
+        return joined;
+    }
+    if (value.isObject()) return "[object Object]";
     return toStd(value.toVariant());
 }
 
@@ -532,13 +547,13 @@ void checkLayoutConflicts(const std::vector<SlotClaim>& entries, Errors& errors,
                 if (b.components.contains(c)) { overlap = true; break; }
             }
             if (a.components == b.components) {
-                errors.push_back(label + ": duplicate layout entries '" + toStd(a.name.toVariant()) + "' and '"
-                                 + toStd(b.name.toVariant()) + "' claim slot " + numToStd(a.slot)
+                errors.push_back(label + ": duplicate layout entries '" + jsStringOf(a.name) + "' and '"
+                                 + jsStringOf(b.name) + "' claim slot " + numToStd(a.slot)
                                  + " components '" + toStd(a.components) + "'");
             } else if (overlap) {
                 errors.push_back(label + ": layout conflict at slot " + numToStd(a.slot) + ": '"
-                                 + toStd(a.name.toVariant()) + "' (" + toStd(a.components) + ") overlaps '"
-                                 + toStd(b.name.toVariant()) + "' (" + toStd(b.components) + ")");
+                                 + jsStringOf(a.name) + "' (" + toStd(a.components) + ") overlaps '"
+                                 + jsStringOf(b.name) + "' (" + toStd(b.components) + ")");
             }
         }
     }
@@ -1422,9 +1437,6 @@ void validatePass(const JsObject& source, const JsObject& pass, int index, Error
         auto addKeys = [&](const JsValue& value) {
             if (value.isObject()) {
                 for (const JsText& key : value.toObject().keys()) declaredTextures.insert(key);
-            } else if (value.isArray() || value.isString()) {
-                const std::size_t size = value.isArray() ? value.toArray().size() : value.toString().size();
-                for (std::size_t i = 0; i < size; ++i) declaredTextures.insert(js::numberToString(i));
             }
         };
         addKeys(source.value(JsText(u"textures")));

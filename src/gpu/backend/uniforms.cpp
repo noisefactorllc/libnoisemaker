@@ -313,9 +313,14 @@ std::vector<uint8_t> UniformPacker::packUniformsWithLayout(const Value& layout, 
         else if (jsv::strict_equals(count, Value(4.0))) width = 4;
         else continue;
         const double offset = width == 4 ? slotOffset : slotOffset + component_offset(element(components, 0));
-        if (value.is_array()) {
-            const double n = js::min(double(value.as_array().size()), width);
-            for (double i = 0; i < n; ++i) view.setFloat32(offset + i * 4, element(value, i));
+        if (value.is_array() || value.is_float32_array()) {
+            const double length = value.is_array() ? double(value.as_array().size())
+                                                   : double(value.as_float32_array().size());
+            const double n = js::min(length, width);
+            for (double i = 0; i < n; ++i) {
+                if (value.is_array()) view.setFloat32(offset + i * 4, element(value, i));
+                else view.setFloat32(offset + i * 4, double(value.as_float32_array()[size_t(i)]));
+            }
         } else if (value.is_number()) {
             view.setFloat32(offset, value.as_number());
         }
@@ -333,43 +338,51 @@ std::vector<uint8_t> UniformPacker::packUniformsWithByteLayout(const Value& layo
             totalSize = js::max(totalSize, number(js_add(entryOffset, entrySize)));
         }
     }
-    const double bufferSize = std::ceil(totalSize / 16) * 16;
-    std::vector<uint8_t> buffer(array_buffer_length(js::max(bufferSize, 16)), 0);
+    const double bufferSize = js::max(16.0, std::ceil(totalSize / 16) * 16);
+    std::vector<uint8_t> buffer(array_buffer_length(bufferSize), 0);
     View view{buffer};
+    const auto signedType = [](const JsString& type) {
+        static const jsre::Regex pattern(u"^(?:int|i32|ivec[234]|vec[234](?:i|<i32>))$");
+        return pattern.test(type);
+    };
+    const auto unsignedType = [](const JsString& type) {
+        static const jsre::Regex pattern(u"^(?:uint|u32|uvec[234]|vec[234](?:u|<u32>))$");
+        return pattern.test(type);
+    };
     for (const Value& entry : layout.as_array()) {
-        const Value value = resolveAlias(jsv::get(entry, u"name"), true);
-        if (nullish(value)) continue;
+        const Value name = jsv::get(entry, u"name");
+        const Value value = resolveAlias(name, true);
+        const bool vector = value.is_array() || value.is_float32_array();
+        if (!vector && !value.is_number() && !value.is_bool()) continue;
         const Value offset = jsv::get(entry, u"offset");
-        const Value type = jsv::get(entry, u"type");
-        const Value components = jsv::get(entry, u"components");
-        const bool isInt = jsv::strict_equals(type, Value(u"int"));
-        const bool isUint = jsv::strict_equals(type, Value(u"uint"));
-        // An integer is rounded (Math.round converts it) before setInt32 reads
-        // the index; a float is converted by setFloat32 after it.
-        auto write = [&](const Value& at, const Value& raw) {
-            if (isInt || isUint) {
-                const double rounded = js::round(number(raw));
-                if (isInt) view.setInt32(number(at), rounded);
+        const Value size = jsv::get(entry, u"size");
+        const Value componentsValue = jsv::get(entry, u"components");
+        const JsString type = jsv::to_string(jsv::get(entry, u"type"));
+        const double capacity = std::floor(number(size) / 4);
+        const double components = componentsValue.is_undefined() || componentsValue.is_null()
+            ? capacity : number(componentsValue);
+        const double vectorLength = vector
+            ? (value.is_array() ? double(value.as_array().size()) : double(value.as_float32_array().size()))
+            : 1.0;
+        const double count = js::min(components, js::min(capacity, vectorLength));
+        const bool padColumns = vector && vectorLength == 9 && capacity == 12 &&
+            (type == u"mat3" || type == u"mat3x3" || type == u"mat3x3f" || type == u"mat3x3<f32>");
+        const bool isSigned = signedType(type);
+        const bool isUnsigned = unsignedType(type);
+        for (double i = 0; i < count; ++i) {
+            const double slot = padColumns ? i + std::floor(i / 3) : i;
+            const Value at = js_add(offset, Value(slot * 4));
+            const Value component = vector
+                ? (value.is_array() ? value.as_array()[size_t(i)] : Value(double(value.as_float32_array()[size_t(i)])))
+                : value;
+            const double converted = number(component);
+            if (isSigned || isUnsigned) {
+                const double rounded = js::round(converted);
+                if (isSigned) view.setInt32(number(at), rounded);
                 else view.setUint32(number(at), rounded);
             } else {
-                view.setFloat32(number(at), raw);
+                view.setFloat32(number(at), converted);
             }
-        };
-        if (jsv::strict_equals(components, Value(1.0))) {
-            if (value.is_bool()) {
-                if (isInt || isUint) view.setInt32(number(offset), value.as_bool() ? 1 : 0);
-                else view.setFloat32(number(offset), value.as_bool() ? 1.0 : 0.0);
-            } else if (value.is_number()) {
-                write(offset, value);
-            }
-        } else if (value.is_array()) {
-            const double n = js::min(double(value.as_array().size()), number(components));
-            for (double i = 0; i < n; ++i) {
-                const Value compOffset = js_add(offset, Value(i * 4));
-                write(compOffset, element(value, i));
-            }
-        } else if (value.is_number()) {
-            write(offset, value);
         }
     }
     return buffer;

@@ -842,15 +842,26 @@ Pixels WebGPUBackend::readPixels(const JsString& textureId) {
     const Handle handle = tex->handle;
     const Value width = tex->width;
     const Value height = tex->height;
-    const bool singleHalf = jsv::strict_equals(tex->gpuFormat, Value(u"r16float"));
-    const bool singleFloat = jsv::strict_equals(tex->gpuFormat, Value(u"r32float"));
-    double bytesPerPixel = 4;
-    if (singleHalf) {
-        bytesPerPixel = 2;
-    } else if (jsv::strict_equals(tex->gpuFormat, Value(u"rgba16float"))) {
-        bytesPerPixel = 8;
-    } else if (jsv::strict_equals(tex->gpuFormat, Value(u"rgba32float"))) {
+    const Value gpuFormat = jsv::truthy(tex->gpuFormat) ? resolveFormat(tex->gpuFormat)
+        : resolveFormat(jsv::truthy(tex->format) ? tex->format : Value());
+    const bool rgba16float = jsv::strict_equals(gpuFormat, Value(u"rgba16float"));
+    const bool rgba32float = jsv::strict_equals(gpuFormat, Value(u"rgba32float"));
+    const bool singleHalf = jsv::strict_equals(gpuFormat, Value(u"r16float"));
+    const bool singleFloat = jsv::strict_equals(gpuFormat, Value(u"r32float"));
+    const bool dualHalf = jsv::strict_equals(gpuFormat, Value(u"rg16float"));
+    const bool dualFloat = jsv::strict_equals(gpuFormat, Value(u"rg32float"));
+    const bool singleByte = jsv::strict_equals(gpuFormat, Value(u"r8unorm"));
+    const bool dualByte = jsv::strict_equals(gpuFormat, Value(u"rg8unorm"));
+    const bool bgra = jsv::strict_equals(gpuFormat, Value(u"bgra8unorm"));
+    double bytesPerPixel = 4;  // rgba8unorm, bgra8unorm, r32float, rg16float
+    if (rgba32float) {
         bytesPerPixel = 16;
+    } else if (rgba16float || dualFloat) {
+        bytesPerPixel = 8;
+    } else if (singleHalf || dualByte) {
+        bytesPerPixel = 2;
+    } else if (singleByte) {
+        bytesPerPixel = 1;
     }
     const double w = jsv::to_number(width);
     const double h = jsv::to_number(height);
@@ -866,6 +877,10 @@ Pixels WebGPUBackend::readPixels(const JsString& textureId) {
 
     const double length = w * h * 4;
     Pixels out{width, height, std::vector<uint8_t>(length > 0 ? size_t(length) : 0)};
+    const auto u8 = [&](double index) -> uint8_t {
+        if (!(index >= 0) || index >= double(mapped.size())) return 0;
+        return mapped[size_t(index)];
+    };
     const auto u16 = [&](double index) -> uint16_t {
         if (!(index >= 0) || (index + 1) * 2 > double(mapped.size() & ~size_t(1))) return 0;
         uint16_t value = 0;
@@ -880,17 +895,8 @@ Pixels WebGPUBackend::readPixels(const JsString& textureId) {
         std::memcpy(&value, mapped.data() + size_t(index) * 4, 4);
         return double(value);
     };
-    if (singleHalf || singleFloat) {
-        for (double row = 0; row < h; ++row) {
-            for (double col = 0; col < w; ++col) {
-                const double srcPixel = row * bytesPerRow / bytesPerPixel + col;
-                const uint8_t gray = toByte(singleHalf ? float16ToFloat32(u16(srcPixel)) : f32(srcPixel));
-                const auto dstPixel = size_t((row * w + col) * 4);
-                out.data[dstPixel] = out.data[dstPixel + 1] = out.data[dstPixel + 2] = gray;
-                out.data[dstPixel + 3] = 255;
-            }
-        }
-    } else if (bytesPerPixel == 8) {
+    if (rgba16float) {
+        // Read as float16 and convert to uint8
         for (double row = 0; row < h; row++) {
             const double srcRowOffset = (row * bytesPerRow) / 2;
             for (double col = 0; col < w; col++) {
@@ -899,7 +905,7 @@ Pixels WebGPUBackend::readPixels(const JsString& textureId) {
                 for (int c = 0; c < 4; c++) out.data[dstPixel + size_t(c)] = toByte(float16ToFloat32(u16(srcPixel + c)));
             }
         }
-    } else if (bytesPerPixel == 16) {
+    } else if (rgba32float) {
         for (double row = 0; row < h; row++) {
             const double srcRowOffset = (row * bytesPerRow) / 4;
             for (double col = 0; col < w; col++) {
@@ -908,7 +914,62 @@ Pixels WebGPUBackend::readPixels(const JsString& textureId) {
                 for (int c = 0; c < 4; c++) out.data[dstPixel + size_t(c)] = toByte(f32(srcPixel + c));
             }
         }
+    } else if (singleFloat || singleHalf) {
+        // Single-channel float: ONE value per pixel, not four. Falling
+        // through to the rgba8unorm branch below reinterpreted the float's
+        // raw bytes as four unorm channels.
+        const double bytesPerElement = singleHalf ? 2 : 4;
+        const double elementsPerRow = bytesPerRow / bytesPerElement;
+        for (double row = 0; row < h; row++) {
+            const double srcRowOffset = row * elementsPerRow;
+            for (double col = 0; col < w; col++) {
+                const double raw = srcRowOffset + col;
+                const uint8_t v = toByte(singleHalf ? float16ToFloat32(u16(raw)) : f32(raw));
+                const size_t dstPixel = size_t((row * w + col) * 4);
+                out.data[dstPixel] = out.data[dstPixel + 1] = out.data[dstPixel + 2] = v;
+                out.data[dstPixel + 3] = 255;
+            }
+        }
+    } else if (dualHalf || dualFloat) {
+        const double elementsPerRow = bytesPerRow / (dualHalf ? 2 : 4);
+        for (double row = 0; row < h; row++) {
+            for (double col = 0; col < w; col++) {
+                const double srcPixel = row * elementsPerRow + col * 2;
+                const size_t dstPixel = size_t((row * w + col) * 4);
+                for (int c = 0; c < 2; c++) {
+                    const double raw = dualHalf ? double(u16(srcPixel + c)) : f32(srcPixel + c);
+                    const double value = dualHalf ? float16ToFloat32(uint16_t(raw)) : raw;
+                    out.data[dstPixel + size_t(c)] = toByte(value);
+                }
+                out.data[dstPixel + 2] = 0;
+                out.data[dstPixel + 3] = 255;
+            }
+        }
+    } else if (singleByte || dualByte) {
+        for (double row = 0; row < h; row++) {
+            for (double col = 0; col < w; col++) {
+                const double srcPixel = row * bytesPerRow + col * bytesPerPixel;
+                const size_t dstPixel = size_t((row * w + col) * 4);
+                const uint8_t red = u8(srcPixel);
+                out.data[dstPixel] = red;
+                out.data[dstPixel + 1] = singleByte ? red : u8(srcPixel + 1);
+                out.data[dstPixel + 2] = singleByte ? red : 0;
+                out.data[dstPixel + 3] = 255;
+            }
+        }
+    } else if (bgra) {
+        for (double row = 0; row < h; row++) {
+            for (double col = 0; col < w; col++) {
+                const double srcPixel = row * bytesPerRow + col * 4;
+                const size_t dstPixel = size_t((row * w + col) * 4);
+                out.data[dstPixel] = u8(srcPixel + 2);
+                out.data[dstPixel + 1] = u8(srcPixel + 1);
+                out.data[dstPixel + 2] = u8(srcPixel);
+                out.data[dstPixel + 3] = u8(srcPixel + 3);
+            }
+        }
     } else {
+        // Assume rgba8unorm - direct copy (removing row padding)
         for (double row = 0; row < h; row++) {
             const size_t srcOffset = size_t(row * bytesPerRow);
             const size_t dstOffset = size_t(row * w * 4);
@@ -1530,7 +1591,8 @@ void WebGPUBackend::executeRenderPass(const Value& pass, ProgramInfo& program, c
     color.loadOp = jsv::truthy(jsv::member(pass, u"clear")) ? u"clear" : u"load";
     color.storeOp = u"store";
     const Value resolvedFormat = jsv::truthy(outputTex->gpuFormat) ? outputTex->gpuFormat
-        : jsv::truthy(outputTex->format) ? outputTex->format : program.outputFormat;
+        : resolveFormat(jsv::truthy(outputTex->format) ? outputTex->format
+                       : jsv::truthy(program.outputFormat) ? program.outputFormat : Value(u"rgba16float"));
     const Value drawMode = jsv::member(pass, u"drawMode");
     RenderPassDescriptor descriptor;
     descriptor.colorAttachments.push_back(color);
@@ -1540,7 +1602,7 @@ void WebGPUBackend::executeRenderPass(const Value& pass, ProgramInfo& program, c
         RenderPassDepthStencilAttachment depth;
         depth.view = device_.createView(depthTex, {});
         depth.depthClearValue = 1.0;
-        depth.depthLoadOp = u"clear";
+        depth.depthLoadOp = jsv::strict_equals(jsv::member(pass, u"clear"), Value(false)) ? u"load" : u"clear";
         depth.depthStoreOp = u"store";
         descriptor.depthStencilAttachment = depth;
         pipeline = resolve3DRenderPipeline(program, jsv::member(pass, u"blend"), resolvedFormat);
@@ -1621,6 +1683,45 @@ Handle WebGPUBackend::getComputePipeline(ProgramInfo& program, const Value& entr
     return pipeline;
 }
 
+const TextureRecord* WebGPUBackend::resolveComputeTargetTexture(const Value& pass, const FrameState& state) const {
+    std::vector<Value> candidateIds;
+    const auto add = [&](const Value& id) {
+        if (!jsv::truthy(id)) return;
+        for (const Value& existing : candidateIds) if (jsv::strict_equals(existing, id)) return;
+        candidateIds.push_back(id);
+    };
+    const Value outputs = jsv::member(pass, u"outputs");
+    add(jsv::member(outputs, u"color"));
+    for (const Value& id : jsv::values(jsv::truthy(outputs) ? outputs : Value(Object{}))) add(id);
+    const Value storageTextures = jsv::member(pass, u"storageTextures");
+    for (const Value& id : jsv::values(jsv::truthy(storageTextures) ? storageTextures : Value(Object{}))) add(id);
+
+    for (const Value& textureId : candidateIds) {
+        if (textureId.is_string() && textureId.as_string() == u"outputTex") {
+            const Value& renderSurfaceName = state.renderSurface;
+            const Value* writeTexId = jsv::truthy(renderSurfaceName)
+                ? lookup(state.writeSurfaces, jsv::to_property_key(renderSurfaceName)) : nullptr;
+            if (writeTexId && jsv::truthy(*writeTexId)) {
+                if (const TextureRecord* record = textureFor(*writeTexId)) return record;
+            }
+        }
+        if (const Value* directWriteTexId = lookup(state.writeSurfaces, jsv::to_property_key(textureId))) {
+            if (jsv::truthy(*directWriteTexId)) {
+                if (const TextureRecord* record = textureFor(*directWriteTexId)) return record;
+            }
+        }
+        if (const std::optional<JsString> surfaceName = parseGlobalName(textureId)) {
+            if (const Value* writeTexId = lookup(state.writeSurfaces, *surfaceName)) {
+                if (jsv::truthy(*writeTexId)) {
+                    if (const TextureRecord* record = textureFor(*writeTexId)) return record;
+                }
+            }
+        }
+        if (const TextureRecord* record = textureFor(textureId)) return record;
+    }
+    return nullptr;
+}
+
 std::vector<Value> WebGPUBackend::resolveWorkgroups(const Value& pass, const FrameState& state) const {
     const Value workgroups = jsv::member(pass, u"workgroups");
     if (jsv::truthy(workgroups)) {
@@ -1640,15 +1741,11 @@ std::vector<Value> WebGPUBackend::resolveWorkgroups(const Value& pass, const Fra
         }
         if (jsv::truthy(x) && jsv::truthy(y)) return {x, y, z};
     }
-    const Value outputs = jsv::member(pass, u"outputs");
-    Value outputId = jsv::member(outputs, u"color");
-    if (!jsv::truthy(outputId)) {
-        const Array values = jsv::values(jsv::truthy(outputs) ? outputs : Value(Object{}));
-        outputId = values.empty() ? Value() : values[0];
-    }
-    const TextureRecord* output = jsv::truthy(outputId) ? textureFor(outputId) : nullptr;
-    if (output) {
-        return {Value(std::ceil(jsv::to_number(output->width) / 8)), Value(std::ceil(jsv::to_number(output->height) / 8)), Value(1.0)};
+    const TextureRecord* output = resolveComputeTargetTexture(pass, state);
+    if (output && jsv::truthy(output->width) && jsv::truthy(output->height)) {
+        const Value depth = jsv::truthy(output->depth) ? output->depth : Value(1.0);
+        return {Value(std::ceil(jsv::to_number(output->width) / 8)),
+                Value(std::ceil(jsv::to_number(output->height) / 8)), depth};
     }
     if (jsv::truthy(state.screenWidth) && jsv::truthy(state.screenHeight)) {
         return {Value(std::ceil(jsv::to_number(state.screenWidth) / 8)), Value(std::ceil(jsv::to_number(state.screenHeight) / 8)), Value(1.0)};
@@ -1861,14 +1958,32 @@ void WebGPUBackend::copyTexture(const JsString& srcId, const JsString& dstId) {
     const TextureRecord* srcTex = texture(srcId);
     const TextureRecord* dstTex = texture(dstId);
     if (!srcTex || !dstTex) return;  // the reference warns
-    if (!jsv::strict_equals(srcTex->width, dstTex->width) || !jsv::strict_equals(srcTex->height, dstTex->height) ||
-        srcTex->mipLevels > 1 || dstTex->mipLevels > 1) {
+    const Value srcFormat = jsv::truthy(srcTex->gpuFormat) ? srcTex->gpuFormat
+        : resolveFormat(jsv::truthy(srcTex->format) ? srcTex->format : Value(u"rgba16float"));
+    const Value dstFormat = jsv::truthy(dstTex->gpuFormat) ? dstTex->gpuFormat
+        : resolveFormat(jsv::truthy(dstTex->format) ? dstTex->format : Value(u"rgba16float"));
+    const bool missingCopySrc = srcTex->usage != 0 && (srcTex->usage & TextureUsage::CopySrc) == 0;
+    const bool missingCopyDst = dstTex->usage != 0 && (dstTex->usage & TextureUsage::CopyDst) == 0;
+    const bool incompatible = !jsv::strict_equals(srcFormat, dstFormat) || missingCopySrc || missingCopyDst;
+
+    if (srcTex->is3D || dstTex->is3D) {
+        const double depth = jsv::to_number(srcTex->depth);
+        if (!srcTex->is3D || !dstTex->is3D || incompatible ||
+            !jsv::strict_equals(srcTex->width, dstTex->width) ||
+            !jsv::strict_equals(srcTex->height, dstTex->height) ||
+            !jsv::strict_equals(srcTex->depth, dstTex->depth) ||
+            std::isnan(depth) || std::floor(depth) != depth || depth <= 0) {
+            return;
+        }
+    } else if (!jsv::strict_equals(srcTex->width, dstTex->width) ||
+               !jsv::strict_equals(srcTex->height, dstTex->height) ||
+               srcTex->mipLevels > 1 || dstTex->mipLevels > 1 || incompatible) {
         copyTextureScaled(srcId, dstId);
         return;
     }
     const Handle commandEncoder = device_.createCommandEncoder();
     device_.copyTextureToTexture(commandEncoder, TexelCopyTextureInfo{srcTex->handle}, TexelCopyTextureInfo{dstTex->handle},
-                                 extent(srcTex->width, srcTex->height));
+                                 extent(srcTex->width, srcTex->height, srcTex->is3D ? srcTex->depth : Value(1.0)));
     const Handle commandBuffer = device_.finish(commandEncoder);
     device_.submit({commandBuffer});
 }

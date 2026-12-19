@@ -20,6 +20,14 @@
 namespace libnoisemaker::wgsl {
 
 // detectEntryPoints
+// One scanned @stage fn declaration.
+struct EntryPoint {
+    JsString stage;
+    JsString name;
+    long index = 0;
+    long afterName = 0;
+};
+
 struct EntryPoints {
     std::optional<JsString> vertex;
     std::optional<JsString> fragment;
