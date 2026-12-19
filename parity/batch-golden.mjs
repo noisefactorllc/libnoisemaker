@@ -76,7 +76,8 @@
 // Exit 0 when every fixture minted, 1 otherwise. The last stdout lines are
 // "BATCH-GOLDEN: minted=N failed=M total=T" and "DONE".
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { deflateSync } from 'node:zlib'
@@ -90,6 +91,35 @@ if (!process.env.NM_REFERENCE_ROOT) {
 }
 const REFERENCE_ROOT = resolve(process.env.NM_REFERENCE_ROOT)
 const HARNESS = join(REFERENCE_ROOT, 'vendor', 'shade-mcp', 'harness', 'index.js')
+
+// The demo page asks the text canvas for the family "nunito", which the host's
+// font stack resolves. On Linux that stack otherwise picks an unrelated family
+// and hints it, so the golden's glyph edges move away from the reference host,
+// where the page renders the reference's own demo/font/Nunito unhinted. Pin a
+// fontconfig that adds that font and disables hinting and subpixel coverage,
+// for the goldens only. An operator-supplied FONTCONFIG_FILE still wins.
+if (process.platform === 'linux' && !process.env.FONTCONFIG_FILE) {
+  const fontDir = join(REFERENCE_ROOT, 'demo', 'font', 'Nunito')
+  if (existsSync(join(fontDir, 'Nunito-VariableFont_wght.ttf'))) {
+    const fontConfig = join(mkdtempSync(join(tmpdir(), 'nm-golden-fonts-')), 'fonts.conf')
+    writeFileSync(fontConfig, `<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<fontconfig>
+  <include ignore_missing="yes">/etc/fonts/fonts.conf</include>
+  <dir>${fontDir}</dir>
+  <match target="font">
+    <edit name="antialias" mode="assign"><bool>true</bool></edit>
+    <edit name="hinting" mode="assign"><bool>false</bool></edit>
+    <edit name="hintstyle" mode="assign"><const>hintnone</const></edit>
+    <edit name="rgba" mode="assign"><const>none</const></edit>
+    <edit name="lcdfilter" mode="assign"><const>lcdnone</const></edit>
+  </match>
+</fontconfig>
+`)
+    process.env.FONTCONFIG_FILE = fontConfig
+  }
+}
+
 
 // The reference backend the goldens are minted on (--backend), and the name
 // its getName() reports.
