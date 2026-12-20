@@ -1575,7 +1575,6 @@ JsValue Validator::resolveArgs(JsArray& chain, const OpSpec& spec, const JsObjec
         // supplied components, independently of the parameter's default
         // length. Invalid constructor arity takes the branches below.
         bool vecComponents = false;
-        bool vec2Constructor = false;
         if ((ty == JsText(u"vec2") || ty == JsText(u"color")) && nodeType(node) == NodeKind::Call) {
             const JsObject ctorNode = node.toObject();
             const JsText ctor = ctorNode.value(JsText(u"name")).toString();
@@ -1583,7 +1582,6 @@ JsValue Validator::resolveArgs(JsArray& chain, const OpSpec& spec, const JsObjec
             const int want = ctor == JsText(u"vec2") ? 2 : ctor == JsText(u"vec3") ? 3 : 4;
             if (ctorArgsVal.isArray() && std::ssize(ctorArgsVal.toArray()) == want) {
                 if (ty == JsText(u"vec2") && ctor == JsText(u"vec2")) {
-                    vec2Constructor = true;
                     vecComponents = true;
                 } else if (ty == JsText(u"color") && !ctorNode.contains(JsText(u"kwargs"))
                            && (ctor == JsText(u"vec3") || ctor == JsText(u"vec4"))) {

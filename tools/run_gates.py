@@ -49,6 +49,7 @@ SUITE_WEIGHTS = {
     'sync_stable_1_5_11.json': 14, 'fixtures_format_value.json': 84,
     'reference-tests.json': 17, 'test_transform.json': 9,
 }
+FIRST_SHARD_LEAD = 60.0
 DEFAULT_SUITE_WEIGHT = 4
 # Fixture child cost per group: fixed startup plus seconds per fixture file.
 FIXTURE_WEIGHTS = {'dsl-tools': (4.0, 0.5), 'program-state': (5.0, 0.2)}
@@ -342,6 +343,7 @@ def sharded_plan(plan):
     rest = list(enumerate(row for row in plan if not row.get('serial')))
     shards = [[] for _ in range(count)]
     loads = [0.0] * count
+    loads[0] = FIRST_SHARD_LEAD
     for original, row in sorted(rest, key=lambda item: (-row_weight(item[1]), item[0])):
         target = min(range(count), key=lambda shard: (loads[shard], shard))
         shards[target].append((original, row))

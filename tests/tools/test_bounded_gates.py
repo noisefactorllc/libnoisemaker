@@ -227,6 +227,7 @@ class BoundedGateTests(unittest.TestCase):
             rest = [row for row in plan if not row.get('serial')]
             bins = [[] for _ in range(8)]
             loads = [0.0] * 8
+            loads[0] = runner.FIRST_SHARD_LEAD
             for _, row in sorted(enumerate(rest),
                                  key=lambda item: (-runner.row_weight(item[1]), item[0])):
                 target = min(range(8), key=lambda shard: (loads[shard], shard))
@@ -249,6 +250,8 @@ class BoundedGateTests(unittest.TestCase):
             self.assertLessEqual(max(loads) - min(loads),
                                  max(runner.row_weight(row) for row in rest))
             self.assertLess(max(loads), 300)
+            self.assertEqual(sorted(id(row) for row in rest),
+                             sorted(id(row) for shard in bins for row in shard))
 
     def test_test_entrypoint_bounds_unit_suites_without_running_real_tests(self):
         import os
