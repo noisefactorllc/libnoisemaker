@@ -79,6 +79,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
+import { createRequire } from 'node:module'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { deflateSync } from 'node:zlib'
@@ -102,11 +103,25 @@ const HARNESS = join(REFERENCE_ROOT, 'vendor', 'shade-mcp', 'harness', 'index.js
 // where the page renders the reference's own demo/font/Nunito unhinted. Pin a
 // fontconfig that adds that font and disables hinting and subpixel coverage,
 // for the goldens only. An operator-supplied FONTCONFIG_FILE still wins.
-if (process.platform === 'linux' && !process.env.FONTCONFIG_FILE) {
-  const fontDir = join(REFERENCE_ROOT, 'demo', 'font', 'Nunito')
-  if (existsSync(join(fontDir, 'Nunito-VariableFont_wght.ttf'))) {
-    const fontConfig = join(mkdtempSync(join(tmpdir(), 'nm-golden-fonts-')), 'fonts.conf')
-    writeFileSync(fontConfig, `<?xml version="1.0"?>
+function withUnhintedLaunch (chromium) {
+  if (!chromium || typeof chromium.launch !== 'function' || chromium._nmUnhinted) return
+  const launch = chromium.launch.bind(chromium)
+  chromium.launch = (options = {}) => {
+    const args = Array.isArray(options.args) ? [...options.args] : []
+    if (!args.some((a) => typeof a === 'string' && a.startsWith('--font-render-hinting'))) {
+      args.push('--font-render-hinting=none')
+    }
+    return launch({ ...options, args })
+  }
+  chromium._nmUnhinted = true
+}
+
+if (process.platform === 'linux' && (!process.env.FONTCONFIG_FILE || process.env.NM_GOLDEN_PINNED_FONTS === '1')) {
+  if (!process.env.FONTCONFIG_FILE) {
+    const fontDir = join(REFERENCE_ROOT, 'demo', 'font', 'Nunito')
+    if (existsSync(join(fontDir, 'Nunito-VariableFont_wght.ttf'))) {
+      const fontConfig = join(mkdtempSync(join(tmpdir(), 'nm-golden-fonts-')), 'fonts.conf')
+      writeFileSync(fontConfig, `<?xml version="1.0"?>
 <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
 <fontconfig>
   <include ignore_missing="yes">/etc/fonts/fonts.conf</include>
@@ -120,8 +135,17 @@ if (process.platform === 'linux' && !process.env.FONTCONFIG_FILE) {
   </match>
 </fontconfig>
 `)
-    process.env.FONTCONFIG_FILE = fontConfig
+      process.env.FONTCONFIG_FILE = fontConfig
+      process.env.NM_GOLDEN_PINNED_FONTS = '1'
+    }
   }
+  // Headless Chromium (chromium_headless_shell) ignores FONTCONFIG_FILE's
+  // hinting directives for @font-face web fonts (such as Nunito[wght].woff2),
+  // snapping glyph advances to integer pixels unless --font-render-hinting=none
+  // is passed on the browser command line.
+  try {
+    withUnhintedLaunch(createRequire(join(REFERENCE_ROOT, 'package.json'))('playwright').chromium)
+  } catch {}
 }
 
 // Chromium on Linux exposes the physical WebGPU adapter to a windowed process.
