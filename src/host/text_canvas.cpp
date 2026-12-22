@@ -822,8 +822,11 @@ std::vector<std::uint8_t> drawTextCanvas(TrueTypeFont& font, int resolution, con
                 }
             }
             if (!(minX <= maxX) || !std::isfinite(minX + maxX + minY + maxY)) continue;
-            const int x0 = std::max(0, int(std::floor(minX))), x1 = std::min(int(side), int(std::ceil(maxX)) + 1);
-            const int y0 = std::max(0, int(std::floor(minY))), y1 = std::min(int(side), int(std::ceil(maxY)) + 1);
+            const double limit = double(side);
+            const int x0 = int(std::clamp(std::floor(minX), 0.0, limit));
+            const int x1 = int(std::clamp(std::ceil(maxX) + 1.0, 0.0, limit));
+            const int y0 = int(std::clamp(std::floor(minY), 0.0, limit));
+            const int y1 = int(std::clamp(std::ceil(maxY) + 1.0, 0.0, limit));
             if (x0 >= x1 || y0 >= y1) continue;
             const int w = x1 - x0;
             coverage.assign(std::size_t(w) * std::size_t(y1 - y0), 0);
@@ -848,9 +851,11 @@ std::vector<std::uint8_t> drawTextCanvas(TrueTypeFont& font, int resolution, con
                         if (winding == 0 || i + 1 == crossings.size()) continue;
                         // Samples whose centre lies in [crossing i, crossing i + 1).
                         const double from = (crossings[i].first - x0) * kSamples, to = (crossings[i + 1].first - x0) * kSamples;
-                        long first = long(std::ceil(from - 0.5)), last = long(std::ceil(to - 0.5)) - 1;
-                        first = std::max(first, 0L);
-                        last = std::min(last, long(w) * kSamples - 1);
+                        const double maxSample = double(long(w) * kSamples - 1);
+                        const double lo = std::ceil(from - 0.5), hi = std::ceil(to - 0.5) - 1.0;
+                        if (!(hi >= 0.0 && lo <= maxSample && lo <= hi)) continue;
+                        const long first = long(std::max(lo, 0.0));
+                        const long last = long(std::min(hi, maxSample));
                         for (long s = first; s <= last; ++s) ++coverage[std::size_t(row - y0) * std::size_t(w) + std::size_t(s / kSamples)];
                     }
                 }

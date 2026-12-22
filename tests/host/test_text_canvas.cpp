@@ -25,12 +25,13 @@ void u32(Bytes& b, std::uint32_t v) {
     u16(b, v & 0xFFFF);
 }
 
-// A font with .notdef (empty) and a square from (100, 0) to (600, 500),
-// advance 700, mapped from U+0041; OS/2 typo ascender 800, descender -200.
-Bytes squareFont() {
+// A font with .notdef (empty) and a rectangle from (xMin, yMin) to
+// (xMax, yMax), advance 700, mapped from U+0041; OS/2 typo ascender 800,
+// descender -200.
+Bytes squareFont(std::uint16_t unitsPerEm = 1000, int xMin = 100, int yMin = 0, int xMax = 600, int yMax = 500) {
     std::vector<std::pair<std::string, Bytes>> tables;
     Bytes head(54, 0);
-    head[18] = 0x03, head[19] = 0xE8; // unitsPerEm 1000
+    head[18] = std::uint8_t(unitsPerEm >> 8), head[19] = std::uint8_t(unitsPerEm);
     tables.emplace_back("head", head);
     Bytes hhea(36, 0);
     hhea[4] = 0x03, hhea[5] = 0x20; // ascender 800
@@ -46,12 +47,13 @@ Bytes squareFont() {
     tables.emplace_back("hmtx", hmtx);
     Bytes glyf;
     u16(glyf, 1);                                       // one contour
-    u16(glyf, 100), u16(glyf, 0), u16(glyf, 600), u16(glyf, 500);
+    u16(glyf, unsigned(std::uint16_t(std::int16_t(xMin)))), u16(glyf, unsigned(std::uint16_t(std::int16_t(yMin))));
+    u16(glyf, unsigned(std::uint16_t(std::int16_t(xMax)))), u16(glyf, unsigned(std::uint16_t(std::int16_t(yMax))));
     u16(glyf, 3);                                       // end point
     u16(glyf, 0);                                       // no instructions
     for (int i = 0; i < 4; ++i) glyf.push_back(0x01);   // on curve, 16-bit deltas
-    for (const int x : {100, 0, 500, 0}) u16(glyf, unsigned(std::uint16_t(std::int16_t(x))));
-    for (const int y : {0, 500, 0, -500}) u16(glyf, unsigned(std::uint16_t(std::int16_t(y))));
+    for (const int x : {xMin, 0, xMax - xMin, 0}) u16(glyf, unsigned(std::uint16_t(std::int16_t(x))));
+    for (const int y : {yMin, yMax - yMin, 0, -(yMax - yMin)}) u16(glyf, unsigned(std::uint16_t(std::int16_t(y))));
     if (glyf.size() % 2) glyf.push_back(0);
     Bytes loca;
     u16(loca, 0), u16(loca, 0), u16(loca, unsigned(glyf.size() / 2));
@@ -158,5 +160,48 @@ int main() {
     bool empty = true;
     for (const std::uint8_t v : clear) empty = empty && v == 0;
     NM_CHECK(empty);
+
+    // Off-canvas positions beyond INT_MAX / INT_MIN must leave the canvas clear
+    // without signed-integer or float-to-int overflow.
+    for (const double farPos : {1e8, -1e8, 1e20, -1e20}) {
+        libnoisemaker::TextCanvasParams farX;
+        farX.text = u"A";
+        farX.font = u"Nunito";
+        farX.size = 0.5;
+        farX.posX = farPos;
+        farX.posY = 0.5;
+        const std::vector<std::uint8_t> outX = libnoisemaker::drawTextCanvas(font, 64, farX);
+        bool clearX = true;
+        for (const std::uint8_t v : outX) clearX = clearX && v == 0;
+        NM_CHECK(clearX);
+
+        libnoisemaker::TextCanvasParams farY = farX;
+        farY.posX = 0.5;
+        farY.posY = farPos;
+        const std::vector<std::uint8_t> outY = libnoisemaker::drawTextCanvas(font, 64, farY);
+        bool clearY = true;
+        for (const std::uint8_t v : outY) clearY = clearY && v == 0;
+        NM_CHECK(clearY);
+    }
+
+    // A glyph whose on-canvas portion lies inside [0, 64) while its far edges
+    // exceed INT_MAX must still rasterize its visible pixels (not wrap x1/y1 to
+    // INT_MIN and cull the glyph).
+    {
+        libnoisemaker::TrueTypeFont giant =
+            libnoisemaker::TrueTypeFont::parse(squareFont(1, 0, -30000, 30000, 500));
+        libnoisemaker::TextCanvasParams p;
+        p.text = u"A";
+        p.font = u"Nunito";
+        p.justify = u"left";
+        p.size = 1e5 / 64.0; // fontSize = 1e5, scale = 1e5 -> maxX & maxY > 3e9 > INT_MAX
+        p.posX = 0.25;       // minX = 16 px
+        p.posY = 0.5;
+        p.color[0] = 1, p.color[1] = 1, p.color[2] = 1;
+        const std::vector<std::uint8_t> out = libnoisemaker::drawTextCanvas(giant, 64, p);
+        const auto pxAlpha = [&](int x, int y) { return int(out[(std::size_t(y) * 64 + std::size_t(x)) * 4 + 3]); };
+        NM_CHECK(pxAlpha(8, 32) == 0);
+        NM_CHECK(pxAlpha(32, 32) == 255);
+    }
     return 0;
 }
