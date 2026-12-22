@@ -1302,6 +1302,69 @@ int main() {
         check(std::isinf(vMul) && vMul > 0.0, "overflowing literal * 2 folds to +Infinity");
         check(std::isinf(vArg) && vArg > 0.0, "overflowing kwarg literal parses as +Infinity");
     }
+    {
+        // Flat chains and moderate nesting stay well below the recursion limit.
+        LangString flatChain(u"search synth\nnoise()");
+        for (int i = 0; i < 100; ++i) flatChain += LangString(u".blur()");
+        flatChain += LangString(u".write(o0)\nrender(o0)\n");
+        const JsonObject flatProg = parseJson(lexJson(flatChain));
+        check(flatProg.value(LangString(u"plans")).toArray().at(0).toObject()
+                  .value(LangString(u"chain")).toArray().size() == 102,
+              "flat chain of 100+ calls parses without tripping nesting limit");
+
+        LangString deepOk(u"search synth\nlet x = ");
+        for (int i = 0; i < 32; ++i) deepOk += LangString(u"(");
+        deepOk += LangString(u"1");
+        for (int i = 0; i < 32; ++i) deepOk += LangString(u")");
+        deepOk += LangString(u"\nnoise().write(o0)\nrender(o0)\n");
+        const JsonObject okProg = parseJson(lexJson(deepOk));
+        check(okProg.value(LangString(u"vars")).toArray().at(0).toObject()
+                  .value(LangString(u"expr")).toObject().value(LangString(u"value")).toDouble() == 1.0,
+              "moderate paren nesting (32) parses and evaluates cleanly");
+
+        // Pathological nesting in calls, parens, arrays, blocks, and unary
+        // operators must fail cleanly with a P001 DslSyntaxError rather than
+        // overflowing the call stack.
+        const auto checkExceedsDepth = [&](const LangString& src, const char* label) {
+            bool threw = false;
+            try {
+                (void)parseJson(lexJson(src));
+            } catch (const libnoisemaker::DslSyntaxError& e) {
+                threw = true;
+                const JsonObject diag = JsonValue(e.diagnostic()).toObject();
+                check(diag.value(LangString(u"code")).toString() == LangString(u"P001"),
+                      (std::string(label) + ": diagnostic code is P001").c_str());
+                check(diag.value(LangString(u"stage")).toString() == LangString(u"parser"),
+                      (std::string(label) + ": diagnostic stage is parser").c_str());
+                check(diag.value(LangString(u"severity")).toString() == LangString(u"error"),
+                      (std::string(label) + ": diagnostic severity is error").c_str());
+            }
+            check(threw, (std::string(label) + ": throws DslSyntaxError on excessive nesting").c_str());
+        };
+
+        auto repeat = [](const char16_t* s, int n) {
+            std::u16string out;
+            out.reserve(std::char_traits<char16_t>::length(s) * std::size_t(n));
+            for (int i = 0; i < n; ++i) out += s;
+            return LangString(out);
+        };
+
+        checkExceedsDepth(LangString(u"search synth\nlet x = ") + repeat(u"f(", 3000) + LangString(u"1") + repeat(u")", 3000)
+                              + LangString(u"\nnoise().write(o0)\nrender(o0)\n"),
+                          "deep nested calls");
+        checkExceedsDepth(LangString(u"search synth\nlet x = ") + repeat(u"(", 10000) + LangString(u"1") + repeat(u")", 10000)
+                              + LangString(u"\nnoise().write(o0)\nrender(o0)\n"),
+                          "deep nested parens");
+        checkExceedsDepth(LangString(u"search synth\nlet x = ") + repeat(u"[", 3000) + LangString(u"1") + repeat(u"]", 3000)
+                              + LangString(u"\nnoise().write(o0)\nrender(o0)\n"),
+                          "deep nested arrays");
+        checkExceedsDepth(LangString(u"search synth\n") + repeat(u"if (1) {\n", 3000) + LangString(u"noise().write(o0)\n")
+                              + repeat(u"}\n", 3000) + LangString(u"render(o0)\n"),
+                          "deep nested blocks");
+        checkExceedsDepth(LangString(u"search synth\nlet x = ") + repeat(u"-", 1000) + LangString(u"1")
+                              + LangString(u"\nnoise().write(o0)\nrender(o0)\n"),
+                          "deep unary chain");
+    }
     if (g_failures == 0) {
         std::printf("ALL PASS (test_parser)\n");
         return 0;

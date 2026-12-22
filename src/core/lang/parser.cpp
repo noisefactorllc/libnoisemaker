@@ -148,9 +148,28 @@ public:
     JsonObject parseProgram();
 
 private:
+    static constexpr int kMaxNestingDepth = 64;
+
     LangVector<Token> tokens_;
     int current_ = 0;
+    int depth_ = 0;
     bool strictSubchainArguments_ = false;
+
+    struct DepthGuard {
+        explicit DepthGuard(Parser& p, const Token& tok) : p_(p) {
+            if (p_.depth_ >= kMaxNestingDepth) {
+                throw p_.parserErrorAt(
+                    LangString(u"P001"),
+                    LangString(u"Maximum nesting depth (%1) exceeded").arg(kMaxNestingDepth),
+                    tok);
+            }
+            ++p_.depth_;
+        }
+        ~DepthGuard() { --p_.depth_; }
+        DepthGuard(const DepthGuard&) = delete;
+        DepthGuard& operator=(const DepthGuard&) = delete;
+        Parser& p_;
+    };
 
     // Track the search order for the program (set by the search
     // directive -- REQUIRED). hasSearch_ mirrors the reference's
@@ -477,6 +496,7 @@ void Parser::validateNamespace(const Token& token) {
 }
 
 JsonArray Parser::parseBlock(JsonArray* trailing) {
+    const DepthGuard guard(*this, peek());
     expect(TokenType::LBRACE, LangString(u"Expect '{'"));
     JsonArray body;
     while (true) {
@@ -764,6 +784,7 @@ JsonObject Parser::parseWriteCall() {
 }
 
 JsonObject Parser::parseSubchainCall() {
+    const DepthGuard guard(*this, peek());
     const Token nameToken = peek();
 
     advance(); // consume 'subchain'
@@ -906,6 +927,7 @@ JsonObject Parser::parseSubchainCall() {
 }
 
 JsonObject Parser::parseCall() {
+    const DepthGuard guard(*this, peek());
     const Token nameToken = expect(TokenType::IDENT, LangString(u"Expected identifier"));
     // Inline namespace syntax (e.g., nd.noise()) is forbidden. This ONLY
     // fires for exactly one dot segment immediately followed by a call;
@@ -1417,10 +1439,12 @@ JsonObject Parser::parseMultiplicative() {
 
 JsonObject Parser::parseUnary() {
     if (peek().type == TokenType::PLUS) {
+        const DepthGuard guard(*this, peek());
         advance();
         return parseUnary();
     }
     if (peek().type == TokenType::MINUS) {
+        const DepthGuard guard(*this, peek());
         advance();
         const JsonObject val = parseUnary();
         auto node = ast::number(-toNumber(val));
@@ -1506,6 +1530,7 @@ JsonObject Parser::parsePrimary() {
         return node;
     }
     if (tt == TokenType::LBRACKET) {
+        const DepthGuard guard(*this, token);
         // Array literal -- comma-separated arg expressions, an alternate
         // input form for vec2/vec3/vec4 parameters.
         const int startLine = token.line;
@@ -1661,6 +1686,7 @@ JsonObject Parser::parsePrimary() {
         return refNode(NodeKind::MeshRef, token.lexeme);
     }
     if (tt == TokenType::LPAREN) {
+        const DepthGuard guard(*this, token);
         advance();
         const JsonObject expr = parseAdditive();
         expect(TokenType::RPAREN, LangString(u"Expect ')'"));
