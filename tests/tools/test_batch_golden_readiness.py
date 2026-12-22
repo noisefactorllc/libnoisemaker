@@ -83,3 +83,26 @@ await withSession({backend:'webgpu',size:256},async(s,p)=>assert.equal(p,page))
 assert.equal(calls.length,2)
 assert.equal(calls[1],'teardown')
 ''')
+
+    def test_unhinted_launch_adds_flag_once_without_mutating_caller_args(self):
+        self.run_node(r'''
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+const source = readFileSync('parity/batch-golden.mjs', 'utf8')
+const start = source.indexOf('function withUnhintedLaunch ')
+assert.notEqual(start, -1, 'withUnhintedLaunch helper missing')
+const end = source.indexOf('\n}', start) + 2
+const withUnhintedLaunch = eval('(' + source.slice(start, end) + ')')
+const seen = []
+const chromium = { launch: (opts) => { seen.push(opts); return opts } }
+withUnhintedLaunch(chromium)
+withUnhintedLaunch(chromium) // idempotent
+const inputArgs = ['--enable-unsafe-webgpu']
+chromium.launch({ headless: true, args: inputArgs })
+assert.deepEqual(inputArgs, ['--enable-unsafe-webgpu'])
+assert.deepEqual(seen[0].args, ['--enable-unsafe-webgpu', '--font-render-hinting=none'])
+chromium.launch({ headless: true, args: ['--font-render-hinting=slight'] })
+assert.deepEqual(seen[1].args, ['--font-render-hinting=slight'])
+chromium.launch()
+assert.deepEqual(seen[2].args, ['--font-render-hinting=none'])
+''')
