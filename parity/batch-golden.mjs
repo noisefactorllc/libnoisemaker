@@ -97,12 +97,10 @@ if (!process.env.NM_REFERENCE_ROOT) {
 const REFERENCE_ROOT = resolve(process.env.NM_REFERENCE_ROOT)
 const HARNESS = join(REFERENCE_ROOT, 'vendor', 'shade-mcp', 'harness', 'index.js')
 
-// The demo page asks the text canvas for the family "nunito", which the host's
-// font stack resolves. On Linux that stack otherwise picks an unrelated family
-// and hints it, so the golden's glyph edges move away from the reference host,
-// where the page renders the reference's own demo/font/Nunito unhinted. Pin a
-// fontconfig that adds that font and disables hinting and subpixel coverage,
-// for the goldens only. An operator-supplied FONTCONFIG_FILE still wins.
+// Headless Chromium (chromium_headless_shell) ignores FONTCONFIG_FILE's hinting
+// directives for @font-face web fonts (such as Nunito[wght].woff2), snapping
+// glyph advances to integer pixels unless --font-render-hinting=none is passed
+// on the browser command line.
 function withUnhintedLaunch (chromium) {
   if (!chromium || typeof chromium.launch !== 'function' || chromium._nmUnhinted) return
   const launch = chromium.launch.bind(chromium)
@@ -116,6 +114,12 @@ function withUnhintedLaunch (chromium) {
   chromium._nmUnhinted = true
 }
 
+// The demo page asks the text canvas for the family "nunito", which the host's
+// font stack resolves. On Linux that stack otherwise picks an unrelated family
+// and hints it, so the golden's glyph edges move away from the reference host,
+// where the page renders the reference's own demo/font/Nunito unhinted. Pin a
+// fontconfig that adds that font and disables hinting and subpixel coverage,
+// for the goldens only. An operator-supplied FONTCONFIG_FILE still wins.
 if (process.platform === 'linux' && (!process.env.FONTCONFIG_FILE || process.env.NM_GOLDEN_PINNED_FONTS === '1')) {
   if (!process.env.FONTCONFIG_FILE) {
     const fontDir = join(REFERENCE_ROOT, 'demo', 'font', 'Nunito')
@@ -139,13 +143,8 @@ if (process.platform === 'linux' && (!process.env.FONTCONFIG_FILE || process.env
       process.env.NM_GOLDEN_PINNED_FONTS = '1'
     }
   }
-  // Headless Chromium (chromium_headless_shell) ignores FONTCONFIG_FILE's
-  // hinting directives for @font-face web fonts (such as Nunito[wght].woff2),
-  // snapping glyph advances to integer pixels unless --font-render-hinting=none
-  // is passed on the browser command line.
-  try {
-    withUnhintedLaunch(createRequire(join(REFERENCE_ROOT, 'package.json'))('playwright').chromium)
-  } catch {}
+  // Resolved from the harness, so this is the chromium object it launches.
+  withUnhintedLaunch(createRequire(HARNESS)('playwright').chromium)
 }
 
 // Chromium on Linux exposes the physical WebGPU adapter to a windowed process.
