@@ -28,7 +28,7 @@
 //   NM_REFERENCE_ROOT  path to the Noisemaker reference repo (REQUIRED; no default, no sibling assumed)
 //   NM_OUT_DIR         output dir (REQUIRED)
 
-import { readdirSync, statSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
+import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
 import { join, resolve, basename } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -43,13 +43,6 @@ const REFERENCE_ROOT = resolve(process.env.NM_REFERENCE_ROOT)
 const EFFECTS_DIR = join(REFERENCE_ROOT, 'shaders', 'effects')
 if (!process.env.NM_OUT_DIR) throw new Error('NM_OUT_DIR is not set')
 const OUT_DIR = resolve(process.env.NM_OUT_DIR)
-
-// Namespaces, mirrored from shaders/scripts/generate-shader-manifest.mjs.
-const NAMESPACES = [
-  'classicNoisedeck', 'filter', 'filter3d',
-  'mixer', 'points', 'render', 'synth', 'synth3d',
-  'tiles', 'vj'
-]
 
 // Bootstrap metadata — the `starter` flag is computed by the reference manifest
 // generator (shaders/scripts/generate-shader-manifest.mjs isStarterEffect) and is
@@ -281,17 +274,11 @@ async function loadInstance (defPath) {
 }
 
 function* enumerateEffects (filter) {
-  for (const namespace of NAMESPACES) {
-    const nsDir = join(EFFECTS_DIR, namespace)
-    if (!existsSync(nsDir)) continue
-    for (const entry of readdirSync(nsDir).sort()) {
-      const effectDir = join(nsDir, entry)
-      if (!statSync(effectDir).isDirectory()) continue
-      const defPath = join(effectDir, 'definition.js')
-      if (!existsSync(defPath)) continue
-      if (filter && `${namespace}/${entry}` !== filter) continue
-      yield { namespace, name: entry, defPath }
-    }
+  for (const id of Object.keys(MANIFEST).sort()) {
+    if (!/^[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+$/.test(id)) throw new Error('invalid manifest effect ' + id)
+    if (filter && id !== filter) continue
+    const [namespace, name] = id.split('/')
+    yield { namespace, name, defPath: join(EFFECTS_DIR, namespace, name, 'definition.js') }
   }
 }
 

@@ -128,7 +128,7 @@ for (const path of files(join(out, 'effects'))) {
   recordDifference(`effects/${rel}`, actual, expected)
   if (errors.length === before) definitions++
 }
-const expectedHooks = {
+const requiredHooks = {
   'render/meshRender': ['onUpdate'],
   'render/pointsBillboardRender': ['onUpdate'],
   'render/pointsRender': ['onUpdate'],
@@ -136,6 +136,17 @@ const expectedHooks = {
   'render/renderLit3d': ['onUpdate'],
   'synth/media': ['onInit', 'onUpdate', 'setMediaDimensions']
 }
+// Additional onUpdate hooks are admitted only for the same renderer-owned
+// program-camera capability that the backend implements.
+for (const id of referenceEffects()) {
+  const definition = join(reference, 'shaders/effects', id, 'definition.json')
+  if (!existsSync(definition)) continue
+  const capabilities = JSON.parse(readFileSync(definition, 'utf8')).capabilities
+  if (capabilities?.length === 1 && capabilities[0].id === 'noisemaker/program-camera' && capabilities[0].version === 1) {
+    requiredHooks[id] = ['onUpdate']
+  }
+}
+const expectedHooks = Object.fromEntries(Object.keys(requiredHooks).sort().map(id => [id, requiredHooks[id]]))
 recordDifference('jsHooks', hooks, expectedHooks)
 const hooksMatched = Object.keys(expectedHooks)
   .filter(key => JSON.stringify(hooks[key]) === JSON.stringify(expectedHooks[key])).length

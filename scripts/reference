@@ -25,4 +25,28 @@ if [[ "$actual" != "$pin" ]]; then
   echo "reference checkout is $actual; expected $pin" >&2
   exit 1
 fi
+if git -C "$checkout" cat-file -e "$pin:hub.json" 2>/dev/null; then
+  # Never refresh an externally owned checkout in place. Reconstruct the
+  # reference from the locked commit and compare the complete generated trees.
+  prepared="$checkout"
+  if [[ -n "${NM_REFERENCE_ROOT:-}" ]]; then
+    prepared="$(mktemp -d)"
+    trap 'rm -rf "$prepared"' EXIT
+    git init --quiet --bare "$prepared/.git"
+    git --git-dir="$prepared/.git" fetch --quiet --no-tags --depth=1 "$checkout" "$pin"
+    git --git-dir="$prepared/.git" read-tree "$pin"
+    git --git-dir="$prepared/.git" archive "$pin" | tar -xf - -C "$prepared"
+    cmp "$prepared/hub.json" "$checkout/hub.json" >&2
+  fi
+  (
+    cd "$prepared"
+    npm ci --include=dev --ignore-scripts --bin-links=false --install-links=true --no-audit --no-fund
+    node scripts/prepare-hub-effects.mjs
+  ) >&2
+  if [[ -n "${NM_REFERENCE_ROOT:-}" ]]; then
+    for input in shaders/effects shaders/shared; do
+      git diff --no-index --exit-code -- "$prepared/$input" "$checkout/$input" >&2
+    done
+  fi
+fi
 printf '%s\n' "$checkout"

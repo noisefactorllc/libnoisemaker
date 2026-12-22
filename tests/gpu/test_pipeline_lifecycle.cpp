@@ -1,5 +1,6 @@
 // Pipeline texture recreation lifecycle regression tests (no GPU needed).
 
+#include "core/catalog/catalog.h"
 #include "gpu/backend/pipeline.h"
 #include "gpu/backend/recording_device.h"
 
@@ -326,8 +327,11 @@ void test_view_provider_updates() {
     Object program;
     program.set(u"wgsl", Value(u"@fragment fn main() -> @location(0) vec4f { return vec4f(1.0); }"));
     graph.as_object()[u"programs"].as_object().set(u"draw", Value(std::move(program)));
-    const std::vector<JsString> keys = {u"render.pointsRender", u"render.pointsBillboardRender",
-                                        u"render.renderLit3d", u"render.renderLandscape3d", u"render.meshRender"};
+    std::vector<JsString> keys = {u"render.pointsRender", u"render.pointsBillboardRender",
+                                  u"render.renderLit3d", u"render.renderLandscape3d", u"render.meshRender"};
+    if (libnoisemaker::catalog_find("effects/clouds/apertureAtMidnight.json")) {
+        keys.push_back(u"clouds.apertureAtMidnight");
+    }
     for (const auto& key : keys) {
         Object pass;
         pass.set(u"id", Value(key));

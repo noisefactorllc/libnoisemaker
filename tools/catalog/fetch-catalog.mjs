@@ -2,7 +2,8 @@
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -15,6 +16,7 @@ const cacheArg = args.indexOf('--cache')
 if (cacheArg >= 0 && !args[cacheArg + 1]) throw new Error('--cache requires a directory')
 const cache = resolve(cacheArg < 0 ? join(root, '.cache/catalog') : args[cacheArg + 1])
 const lock = JSON.parse(await readFile(lockPath, 'utf8'))
+if (!/^[a-f0-9]{40}$/.test(lock.commit)) throw new Error('expected a full reference commit')
 const versionDir = join(cache, lock.version)
 const sourceCache = join(versionDir, 'source', lock.commit)
 
@@ -55,16 +57,13 @@ const workers = Array.from({ length: Math.min(12, queue.length) }, async () => {
   }
 })
 await Promise.all(workers)
-if (update) {
-  lock.files = Object.fromEntries(Object.entries(hashes).sort(([a], [b]) => a.localeCompare(b)))
-  await writeFile(lockPath, JSON.stringify(lock, null, 2) + '\n')
-} else {
+if (!update) {
   const extra = Object.keys(lock.files).filter(path => !paths.includes(path))
   if (extra.length) throw new Error(`lock has unexpected files: ${extra.join(', ')}`)
 }
 
 // Published effect bundles omit some shader source files, and the runtime's
-// own shaders live in its modules. Cache both from the exact source commit so
+// own shaders live in its modules. Cache both from the locked engine and its catalog so
 // the catalog builder only reads cache. The bytes are the commit's blobs, not
 // the working tree's, which local edits or checkout line-ending conversion can
 // change. The stamp names the cache layout, so a cache filled by an earlier
@@ -73,8 +72,10 @@ const sourceStamp = join(sourceCache, '.ready')
 const stamp = `${lock.commit} committed effects-shaders+runtime-js`
 let sourceReady = false
 try { sourceReady = (await readFile(sourceStamp, 'utf8')).trim() === stamp } catch {}
-if (!sourceReady) {
-  if (offline) throw new Error(`pinned shader source is absent from cache: ${sourceCache}`)
+// An older fetch could stamp an engine-only cache for a split catalog.
+if (sourceReady && (!existsSync(join(sourceCache, 'shaders/effects')) || !existsSync(join(sourceCache, 'share/palettes.json')))) sourceReady = false
+if (update || !sourceReady) {
+  if (offline) throw new Error(update ? 'updating the lock requires online source verification' : `pinned shader source is absent from cache: ${sourceCache}`)
   const reference = resolve(process.env.NM_REFERENCE_ROOT || join(root, '.cache/reference'))
   const cloned = !existsSync(join(reference, '.git'))
   if (cloned) {
@@ -96,22 +97,58 @@ if (!sourceReady) {
   }
   const actual = head()
   if (actual !== lock.commit) throw new Error(`reference checkout is ${actual}; expected ${lock.commit}`)
-  // Paths and blobs at the commit: `git ls-tree` lists them, and one
-  // `git cat-file --batch` reads them ("<sha> blob <size>\n<bytes>\n" each).
-  const listed = execFileSync('git', ['-C', reference, 'ls-tree', '-r', '-z', '--name-only', lock.commit, '--',
-    'shaders/effects', 'shaders/shared', 'shaders/src'], { encoding: 'utf8', maxBuffer: 1 << 28 }).split('\0').filter(Boolean)
-  const wanted = listed.filter(path =>
-    (path.startsWith('shaders/effects/') || path.startsWith('shaders/shared/'))
-      ? /\.(wgsl|glsl)$/.test(path)
-      : path.endsWith('.js')
-  )
+  const layout = git(reference, ['ls-tree', '--name-only', actual, '--', 'hub.json', 'shaders/effects', 'shaders/shared'])
+    .toString().trim().split('\n')
+  let catalog = reference
+  let revision = actual
+  let temporary
+  try {
+    if (layout.includes('hub.json')) {
+      if (layout.length !== 1) throw new Error('engine also tracks Hub shader inputs')
+      const pin = JSON.parse(git(reference, ['show', actual + ':hub.json']))
+      if (Object.keys(pin).join() !== 'commit' || typeof pin.commit !== 'string' || !/^(?!0{40}$)[0-9a-f]{40}$/.test(pin.commit)) {
+        throw new Error('invalid Hub pin')
+      }
+      revision = pin.commit
+      if (process.env.NOISEMAKER_HUB_REPO) {
+        catalog = resolve(process.env.NOISEMAKER_HUB_REPO)
+      } else {
+        temporary = await mkdtemp(join(tmpdir(), 'nm-catalog-'))
+        catalog = temporary
+        git(catalog, ['init', '--bare', '--quiet'])
+        git(catalog, ['-c', 'fetch.fsckObjects=true', 'fetch', '--quiet', '--no-tags', '--depth=1', 'https://github.com/noisefactorllc/hub.git', revision])
+      }
+      if (git(catalog, ['rev-parse', '--verify', revision + '^{commit}']).toString().trim() !== revision) throw new Error('invalid Hub commit')
+    }
+    const shaders = list(catalog, revision, ['shaders/effects', 'shaders/shared'])
+    if (layout.includes('hub.json')) {
+      const definitions = shaders.filter(path => path.endsWith('/definition.json')).map(path => path.split('/').slice(2, -1).join('/')).sort()
+      if (JSON.stringify(definitions) !== JSON.stringify(ids)) throw new Error('Hub catalog differs from the release manifest')
+    }
+    const runtime = list(reference, actual, ['shaders/src', 'share/palettes.json']).filter(path => path.endsWith('.js') || path === 'share/palettes.json')
+    await rm(sourceCache, { recursive: true, force: true })
+    await copyBlobs(reference, actual, runtime)
+    await copyBlobs(catalog, revision, shaders.filter(path => /\.(wgsl|glsl)$/.test(path)))
+    await writeFile(sourceStamp, stamp + '\n')
+  } finally {
+    if (temporary) await rm(temporary, { recursive: true, force: true })
+  }
+}
+
+function git (repo, args, input) {
+  return execFileSync('git', ['--no-replace-objects', '-C', repo, ...args], { input, maxBuffer: 1 << 30 })
+}
+
+function list (repo, commit, paths) {
+  return git(repo, ['ls-tree', '-r', '-z', '--name-only', commit, '--', ...paths]).toString().split('\0').filter(Boolean)
+}
+
+async function copyBlobs (reference, revision, wanted) {
+  if (!wanted.length) throw new Error('empty source tree at ' + revision)
   // cat-file --batch reads one request per line.
   const unsafe = wanted.find(path => /[\n\r]/.test(path))
   if (unsafe) throw new Error(`reference path with a line break cannot be read: ${JSON.stringify(unsafe)}`)
-  const batch = execFileSync('git', ['-C', reference, 'cat-file', '--batch'], {
-    input: wanted.map(path => `${lock.commit}:${path}`).join('\n') + '\n', maxBuffer: 1 << 30
-  })
-  await rm(sourceCache, { recursive: true, force: true })
+  const batch = git(reference, ['cat-file', '--batch'], wanted.map(path => revision + ':' + path).join('\n') + '\n')
   let offset = 0
   for (const path of wanted) {
     const headerEnd = batch.indexOf(0x0a, offset)
@@ -124,6 +161,9 @@ if (!sourceReady) {
     offset = headerEnd + 1 + size + 1
   }
   if (offset !== batch.length) throw new Error('git cat-file returned more output than requested')
-  await writeFile(sourceStamp, stamp + '\n')
+}
+if (update) {
+  lock.files = Object.fromEntries(Object.entries(hashes).sort(([a], [b]) => a.localeCompare(b)))
+  await writeFile(lockPath, JSON.stringify(lock, null, 2) + '\n')
 }
 console.log(`CATALOG FETCH: ${paths.length} files, ${lock.version}, ${lock.commit}`)

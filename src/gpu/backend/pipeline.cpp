@@ -129,13 +129,10 @@ const EffectHooks* getEffect(const Value& key) {
 }
 bool hasLifecycleHook(const std::vector<JsString>& hooks, const char16_t* hook) { return contains(hooks, JsString(hook)); }
 
-// The catalog stores hook names, not the provider descriptor. These renderers
-// use program-camera@1 only to check the renderer's view globals on update.
+// The catalog gate verifies the standalone onUpdate signature against
+// program-camera@1 in the pinned definitions. Media has additional hooks.
 bool usesViewProvider(const EffectHooks& effect) {
-    return effect.hooks.size() == 1 && effect.hooks.front() == u"onUpdate" &&
-           (effect.id == u"render/pointsRender" || effect.id == u"render/pointsBillboardRender" ||
-            effect.id == u"render/renderLit3d" || effect.id == u"render/renderLandscape3d" ||
-            effect.id == u"render/meshRender");
+    return effect.hooks.size() == 1 && effect.hooks.front() == u"onUpdate";
 }
 
 void validateViewGlobals(const Object& globals) {
