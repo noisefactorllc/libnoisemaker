@@ -1322,6 +1322,25 @@ int main() {
                   .value(LangString(u"expr")).toObject().value(LangString(u"value")).toDouble() == 1.0,
               "moderate paren nesting (32) parses and evaluates cleanly");
 
+        // The limit itself: compiling needs stack for every accepted level, so
+        // raising it can overflow a small thread stack in the parser or the
+        // validator before it triggers.
+        const auto nestedCallsParse = [](int depth) {
+            LangString src(u"search synth\nlet x = ");
+            for (int i = 0; i < depth; ++i) src += LangString(u"f(");
+            src += LangString(u"1");
+            for (int i = 0; i < depth; ++i) src += LangString(u")");
+            src += LangString(u"\nnoise().write(o0)\nrender(o0)\n");
+            try {
+                (void)parseJson(lexJson(src));
+                return true;
+            } catch (const libnoisemaker::DslSyntaxError&) {
+                return false;
+            }
+        };
+        check(nestedCallsParse(32), "32 nested calls parse");
+        check(!nestedCallsParse(33), "33 nested calls exceed the nesting limit");
+
         // Pathological nesting in calls, parens, arrays, blocks, and unary
         // operators must fail cleanly with a P001 DslSyntaxError rather than
         // overflowing the call stack.

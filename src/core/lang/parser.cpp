@@ -148,7 +148,12 @@ public:
     JsonObject parseProgram();
 
 private:
-    static constexpr int kMaxNestingDepth = 64;
+    // Deeper nesting is a syntax error; the reference parser has no limit and
+    // throws RangeError when its stack runs out. The validator and expander
+    // walk the same nesting after the parser, and a nested effect costs the
+    // validator as much stack as a nested call costs the parser: the limit
+    // keeps the whole compile inside a 512 KB thread stack in a release build.
+    static constexpr int kMaxNestingDepth = 32;
 
     LangVector<Token> tokens_;
     int current_ = 0;
