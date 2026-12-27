@@ -254,6 +254,27 @@ int main() {
         check(diags(ok).isEmpty(), "no diagnostics when the value is in range");
     }
 
+    {
+        using namespace libnoisemaker;
+        const auto globals = registry().getEffect(JsText(u"synth.perlin")).value("globals").toObject();
+        const auto scale = globals.value("scale").toObject().value("default");
+        const auto octaves = globals.value("octaves").toObject().value("default");
+        const auto matches = [](const JsText& source, double expectedScale, double expectedOctaves) {
+            const auto out = validateSrc(source);
+            if (!diags(out).isEmpty()) return false;
+            const auto values = args(out, 0, 0);
+            return values.value("scale").isDouble() && values.value("scale").toDouble() == expectedScale
+                && values.value("octaves").isDouble() && values.value("octaves").toDouble() == expectedOctaves;
+        };
+        check(scale.isDouble() && octaves.isDouble()
+                  && matches(JsText(u"search synth\nperlin().write(o0)\nrender(o0)\n"), scale.toDouble(), octaves.toDouble()),
+              "omitted Perlin scale and octaves match the active registry");
+        check(matches(JsText(u"search synth\nperlin(scale: 75, octaves: 2).write(o0)\nrender(o0)\n"), 75, 2),
+              "Perlin preserves explicit scale 75 and octaves 2");
+        check(matches(JsText(u"search synth\nperlin(scale: 25, octaves: 1).write(o0)\nrender(o0)\n"), 25, 1),
+              "Perlin preserves explicit scale 25 and octaves 1");
+    }
+
     // ==================================================================
     // enum resolution: numeric-with-synthesized-enum path (int-typed
     // globals with `choices`, e.g. noise.type) -- DIFFERENT from the
