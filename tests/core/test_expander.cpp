@@ -436,6 +436,35 @@ int main() {
         check(libnoisemaker::hashSource(u"\U0001F600") == u"11zz7", "source hash uses both UTF-16 surrogate units");
     }
 
+    {
+        using libnoisemaker::JsText;
+        const auto before = expandSrc(JsText(
+            u"search synth, filter\nnoise().feedback(_id: \"hero\").write(o0)\nrender(o0)\n"));
+        const auto after = expandSrc(JsText(
+            u"search synth, filter\nnoise().write(o1)\nnoise().feedback(_id: \"hero\").write(o0)\nrender(o0)\n"));
+        const auto both = expandSrc(JsText(
+            u"search synth, filter\nnoise().feedback(_id: \"other\").write(o1)\n"
+            u"noise().feedback(_id: \"hero\").write(o0)\nrender(o0)\n"));
+        const auto ownsHistory = [](const libnoisemaker::ExpandResult& r, const JsText& node, const JsText& label) {
+            const auto* main = findPass(r, node + u"_pass_0");
+            const auto* copy = findPass(r, node + u"_pass_1");
+            const JsText key = JsText(u"id_") + label + u"@filter.feedback";
+            const JsText history = key + u"__selfTex";
+            const auto element = r.elementKeys.value(label).toObject();
+            return r.errors.isEmpty() && main && copy && main->stateId == key && copy->stateId == key
+                && element.value(JsText(u"key")).toString() == key
+                && element.value(JsText(u"state")).toObject().value(JsText(u"_selfTex")).toString() == history
+                && findInput(*main, JsText(u"selfTex")) == history
+                && findOutput(*copy, JsText(u"fragColor")) == history;
+        };
+        check(ownsHistory(before, JsText(u"node_1"), JsText(u"hero"))
+                  && ownsHistory(after, JsText(u"node_3"), JsText(u"hero")),
+              "feedback keeps the hero history after inserting an earlier output");
+        check(ownsHistory(both, JsText(u"node_1"), JsText(u"other"))
+                  && ownsHistory(both, JsText(u"node_4"), JsText(u"hero")),
+              "other and hero feedback read and write their own histories");
+    }
+
     // ======================================================================
     // Private state per effect instance (reference cf95f49c expander.js): a
     // global_ texture that only one effect in the chain names, and that the
