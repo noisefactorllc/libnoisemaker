@@ -68,6 +68,18 @@ int main() {
         check(rejected, "invalid and repeated seed directives report P011");
     }
     {
+        bool rejected = false;
+        try { (void)parseSrc(LangString(u"search synth\nshaders 99\n")); }
+        catch (const DslSyntaxError& error) {
+            const auto diagnostic = JsonValue(error.diagnostic()).toObject();
+            const auto location = diagnostic.value(LangString(u"location")).toObject();
+            rejected = diagnostic.value(LangString(u"code")).toString() == LangString(u"P014") &&
+                       location.value(LangString(u"line")).toInt() == 2 &&
+                       location.value(LangString(u"column")).toInt() == 9;
+        }
+        check(rejected, "unsupported shaders version reports P014 at the numeric token on line 2, column 9");
+    }
+    {
         const auto prog = parseSrc(LangString(
             u"search synth, filter\nseed 3\npart edgePass {\n    .edge(amount: rand(1, 3))\n}\n"
             u"noise().use(edgePass).use(edgePass)\nmaybe(1) {\n    .posterize(levels: randInt(3, 10))\n}\n.write(o0)"));
