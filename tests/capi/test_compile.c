@@ -53,6 +53,29 @@ int main(void) {
     nm_compiled_destroy(compiled);
     nm_diagnostics_destroy(diagnostics);
 
+    /* The inline solid starts a fresh 2D route. Only its output feeds o0. */
+    compiled = NULL;
+    diagnostics = NULL;
+    const char volume_solid[] =
+        "search synth, synth3d\nnoise3d(volumeSize: x16).solid(color: #00ff00).write(o0)\nrender(o0)\n";
+    CHECK(nm_compile(volume_solid, strlen(volume_solid), &compiled, &diagnostics) == NM_OK);
+    CHECK(compiled != NULL);
+    CHECK(diagnostics == NULL);
+    const char* graph = nm_compiled_graph_json_normalized(compiled);
+    CHECK(strstr(graph, "\"renderSurface\":\"o0\"") != NULL);
+    const char* volume = strstr(graph, "\"func\":\"noise3d\"");
+    const char* solid = strstr(graph, "\"func\":\"solid\"");
+    const char* blit = strstr(graph, "\"func\":\"blit\"");
+    CHECK(volume && solid && blit && volume < solid && solid < blit);
+    const char* cache = strstr(volume, "\"outputs\":{\"color\":\"node_0_volumeCache\"");
+    CHECK(cache && cache < solid);
+    const char* output = strstr(solid, "\"inputs\":{},\"outputs\":{\"color\":\"node_1_out\"}");
+    const char* green = strstr(solid, "\"color\":[0,1,0,1]");
+    CHECK(output && output < blit && green && green < blit);
+    CHECK(strstr(blit, "\"inputs\":{\"src\":\"node_1_out\"},\"outputs\":{\"color\":\"global_o0\"}") != NULL);
+    nm_compiled_destroy(compiled);
+    nm_diagnostics_destroy(diagnostics);
+
     /* The reference compileGraph logs each validator warning of a program that
      * compiles. nm_compile gives them to the caller in *diagnostics. The
      * messages are the reference's own at the lock in parity/reference.json. */
